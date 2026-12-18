@@ -34,7 +34,7 @@ fun VoiceRecorderWorkspaceBar(
     labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.English,
     onSent: () -> Unit = {},
 ) {
-    val root = gateway.voiceAccountRoot ?: return
+    val root = voiceRouteRoot(gateway.voiceAccountRoot ?: return, chatId)
     if (!enabled || chatId == 0L) return
     key(gateway, root, chatId) {
         RecorderForRoute(chatId, gateway, root, modifier, labels, onSent)
@@ -87,12 +87,14 @@ private fun RecorderForRoute(
                 // Transfer ownership only on the explicit Send gesture. TDLib can still
                 // need this file after SendMessage returns its temporary message.
                 draft = null
-                scope.launch {
+                scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     try {
                         gateway.sendVoiceNote(chatId, selected).fold(
                             onSuccess = { onSent() },
                             onFailure = {
-                                if (live) { draft = selected; errorText = "Could not send voice note" }
+                                if (it is VoiceSubmissionUnknown) {
+                                    if (live) errorText = "Submission status unknown. Check the chat before trying again."
+                                } else if (live) { draft = selected; errorText = "Could not send voice note" }
                                 else discardOwnedDraft(root, selected.path)
                             },
                         )

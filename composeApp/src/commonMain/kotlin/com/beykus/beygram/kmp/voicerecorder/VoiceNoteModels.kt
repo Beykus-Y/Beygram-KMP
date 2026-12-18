@@ -118,3 +118,6 @@ internal const val MAX_VOICE_SECONDS = 120
 internal const val MAX_VOICE_BYTES = 4 * 1024 * 1024
 internal expect fun ownedOpusDraft(root: String, path: String): Boolean
 internal expect fun discardOwnedDraft(root: String, path: String)
+
+internal fun voiceRouteRoot(account: String, chatId: Long) = "$account/voice-routes/$chatId"
+internal class VoiceSubmissionUnknown : Exception("Submission status unknown; check the chat before recording again")

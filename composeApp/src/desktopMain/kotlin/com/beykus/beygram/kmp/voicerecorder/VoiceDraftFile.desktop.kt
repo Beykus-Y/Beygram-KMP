@@ -6,7 +6,9 @@ import java.util.UUID
 
 /** Canonicalize both the account and its expected relative location; reject symlinked entries. */
 private fun ownedFile(account: String, path: String): File? = runCatching {
-    val root = File(File(account).canonicalFile, "voice-drafts")
+    val route = File(account).absoluteFile
+    if (route.canonicalFile != route) return null
+    val root = File(route, "voice-drafts")
     val file = File(path).absoluteFile
     val session = file.parentFile ?: return null
     if (session.parentFile != root || session.name != UUID.fromString(session.name).toString() ||

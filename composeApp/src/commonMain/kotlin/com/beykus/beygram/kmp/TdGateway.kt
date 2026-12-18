@@ -31,7 +31,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage) },
     )
     override val voiceAccountRoot: String get() = databaseDirectory
-    private val voiceNoteSender = TdVoiceNoteSender(td, databaseDirectory)
+    private val voiceNoteSender = TdVoiceNoteSender(td, databaseDirectory, documents)
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
         td.authorizationState.value is AuthorizationStateReady &&

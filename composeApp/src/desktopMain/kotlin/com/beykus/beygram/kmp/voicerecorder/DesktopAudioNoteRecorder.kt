@@ -84,7 +84,12 @@ actual class PlatformAudioNoteRecorder internal constructor(
             val chunkBytes = (sampleRate / 10) * 2 // 100ms of 16-bit mono PCM
             val buffer = ByteArray(chunkBytes)
             while (_active && generation == token) {
-                val read = targetLine.read(buffer, 0, buffer.size)
+                val read = try { targetLine.read(buffer, 0, buffer.size) } catch (_: Exception) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (active && generation == token) { discard(); onError("Microphone disconnected") }
+                    }
+                    break
+                }
                 if (read > 0) {
                     if (myBytes.size() + read > rateCap) {
                         withContext(Dispatchers.Main.immediate) { if (active && generation == token) finish() }
@@ -165,7 +170,7 @@ actual class PlatformAudioNoteRecorder internal constructor(
                 withContext(Dispatchers.Main.immediate) { encoding = false; if (generation == token) onError("Voice recording was empty") }
                 return@launch
             }
-            val durationSec = ((durationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            val durationSec = ((pcmBytes.size / 2L + rate - 1) / rate).toInt().coerceIn(1, MAX_VOICE_SECONDS)
             val encoded = encodePcmToVoiceFile(pcmBytes, rate, File(accountRoot, "voice-drafts"))
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
                 if (generation != token) { encoded?.let { discardOwnedDraft(accountRoot, it.file.absolutePath) }; return@withContext }

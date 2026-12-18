@@ -153,7 +153,7 @@ class VoiceRecorderTdDesktopTest {
         val fixture = VoiceRecorderTdFixture()
         val root = Files.createTempDirectory("voice-send-fixture").toFile()
         val gateway = TdGateway(root.absolutePath, fixture)
-        val tempFile = assertNotNull(encodePcmToVoiceFile(ByteArray(48_000 * 2), 48_000, root.resolve("voice-drafts"))).file
+        val tempFile = assertNotNull(encodePcmToVoiceFile(ByteArray(48_000 * 2), 48_000, root.resolve("voice-routes/42/voice-drafts"))).file
         try {
             withContext(Dispatchers.Default) {
                 withTimeout(12_000) {
@@ -166,6 +166,7 @@ class VoiceRecorderTdDesktopTest {
                         durationSeconds = 4,
                         waveform = waveform,
                     )
+                    assertTrue(gateway.sendVoiceNote(43L, note).isFailure)
                     val other = Files.createTempFile("foreign-voice", ".ogg").toFile()
                     try {
                         tempFile.copyTo(other, overwrite = true)
@@ -174,6 +175,7 @@ class VoiceRecorderTdDesktopTest {
                     } finally { other.delete() }
                     gateway.sendVoiceNote(42L, note, caption = "Voice caption").getOrThrow()
 
+                    assertTrue(!tempFile.exists()) // fixture replied with an immediately terminal Message
                     val req = fixture.requests.last { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
                     assertEquals(42, req.getValue("chat_id").jsonPrimitive.int)
                     val content = req.getValue("input_message_content").jsonObject
