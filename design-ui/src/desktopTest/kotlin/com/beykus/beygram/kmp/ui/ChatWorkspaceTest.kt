@@ -76,6 +76,22 @@ class ChatWorkspaceTest {
         runOnIdle { assertEquals(2,attempts) }
     }
 
+    @Test fun outgoingAcceptedLocallyIsNotSilentlyShownAsSentWhenRejectedLater() = runDesktopComposeUiTest(390,844) {
+        var status by mutableStateOf(UiMessageStatus.Pending)
+        setContent {
+            BeyGramTheme {
+                ChatWorkspace(ChatWorkspaceState(listOf(one),42,listOf(
+                    UiMessage(4,"Test draft",true,status),UiMessage(5,"Incoming",false,UiMessageStatus.Failed))),
+                    ChatWorkspaceActions({},{},{_,_->}))
+            }
+        }
+        onNodeWithText(ChatLabels.English.pending).assertIsDisplayed()
+        onNodeWithText(ChatLabels.English.failed).assertDoesNotExist()
+        runOnIdle { status=UiMessageStatus.Failed }
+        onNodeWithText(ChatLabels.English.failed).assertIsDisplayed()
+        onNodeWithText(ChatLabels.English.pending).assertDoesNotExist()
+    }
+
     @Test fun sharedGlassProgramCompilesWithSkia() {
         RuntimeEffect.makeForShader(GlassSkSL).close()
     }

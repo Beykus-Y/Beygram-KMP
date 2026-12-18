@@ -10,7 +10,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.collect
 
 @Composable
@@ -47,8 +46,7 @@ fun App(gateway: Telegram) {
             else {
                 gateway.open(current.id)
                 try {
-                    messages = gateway.history(current.id)
-                    gateway.changedChats.conflate().collect { if (it == current.id) messages = gateway.history(current.id) }
+                    gateway.observeHistory(current.id).collect { messages = it }
                 } finally { withContext(NonCancellable) { gateway.leave(current.id) } }
             }
         } catch (e: CancellationException) { throw e }
@@ -96,7 +94,17 @@ fun App(gateway: Telegram) {
                     } else key(chat.id) {
                         var draft by remember { mutableStateOf("") }
                         Text(chat.title)
-                        LazyColumn(Modifier.weight(1f)) { items(messages, key = { it.id }) { Text(it.body) } }
+                        LazyColumn(Modifier.weight(1f)) {
+                            items(messages, key = { it.id }) { item ->
+                                Text(item.body)
+                                if (item.outgoing) when (item.status) {
+                                    TextStatus.Pending -> Text("Sending…", style = MaterialTheme.typography.caption)
+                                    TextStatus.Failed -> Text("Not sent", style = MaterialTheme.typography.caption,
+                                        color = MaterialTheme.colors.error)
+                                    TextStatus.Sent -> Unit
+                                }
+                            }
+                        }
                         OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, enabled = !busy)
                         Button(enabled = !busy && draft.isNotBlank() && draft.length <= 4096,
                             onClick = { val outgoing = draft; operation {

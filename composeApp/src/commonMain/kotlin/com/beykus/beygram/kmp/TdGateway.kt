@@ -1,15 +1,17 @@
 package com.beykus.beygram.kmp
 
 import io.xbot.tdlib.NativeTdLib
+import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class TdGateway(private val databaseDirectory: String) : Telegram {
+class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram {
+    constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val td = TdClient.create(NativeTdLib, lifetime)
+    private val td = TdClient.create(native, lifetime)
 
     override val login = td.authorizationState.map { state ->
         when (state) {
@@ -30,6 +32,8 @@ class TdGateway(private val databaseDirectory: String) : Telegram {
             is UpdateMessageSendSucceeded -> it.message.chatId
             is UpdateMessageSendFailed -> it.message.chatId
             is UpdateChatLastMessage -> it.chatId
+            // TDLib can drop an irrecoverably rejected send instead of emitting SendFailed.
+            is UpdateDeleteMessages -> it.chatId
             else -> null
         }
     }
@@ -65,7 +69,12 @@ class TdGateway(private val databaseDirectory: String) : Telegram {
     override suspend fun leave(chat: Long) { td.send(CloseChat(chatId = chat)) }
     override suspend fun history(chat: Long): List<TextRow> =
         td.send(GetChatHistory(chatId = chat, limit = 50)).messages.filterNotNull().map {
-            TextRow(it.id, (it.content as? MessageText)?.text?.text ?: "[Media]", it.isOutgoing)
+            val status = when (it.sendingState) {
+                is MessageSendingStatePending -> TextStatus.Pending
+                is MessageSendingStateFailed -> TextStatus.Failed
+                null -> TextStatus.Sent
+            }
+            TextRow(it.id, (it.content as? MessageText)?.text?.text ?: "[Media]", it.isOutgoing, status)
         }.asReversed()
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)
