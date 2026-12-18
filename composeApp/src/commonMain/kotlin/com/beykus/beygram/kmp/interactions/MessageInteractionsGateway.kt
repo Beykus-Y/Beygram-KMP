@@ -1,52 +1,47 @@
 package com.beykus.beygram.kmp.interactions
 
-/** A reaction shown under a message bubble. An empty emoji is a custom emoji reaction. */
+enum class MessageReactionKind { Ordinary, Custom, Paid }
+
 data class MessageReactionSummary(
     val emoji: String,
     val count: Int,
     val chosen: Boolean,
     val customEmojiId: Long = 0L,
+    val kind: MessageReactionKind = MessageReactionKind.Ordinary,
 )
 
-/** Short description of the message that is being replied to or edited. */
-data class ReplyPreview(
-    val messageId: Long,
-    val senderName: String,
-    val text: String,
+data class ReplyPreview(val messageId: Long, val senderName: String, val text: String)
+
+enum class MessageDeleteScope { LocalOnly, Everyone }
+
+data class MessageActionCapabilities(
+    val canReply: Boolean = false,
+    val canEdit: Boolean = false,
+    val canForward: Boolean = false,
+    val canCopyText: Boolean = false,
+    val deleteScopes: Set<MessageDeleteScope> = emptySet(),
+    val ordinaryReactions: List<String> = emptyList(),
 )
 
-/**
- * Message actions that sit on top of the TDLib wrapper.
- * All calls go to TDLib; the server stays the authority for permissions.
- */
+enum class MessageActionError { InvalidInput, PermissionDenied, NotFound, Unavailable, NotAccepted }
+
+class MessageActionException(val reason: MessageActionError) : IllegalStateException(reason.name)
+
+/** Acceptance by TDLib is not delivery; send-failure and send-succeeded updates stay authoritative. */
+data class ForwardQueued(val chatId: Long, val localMessageId: Long)
+
+/** No Boolean defaults for destructive actions; the user must choose an allowed scope. */
 interface MessageInteractionsGateway {
-    /** Sends a text message as a reply to [replyToMessageId] and returns the local TDLib message id. */
+    suspend fun capabilities(chatId: Long, messageId: Long): MessageActionCapabilities
     suspend fun sendReply(chatId: Long, replyToMessageId: Long, text: String): Long
-
-    /** Edits a text message or the caption of a media message. */
     suspend fun editMessage(chatId: Long, messageId: Long, text: String)
-
-    /** Deletes one message. [forEveryone] maps to TDLib's revoke flag. */
-    suspend fun deleteMessage(chatId: Long, messageId: Long, forEveryone: Boolean = true)
-
-    /** Deletes several messages with one TDLib request. */
-    suspend fun deleteMessages(chatId: Long, messageIds: List<Long>, forEveryone: Boolean = true)
-
-    /** Forwards one message to [toChatId]. [asCopy] removes the author header. */
-    suspend fun forwardMessage(fromChatId: Long, messageId: Long, toChatId: Long, asCopy: Boolean = false)
-
-    /** Adds an emoji reaction to a message. */
+    suspend fun deleteMessage(chatId: Long, messageId: Long, scope: MessageDeleteScope) =
+        deleteMessages(chatId, listOf(messageId), scope)
+    suspend fun deleteMessages(chatId: Long, messageIds: List<Long>, scope: MessageDeleteScope)
+    suspend fun forwardMessage(fromChatId: Long, messageId: Long, toChatId: Long, asCopy: Boolean = false): ForwardQueued
     suspend fun addReaction(chatId: Long, messageId: Long, emoji: String)
-
-    /** Removes the current user's emoji reaction from a message. */
     suspend fun removeReaction(chatId: Long, messageId: Long, emoji: String)
-
-    /** Current reactions of a message in TDLib order. */
     suspend fun reactions(chatId: Long, messageId: Long): List<MessageReactionSummary>
-
-    /** Sender name and text of a message, for the reply/edit bar. */
     suspend fun replyPreview(chatId: Long, messageId: Long): ReplyPreview?
-
-    /** Plain text of a message, for the Copy action. */
     suspend fun copyText(chatId: Long, messageId: Long): String
 }
