@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp.voicerecorder
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Row
@@ -78,11 +80,8 @@ private fun RecorderForRoute(
     LaunchedEffect(focused) { if (!focused) discard() }
     val selected = draft
     if (selected != null) {
-        Row(modifier) {
-            Text("${selected.durationSeconds} s")
-            Button(enabled = !sending, onClick = { discard() }) { Text(labels.cancel) }
-            Button(enabled = focused && !sending, onClick = {
-                if (sending || !live || draft !== selected) return@Button
+        VoiceDraftReview(selected, labels, focused && !sending, modifier, onDiscard = ::discard, onSend = submit@{
+                if (sending || !live || draft !== selected) return@submit
                 sending = true
                 // Transfer ownership only on the explicit Send gesture. TDLib can still
                 // need this file after SendMessage returns its temporary message.
@@ -100,8 +99,7 @@ private fun RecorderForRoute(
                         )
                     } finally { sending = false }
                 }
-            }) { Text(labels.send) }
-        }
+        })
         errorText?.let { Text(it) }
         return
     }
@@ -150,4 +148,28 @@ private fun RecorderForRoute(
         enabled = focused && !sending,
         labels = labels,
     )
+}
+
+@Composable
+internal fun VoiceDraftReview(
+    note: RecordedVoiceNote,
+    labels: UiVoiceRecorderLabels,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onDiscard: () -> Unit,
+    onSend: () -> Unit,
+) {
+    androidx.compose.foundation.layout.Column(modifier) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            com.beykus.beygram.kmp.ui.voicerecorder.LiveWaveformStrip(
+                unpackTdLibWaveform(note.waveform), androidx.compose.material3.MaterialTheme.colorScheme.primary,
+                Modifier.weight(1f).height(28.dp),
+            )
+            Text("${note.durationSeconds / 60}:${(note.durationSeconds % 60).toString().padStart(2, '0')}")
+        }
+        Row {
+            Button(enabled = enabled, onClick = onDiscard) { Text(labels.cancel) }
+            Button(enabled = enabled, onClick = onSend) { Text(labels.send) }
+        }
+    }
 }

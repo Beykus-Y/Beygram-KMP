@@ -78,7 +78,11 @@ actual class PlatformAudioNoteRecorder internal constructor(
         _canceling = false
         _active = true
 
-        targetLine.start()
+        try { targetLine.start() } catch (_: Exception) {
+            discard()
+            onError("Microphone could not start")
+            return
+        }
         captureJob = scope.launch(Dispatchers.IO) {
             val rateCap = sampleRate * 2 * MAX_VOICE_SECONDS
             val chunkBytes = (sampleRate / 10) * 2 // 100ms of 16-bit mono PCM

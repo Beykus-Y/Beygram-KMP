@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp.voicerecorder
 
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -245,8 +246,16 @@ actual fun rememberPlatformVoiceRecorder(
             onError = { currentOnError(it) },
         )
     }
-    DisposableEffect(recorder) {
-        onDispose { recorder.dispose() }
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(recorder, view) {
+        val owner = view.findViewTreeLifecycleOwner()
+        val lifecycle = owner?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) recorder.dispose()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer); recorder.dispose() }
     }
     return recorder
 }
