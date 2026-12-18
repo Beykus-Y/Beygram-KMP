@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.flowOf
 enum class ChatMediaKind { Avatar, Thumbnail, Photo, Voice, Audio, Document }
 
 data class ChatMediaRef(
+    val chatId: Long,
     val fileId: Int,
     val kind: ChatMediaKind,
     val sizeBytes: Long?,
@@ -42,6 +43,10 @@ sealed interface ChatMediaTransfer {
 }
 
 /** File paths and original TD objects remain private to the adapter. */
-internal interface ChatMediaGateway {
+interface ChatMediaGateway {
     fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = flowOf(ChatMediaTransfer.Unavailable)
 }
+
+internal expect suspend fun decodeChatMedia(image: ByteArray): androidx.compose.ui.graphics.ImageBitmap?
+internal fun validChatImageSize(width: Int, height: Int): Boolean =
+    width in 1..2048 && height in 1..2048 && width.toLong() * height <= 4_000_000L

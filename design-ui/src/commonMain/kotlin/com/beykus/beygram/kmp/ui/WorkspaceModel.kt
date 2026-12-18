@@ -1,8 +1,8 @@
 package com.beykus.beygram.kmp.ui
 
-data class UiChat(val id: Long, val title: String, val lastMessage: String = "", val unreadCount: Int = 0)
+data class UiChat(val id: Long, val title: String, val lastMessage: String = "", val unreadCount: Int = 0, val avatar: UiMediaRef? = null)
 enum class UiMessageStatus { Sent, Pending, Failed }
-data class UiMessage(val id: Long, val text: String, val outgoing: Boolean, val status: UiMessageStatus = UiMessageStatus.Sent)
+data class UiMessage(val id: Long, val text: String, val outgoing: Boolean, val status: UiMessageStatus = UiMessageStatus.Sent, val media: UiChatMedia? = null)
 data class UiTrack(val title: String, val artist: String, val playing: Boolean)
 data class ChatWorkspaceState(
     val chats: List<UiChat>,

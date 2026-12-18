@@ -65,34 +65,37 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
                         if (chat.id == selected?.id) reload++
                     }
                 }
-                ChatWorkspace(
-                    state = ChatWorkspaceState(
-                        chats = rows.map { UiChat(it.id, it.title) },
-                        selectedChatId = chat?.id,
-                        messages = messages.map { row ->
-                            UiMessage(row.id, row.body, row.outgoing, status = when (row.status) {
-                                TextStatus.Sent -> UiMessageStatus.Sent
-                                TextStatus.Pending -> UiMessageStatus.Pending
-                                TextStatus.Failed -> UiMessageStatus.Failed
-                            })
-                        },
-                        sendEnabled = !loading, loading = loading, errorText = error.takeIf { it.isNotEmpty() },
-                    ),
-                    actions = ChatWorkspaceActions(
-                        openChat = { id ->
-                            val target = rows.firstOrNull { it.id == id }
-                            if (target != null && target.id != selected?.id) {
-                                error = ""; messages = emptyList(); selected = target
-                            }
-                        },
-                        closeChat = { error = ""; selected = null; messages = emptyList() },
-                        sendMessage = { id, body ->
-                            check(id == selected?.id)
-                            gateway.send(id, body)
-                            if (id == selected?.id) reload++
-                        },
+                val chatMedia = remember(gateway) { mediaLoader(gateway) }
+                CompositionLocalProvider(LocalChatMediaLoader provides chatMedia) {
+                    ChatWorkspace(
+                        state = ChatWorkspaceState(
+                            chats = rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) },
+                            selectedChatId = chat?.id,
+                            messages = messages.map { row ->
+                                UiMessage(row.id, row.body, row.outgoing, status = when (row.status) {
+                                    TextStatus.Sent -> UiMessageStatus.Sent
+                                    TextStatus.Pending -> UiMessageStatus.Pending
+                                    TextStatus.Failed -> UiMessageStatus.Failed
+                                }, media = row.media?.workspaceMedia())
+                            },
+                            sendEnabled = !loading, loading = loading, errorText = error.takeIf { it.isNotEmpty() },
+                        ),
+                        actions = ChatWorkspaceActions(
+                            openChat = { id ->
+                                val target = rows.firstOrNull { it.id == id }
+                                if (target != null && target.id != selected?.id) {
+                                    error = ""; messages = emptyList(); selected = target
+                                }
+                            },
+                            closeChat = { error = ""; selected = null; messages = emptyList() },
+                            sendMessage = { id, body ->
+                                check(id == selected?.id)
+                                gateway.send(id, body)
+                                if (id == selected?.id) reload++
+                            },
+                        )
                     )
-                )
+                }
             }
         }
         return

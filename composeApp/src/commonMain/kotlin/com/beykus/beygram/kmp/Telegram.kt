@@ -8,10 +8,10 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupported, Closed }
-data class ChatRow(val id: Long, val title: String)
+data class ChatRow(val id: Long, val title: String, val avatar: ChatMediaRef? = null)
 /** Sent means TDLib accepted the message on the server, not delivery or read by the recipient. */
 enum class TextStatus { Sent, Pending, Failed }
-data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent)
+data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent, val media: ChatMediaSummary? = null)
 
 /** The only contract application code needs. Wrapper-generated classes stay in TdGateway. */
 interface Telegram : AutoCloseable {
