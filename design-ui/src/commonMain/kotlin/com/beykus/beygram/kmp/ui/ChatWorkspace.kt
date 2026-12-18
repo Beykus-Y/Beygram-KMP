@@ -89,7 +89,7 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
 private fun ChatList(state:ChatWorkspaceState, open:(Long)->Unit, labels:ChatLabels, modifier:Modifier) {
     val p=workspacePalette.current
     Column(modifier.fillMaxHeight().background(p.surface)) {
-        Text(labels.chats, Modifier.padding(horizontal=20.dp,vertical=16.dp),
+        Text(labels.chats, Modifier.fillMaxWidth().workspaceBar().padding(horizontal=20.dp,vertical=16.dp),
             style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,color=p.text)
         if (state.chats.isEmpty()) Text(if(state.loading) labels.loading else labels.noChats,
             Modifier.padding(20.dp),color=p.muted)
@@ -134,7 +134,7 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
     val p=workspacePalette.current
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(back) TextButton(onClick=goBack){ Text(labels.back) }
+            if(back) TextButton(onClick=goBack){ Text(labels.back, color=p.accentInk) }
             val chat = state.chats.firstOrNull { it.id == id }
             if (chat != null) {
                 WorkspaceAvatar(chat.title, chat.avatar, 36.dp)
@@ -169,11 +169,11 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
             }
         }
         if(failed) Text(labels.failedSend,Modifier.padding(horizontal=12.dp).semantics { liveRegion=LiveRegionMode.Polite },color=MaterialTheme.colorScheme.error)
-        Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
             OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
                 if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
                     && canSubmit(draft,enabled)) {send();true} else false
-            },placeholder={Text(labels.message)},maxLines=5,shape=RoundedCornerShape(22.dp))
+            },placeholder={Text(labels.message, color=p.text)},maxLines=5,shape=RoundedCornerShape(22.dp))
             TextButton(onClick=send, enabled=canSubmit(draft,enabled)) {Text(labels.send)}
         }
     }

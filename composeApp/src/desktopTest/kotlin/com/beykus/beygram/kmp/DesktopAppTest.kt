@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.ui.test.*
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,6 +10,38 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class DesktopAppTest {
+    @Test fun nativeAudioMiniPlayerSurvivesReturningToChat() {
+        // Windows hosted images do not guarantee an audio endpoint. The audio CI job supplies an actual mixer.
+        org.junit.Assume.assumeTrue("requires an audio mixer for native playback",System.getenv("BEYGRAM_MUSIC_SOUND_PROOF") == "1")
+        runDesktopComposeUiTest(1120,720) {
+            setContent { App(DesktopFixture()) }
+        onNodeWithText("Music").performClick()
+        onNodeWithText("Play Afterglow").performClick()
+        waitUntil(timeoutMillis=18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
+        val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
+        if(evidence != null) {
+            val bitmap = onRoot().captureToImage().asSkiaBitmap()
+            org.jetbrains.skia.Image.makeFromBitmap(bitmap).use { image ->
+                image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.use { data ->
+                    java.io.File(evidence).writeBytes(data.bytes)
+                }
+            }
+        }
+        onNodeWithText("Back to BeyGram").performClick()
+        onNodeWithText("Saved Messages fixture").assertIsDisplayed()
+        onNodeWithText("Pause").performClick()
+        val paused = onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+        Thread.sleep(1300)
+        onNodeWithText(paused).assertIsDisplayed()
+        onNodeWithText("Resume").performClick()
+        waitUntil(timeoutMillis=10_000) {
+            onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
+        }
+        onNodeWithText("Close").performClick()
+        onNodeWithTag("musicClock",useUnmergedTree=true).assertDoesNotExist()
+        }
+    }
+
     @Test fun selectingAFileCannotSendItUntilExplicitConfirmation() = runDesktopComposeUiTest(1120,720) {
         val gateway = DesktopFixture()
         val file = LocalDocument("/fixture/report.pdf","report.pdf")

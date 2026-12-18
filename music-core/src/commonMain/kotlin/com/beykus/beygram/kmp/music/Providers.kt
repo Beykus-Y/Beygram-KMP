@@ -135,7 +135,8 @@ class SoundCloud(private val net: MusicTransport, private val token: suspend () 
                 val o = row as? JsonObject ?: return@mapNotNull null
                 val id = (o.str("urn") ?: o.str("id"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 Track(TrackId(Provider.SOUNDCLOUD, id), o.str("title") ?: return@mapNotNull null,
-                    (o["user"] as? JsonObject)?.str("username").orEmpty(), o.str("duration")?.toLongOrNull())
+                    (o["user"] as? JsonObject)?.str("username").orEmpty(), o.str("duration")?.toLongOrNull(),
+                    when(o.str("sharing")) { "public" -> CatalogVisibility.PUBLIC; "private" -> CatalogVisibility.PRIVATE; else -> CatalogVisibility.UNKNOWN })
             }
         }
     }
@@ -163,3 +164,8 @@ class LrcLib(private val net: MusicTransport, private val externalLookupOptIn: (
         }
     }
 }
+
+/** Search results may belong to the authenticated user. Only explicit catalog visibility allows
+ * an opt-in LRCLIB lookup; playable/available, OAuth success, and a user pressing Play are not proof. */
+fun Track.publicLyricsIdentity(): LyricsIdentity? = if(visibility!=CatalogVisibility.PUBLIC) null else
+    LyricsIdentity(title,artist,null,durationMs?:0L,systemPrivate=false,protectedChat=false,isMusic=true,restrictedCatalog=true)
