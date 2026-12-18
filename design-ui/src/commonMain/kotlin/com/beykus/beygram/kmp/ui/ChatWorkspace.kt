@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -61,7 +62,7 @@ fun ChatWorkspace(
                     val listModifier = if (split) Modifier.width(rail) else Modifier.fillMaxWidth()
                     val override = hooks.chatListOverride
                     if (override != null) override(listModifier)
-                    else ChatList(state, actions.openChat, labels, listModifier, hooks)
+                    else ChatList(state, actions.openChat, actions.loadMoreChats, labels, listModifier, hooks)
                 }
                 if (split) Spacer(Modifier.fillMaxHeight().width(1.dp).background(p.line))
                 val id = state.selectedChatId
@@ -102,11 +103,24 @@ fun ChatWorkspace(
 private fun ChatList(
     state: ChatWorkspaceState,
     open: (Long) -> Unit,
+    loadMore: () -> Unit,
     labels: ChatLabels,
     modifier: Modifier,
     hooks: ChatWorkspaceHooks,
 ) {
     val p=workspacePalette.current
+    val listState = rememberLazyListState()
+    val autoLoad = state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError
+    val nearEnd by remember(listState, state.chats.size, autoLoad) {
+        derivedStateOf {
+            if (!autoLoad || state.chats.isEmpty()) return@derivedStateOf false
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible >= state.chats.size - 3
+        }
+    }
+    LaunchedEffect(nearEnd, autoLoad, state.chats.size) {
+        if (nearEnd && autoLoad) loadMore()
+    }
     Column(modifier.fillMaxHeight().background(p.surface)) {
         Row(
             Modifier.fillMaxWidth().workspaceBar().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
@@ -122,10 +136,17 @@ private fun ChatList(
             hooks.chatListHeaderTrailing?.invoke()
         }
         hooks.folderTabsSlot?.invoke()
-        if (state.chats.isEmpty()) Text(if(state.loading) labels.loading else labels.noChats,
-            Modifier.padding(20.dp),color=p.muted)
-        LazyColumn(contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)) {
-            items(state.chats,key={it.id}) { chat ->
+        if (state.chats.isEmpty()) {
+            when {
+                state.chatsPaginationError -> TextButton(onClick = loadMore, modifier = Modifier.padding(12.dp)) {
+                    Text(if (labels.chats == ChatLabels.Russian.chats) "Повторить" else "Retry")
+                }
+                state.loading || state.loadingMoreChats -> Text(labels.loading, Modifier.padding(20.dp), color = p.muted)
+                else -> Text(labels.noChats, Modifier.padding(20.dp), color = p.muted)
+            }
+        }
+        LazyColumn(state = listState, contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)) {
+            items(state.chats, key={it.id}, contentType = { "chat" }) { chat ->
                 val active = chat.id==state.selectedChatId
                 Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
                     .background(if(active) p.selection else p.surface)
@@ -134,7 +155,17 @@ private fun ChatList(
                     WorkspaceAvatar(chat.title, chat.avatar, 44.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        OneLine(chat.title, true)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OneLine(chat.title, true, Modifier.weight(1f, fill = false))
+                            if (chat.isPinned) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "📌",
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.semantics { contentDescription = "Pinned" },
+                                )
+                            }
+                        }
                         if(chat.lastMessage.isNotBlank()) OneLine(chat.lastMessage,false)
                     }
                     if(chat.unreadCount>0) {
@@ -147,14 +178,27 @@ private fun ChatList(
                     }
                 }
             }
+            if (state.chats.isNotEmpty() && (state.loadingMoreChats || state.chatsPaginationError)) {
+                item(key = "chats-pagination") {
+                    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                        if (state.loadingMoreChats) {
+                            Text(labels.loading, color = p.muted, style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            TextButton(onClick = loadMore) {
+                                Text(if (labels.chats == ChatLabels.Russian.chats) "Повторить" else "Retry")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun OneLine(text:String, emphasis:Boolean) {
+private fun OneLine(text:String, emphasis:Boolean, modifier: Modifier = Modifier) {
     val p=workspacePalette.current
-    Text(text,color=if(emphasis) p.text else p.muted,
+    Text(text,modifier=modifier,color=if(emphasis) p.text else p.muted,
         style=if(emphasis) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodySmall,
         maxLines=1,overflow=TextOverflow.Ellipsis)
 }

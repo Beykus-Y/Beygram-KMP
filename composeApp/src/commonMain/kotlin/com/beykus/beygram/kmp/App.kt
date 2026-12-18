@@ -106,6 +106,19 @@ private fun TelegramSurface(
     var pageError by remember(selected?.id) { mutableStateOf(false) }
     var readThrough by remember(selected?.id) { mutableStateOf<Long?>(null) }
 
+    val foldersGateway = remember(gateway) { gateway as? ChatFoldersGateway }
+    val activeChatListState = foldersGateway?.activeChatList?.collectAsState()
+    val activeFolderChatsState = foldersGateway?.activeChats?.collectAsState()
+    val chatFoldersState = foldersGateway?.chatFolders?.collectAsState()
+    val mainLoadStateState = foldersGateway?.mainLoadState?.collectAsState()
+    val folderLoadStatesState = foldersGateway?.folderLoadStates?.collectAsState()
+
+    LaunchedEffect(foldersGateway, login) {
+        if (foldersGateway != null && login == LoginStep.Ready) {
+            runCatching { foldersGateway.selectChatList(foldersGateway.activeChatList.value) }
+        }
+    }
+
     var searchOpen by remember(gateway) { mutableStateOf(false) }
     val searchSession = remember(gateway) { GlobalSearchSessionState() }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
@@ -215,7 +228,7 @@ private fun TelegramSurface(
         loading = true
         try {
             if (current == null) {
-                rows = gateway.chats()
+                if (foldersGateway == null) rows = gateway.chats()
                 loading = false
             } else {
                 gateway.open(current.id)
@@ -263,12 +276,18 @@ private fun TelegramSurface(
 
     if (login == LoginStep.Ready) {
         val chat = selected
-        val foldersGateway = gateway as? ChatFoldersGateway
-        val folderChats = foldersGateway?.activeChats?.collectAsState()?.value.orEmpty()
-        val folderSnapshot = foldersGateway?.chatFolders?.collectAsState()?.value
-        val displayChats = remember(rows, folderChats, folderSnapshot) {
-            if (folderSnapshot?.initialized == true && folderChats.isNotEmpty()) {
-                folderChats.map { UiChat(it.id, it.title, it.lastMessage, it.unreadCount, it.avatar?.workspaceRef()) }
+        val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
+        val activeFolderChats = activeFolderChatsState?.value.orEmpty()
+        val folderLoadStates = folderLoadStatesState?.value.orEmpty()
+        val mainLoadState = mainLoadStateState?.value ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState(hasMore = false)
+        val activeLoadState = when (activeChatList) {
+            com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main -> mainLoadState
+            is com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder ->
+                folderLoadStates[activeChatList.folderId] ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState()
+        }
+        val displayChats = remember(rows, activeFolderChats, foldersGateway) {
+            if (foldersGateway != null) {
+                activeFolderChats.map { UiChat(it.id, it.title, it.lastMessage, it.unreadCount, it.avatar?.workspaceRef(), it.isPinned) }
             } else {
                 rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
             }
@@ -329,9 +348,9 @@ private fun TelegramSurface(
                 } else null,
                 chatListOverride = if (searchGateway != null && searchOpen) {
                     { listModifier ->
-                        val recent = remember(displayChats, rows, folderChats) {
-                            if (folderChats.isNotEmpty()) {
-                                folderChats.map {
+                        val recent = remember(displayChats, activeFolderChats, rows, foldersGateway) {
+                            if (foldersGateway != null) {
+                                activeFolderChats.map {
                                     GlobalSearchChatItem(
                                         id = it.id,
                                         title = it.title,
@@ -359,7 +378,7 @@ private fun TelegramSurface(
                             },
                             onOpenMessage = { chatId, _ ->
                                 val match = rows.firstOrNull { it.id == chatId }
-                                    ?: folderChats.firstOrNull { it.id == chatId }?.let { ChatRow(it.id, it.title, it.avatar) }
+                                    ?: activeFolderChats.firstOrNull { it.id == chatId }?.let { ChatRow(it.id, it.title, it.avatar) }
                                     ?: ChatRow(chatId, "Chat #$chatId")
                                 selected = match
                                 searchOpen = false
@@ -510,16 +529,20 @@ private fun TelegramSurface(
                                 )
                             },
                             sendEnabled = !loading,
-                            loading = loading,
+                            loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },
                             canLoadOlder = canPage,
                             loadingOlder = paging,
                             paginationError = pageError,
+                            canLoadMoreChats = foldersGateway != null && activeLoadState.hasMore &&
+                                (activeLoadState.loadedOnce || activeLoadState.error),
+                            loadingMoreChats = activeLoadState.loading,
+                            chatsPaginationError = activeLoadState.error,
                         ),
                         actions = ChatWorkspaceActions(
                             openChat = { id ->
                                 val target = rows.firstOrNull { it.id == id }
-                                    ?: folderChats.firstOrNull { it.id == id }?.let { ChatRow(it.id, it.title, it.avatar) }
+                                    ?: activeFolderChats.firstOrNull { it.id == id }?.let { ChatRow(it.id, it.title, it.avatar) }
                                 if (target != null && target.id != selected?.id) {
                                     error = ""; messages = emptyList(); selected = target
                                 }
@@ -543,6 +566,11 @@ private fun TelegramSurface(
                                 if (id == selected?.id) reload++
                             },
                             attachDocument = chooseAttachment,
+                            loadMoreChats = {
+                                if (foldersGateway != null) {
+                                    scope.launch { foldersGateway.loadMoreActiveChats(50) }
+                                }
+                            },
                             loadOlder = {
                                 val before = timeline.olderAnchor()
                                 if (!paging && chat != null && before != null) {

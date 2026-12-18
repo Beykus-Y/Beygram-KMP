@@ -25,6 +25,31 @@ class ChatWorkspaceTest {
     private val one=UiChat(42,"Design collective","See you in the studio",2)
     private val two=UiChat(99,"Saved messages","An idea for tomorrow")
 
+    @Test fun pinnedChatShowsMarkerAndLastMessagePreview() = runDesktopComposeUiTest(390,844) {
+        var loadedMore = 0
+        setContent {
+            BeyGramTheme {
+                ChatWorkspace(
+                    ChatWorkspaceState(
+                        chats = listOf(
+                            UiChat(1, "Pinned chat", "Фото", 1, isPinned = true),
+                            UiChat(2, "Regular chat", "Привет"),
+                        ),
+                        selectedChatId = null,
+                        messages = emptyList(),
+                        canLoadMoreChats = true,
+                    ),
+                    ChatWorkspaceActions({}, {}, { _, _ -> }, loadMoreChats = { loadedMore++ }),
+                )
+            }
+        }
+        onNodeWithText("Pinned chat").assertExists()
+        onNodeWithText("Фото").assertExists()
+        onNodeWithContentDescription("Pinned").assertExists()
+        // Short list is already near the end, so the scroll pagination callback runs.
+        waitUntil(timeoutMillis = 3_000) { loadedMore > 0 }
+    }
+
     @Test fun narrowOpensOneChatEditsSendsAndReturns() = runDesktopComposeUiTest(390,844) {
         val emitted=mutableListOf<Pair<Long,String>>()
         var id by mutableStateOf<Long?>(null)

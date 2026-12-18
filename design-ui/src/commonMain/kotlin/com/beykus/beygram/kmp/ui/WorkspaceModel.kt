@@ -4,7 +4,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.beykus.beygram.kmp.ui.interactions.UiReaction
 
-data class UiChat(val id: Long, val title: String, val lastMessage: String = "", val unreadCount: Int = 0, val avatar: UiMediaRef? = null)
+data class UiChat(
+    val id: Long,
+    val title: String,
+    val lastMessage: String = "",
+    val unreadCount: Int = 0,
+    val avatar: UiMediaRef? = null,
+    val isPinned: Boolean = false,
+)
 enum class UiMessageStatus { Sent, Pending, Failed }
 data class UiMessage(
     val id: Long,
@@ -32,6 +39,9 @@ data class ChatWorkspaceState(
     val canLoadOlder: Boolean = false,
     val loadingOlder: Boolean = false,
     val paginationError: Boolean = false,
+    val canLoadMoreChats: Boolean = false,
+    val loadingMoreChats: Boolean = false,
+    val chatsPaginationError: Boolean = false,
 )
 data class ChatWorkspaceActions(
     val openChat: (Long) -> Unit,
@@ -41,6 +51,7 @@ data class ChatWorkspaceActions(
     val togglePlayback: () -> Unit = {},
     val loadOlder: () -> Unit = {},
     val attachDocument: (() -> Unit)? = null,
+    val loadMoreChats: () -> Unit = {},
 )
 
 /** Optional composable hooks so feature modules can plug into [ChatWorkspace] without breaking existing callers. */
