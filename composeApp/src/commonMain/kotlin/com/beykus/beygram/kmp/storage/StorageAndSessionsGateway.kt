@@ -15,6 +15,6 @@ class StorageAndSessionsGateway internal constructor(
     send: suspend (TdFunction<out TdObject>) -> TdObject,
 ) {
     private val getAccountId: suspend () -> Long = { (send(GetMe) as User).id }
-    val storage: StorageRepository = TdStorageRepository(ClientStorageTransport(send), lifetime, isAuthorized, getAccountId)
+    val storage: StorageRepository = TdStorageRepository(isAuthorized, getAccountId, send)
     val sessions: SessionsRepository = TdSessionsRepository(lifetime, isAuthorized, getAccountId, send)
 }

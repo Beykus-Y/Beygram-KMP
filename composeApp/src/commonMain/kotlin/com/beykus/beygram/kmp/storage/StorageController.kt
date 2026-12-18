@@ -20,7 +20,7 @@ class StorageController(
     private var loadingNow = false
 
     fun refresh() {
-        if (loadingNow || repository.cleanup.value.inFlight) return
+        if (loadingNow) return
         loadingNow = true
         loading = true
         error = null
@@ -39,13 +39,6 @@ class StorageController(
                 loading = false
             }
         }
-    }
-
-    fun clearConfirmed() {
-        val currentUsage = usage ?: return
-        if (loading || error != null || currentUsage.clearableStickerBytes <= 0L ||
-            repository.cleanup.value.inFlight) return
-        repository.clearDownloadedStickers(currentUsage.accountId)
     }
 
     private fun showUnavailable() {

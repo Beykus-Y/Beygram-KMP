@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -16,7 +15,6 @@ import com.beykus.beygram.kmp.ui.sessions.UiSessionsActions
 import com.beykus.beygram.kmp.ui.sessions.UiSessionsState
 import com.beykus.beygram.kmp.ui.storage.StorageSettingsScreen
 import com.beykus.beygram.kmp.ui.storage.UiStorageActions
-import com.beykus.beygram.kmp.ui.storage.UiStorageCategory
 import com.beykus.beygram.kmp.ui.storage.UiStorageState
 import com.beykus.beygram.kmp.ui.storage.UiStorageUsage
 import kotlin.test.Test
@@ -25,30 +23,26 @@ import kotlin.test.assertEquals
 @OptIn(ExperimentalTestApi::class)
 class StorageAndSessionsUiTest {
     @Test
-    fun dismissDoesNotClearAndTheOnlyMutationNamesDownloadedStickers() = runDesktopComposeUiTest(600, 900) {
-        var confirmed = 0
-        var state by mutableStateOf(UiStorageState(
+    fun storageShowsReadOnlyEstimatesAndRefresh() = runDesktopComposeUiTest(600, 900) {
+        var refreshes = 0
+        val state = UiStorageState(
             usage = UiStorageUsage(
-                UiStorageCategory.entries.associateWith { "1 MB" },
-                formattedTotal = "7.5 MB", formattedDatabase = "500 KB", canClearStickers = true,
+                formattedTotal = "7.5 MB", formattedMedia = "7 MB", formattedDatabase = "500 KB",
+                formattedLanguagePacks = "0 B", formattedLogs = "0 B", fileCount = 7,
             ),
             loading = false,
-        ))
+        )
         setContent {
             BeyGramTheme {
-                StorageSettingsScreen(state, UiStorageActions(onConfirmClearStickers = { confirmed++ }))
+                StorageSettingsScreen(state, UiStorageActions(onRefresh = { refreshes++ }))
             }
         }
-        onNodeWithText("Clear All Cache").assertDoesNotExist()
         onNodeWithText("7.5 MB").assertIsDisplayed()
-        onNodeWithText("Clear cached stickers").performClick()
-        onNodeWithText("Clear downloaded stickers?").assertIsDisplayed()
-        onNodeWithText("Cancel").performClick()
-        runOnIdle { assertEquals(0, confirmed) }
-        onNodeWithText("Clear cached stickers").performClick()
-        onNodeWithText("Clear stickers").performClick()
-        runOnIdle { assertEquals(1, confirmed); state = state.copy(busy = true) }
-        onNodeWithText("Clear cached stickers").assertIsNotEnabled()
+        onNodeWithText("Cached file count").assertIsDisplayed()
+        onNodeWithText("Clear All Cache").assertDoesNotExist()
+        onNodeWithText("Clear cached stickers").assertDoesNotExist()
+        onNodeWithText("Refresh").performClick()
+        runOnIdle { assertEquals(1, refreshes) }
     }
 
     @Test

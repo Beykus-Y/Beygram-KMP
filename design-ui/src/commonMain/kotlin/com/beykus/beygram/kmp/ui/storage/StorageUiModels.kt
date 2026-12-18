@@ -2,30 +2,27 @@ package com.beykus.beygram.kmp.ui.storage
 
 import androidx.compose.runtime.Immutable
 
-enum class UiStorageCategory { Photos, Videos, Files, VoiceAndVideoNotes, Music, Stickers, Other }
-
 @Immutable
 data class UiStorageUsage(
-    val formattedByCategory: Map<UiStorageCategory, String>,
     val formattedTotal: String,
+    val formattedMedia: String,
     val formattedDatabase: String,
-    val canClearStickers: Boolean = false,
+    val formattedLanguagePacks: String,
+    val formattedLogs: String,
+    val fileCount: Int,
 )
 
 @Immutable
 data class UiStorageState(
     val usage: UiStorageUsage? = null,
     val loading: Boolean = true,
-    val busy: Boolean = false,
     val error: String? = null,
-    val status: String? = null,
 )
 
 @Immutable
 data class UiStorageActions(
     val onBack: () -> Unit = {},
     val onRefresh: () -> Unit = {},
-    val onConfirmClearStickers: () -> Unit = {},
 )
 
 @Immutable
@@ -35,23 +32,12 @@ data class UiStorageLabels(
     val usageTitle: String = "Telegram storage on this device",
     val loadingLabel: String = "Calculating storage…",
     val refreshLabel: String = "Refresh",
-    val databaseTitle: String = "Local database and logs",
-    val clearLabel: String = "Clear cached stickers",
-    val clearTitle: String = "Clear downloaded stickers?",
-    val clearBody: String = "Older downloaded sticker files will be removed now. Telegram can download them again. Messages, uploads, and other files won't be removed.",
-    val clearConfirm: String = "Clear stickers",
-    val cancel: String = "Cancel",
-    val clearing: String = "Clearing downloaded stickers…",
-    val footnote: String = "Other categories are shown for information. This screen does not delete messages, uploads or other media.",
-    val categoryNames: Map<UiStorageCategory, String> = mapOf(
-        UiStorageCategory.Photos to "Photos",
-        UiStorageCategory.Videos to "Videos",
-        UiStorageCategory.Files to "Documents & Files",
-        UiStorageCategory.VoiceAndVideoNotes to "Voice & Video Notes",
-        UiStorageCategory.Music to "Music",
-        UiStorageCategory.Stickers to "Stickers",
-        UiStorageCategory.Other to "Other",
-    ),
+    val mediaTitle: String = "Cached files",
+    val databaseTitle: String = "Local database",
+    val languageTitle: String = "Language data",
+    val logTitle: String = "Logs",
+    val countTitle: String = "Cached file count",
+    val footnote: String = "These are Telegram's estimates and can lag behind disk usage. Cleanup is not available here. This screen does not delete anything.",
 ) {
     companion object {
         val English = UiStorageLabels()

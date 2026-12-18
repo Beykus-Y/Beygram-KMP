@@ -4,26 +4,14 @@ import com.beykus.beygram.kmp.sessions.RevocationState
 import com.beykus.beygram.kmp.sessions.SessionTermination
 import com.beykus.beygram.kmp.sessions.SessionsController
 import com.beykus.beygram.kmp.sessions.TdSessionsRepository
-import com.beykus.beygram.kmp.storage.CacheCleanup
-import com.beykus.beygram.kmp.storage.StorageCategory
 import com.beykus.beygram.kmp.storage.TdStorageRepository
-import com.beykus.beygram.kmp.storage.TdStorageTransport
-import io.xbot.tdlib.api.FileTypeDocument
-import io.xbot.tdlib.api.FileTypePhoto
-import io.xbot.tdlib.api.FileTypeSecret
-import io.xbot.tdlib.api.FileTypeSecure
-import io.xbot.tdlib.api.FileTypeSticker
-import io.xbot.tdlib.api.FileTypeUnknown
 import io.xbot.tdlib.api.GetActiveSessions
+import io.xbot.tdlib.api.GetStorageStatisticsFast
 import io.xbot.tdlib.api.Ok
-import io.xbot.tdlib.api.OptimizeStorage
 import io.xbot.tdlib.api.Session
 import io.xbot.tdlib.api.SessionDeviceTypeAndroid
 import io.xbot.tdlib.api.SessionDeviceTypeWindows
 import io.xbot.tdlib.api.Sessions
-import io.xbot.tdlib.api.StorageStatistics
-import io.xbot.tdlib.api.StorageStatisticsByChat
-import io.xbot.tdlib.api.StorageStatisticsByFileType
 import io.xbot.tdlib.api.StorageStatisticsFast
 import io.xbot.tdlib.api.TdFunction
 import io.xbot.tdlib.api.TdObject
@@ -33,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -46,51 +35,43 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class StorageAndSessionsTdDesktopTest {
     @Test
-    fun storageIsReadOnlyExceptExplicitStickerCacheAndNeverFallsBackToAllTypes() = runTest {
-        val transport = FakeStorage()
-        val repo = TdStorageRepository(transport, backgroundScope, { true }, { 100L })
-        assertEquals(500L, repo.storageUsage().getOrThrow().clearableStickerBytes)
-        assertEquals(4_000L, repo.storageUsage().getOrThrow().bytes(StorageCategory.Files))
-        assertTrue(transport.requests.isEmpty())
-        assertTrue(repo.clearDownloadedStickers(100L))
-        runCurrent()
+    fun storageReadsOnlyFastMetadataAndDiscardsAnAccountChange() = runTest {
+        val sent = mutableListOf<TdFunction<TdObject>>()
+        var owner = 100L
+        var changeOwner = false
+        var authorized = true
+        val repo = TdStorageRepository({ authorized }, { owner }) { request ->
+            sent += request
+            if (changeOwner) owner = 200L
+            storageStats()
+        }
+        val stats = repo.storageUsage().getOrThrow()
+        assertEquals(6_000L, stats.mediaBytes)
+        assertEquals(2_000L, stats.databaseBytes)
+        assertEquals(300L, stats.languagePackBytes)
+        assertEquals(200L, stats.logBytes)
+        assertEquals(6, stats.fileCount)
+        assertEquals(8_500L, stats.totalBytes)
+        assertEquals(listOf(GetStorageStatisticsFast), sent)
 
-        val request = transport.requests.single()
-        assertEquals(listOf(FileTypeSticker), request.fileTypes)
-        assertEquals(0L, request.size)
-        assertEquals(-1, request.immunityDelay)
-        assertEquals(CacheCleanup.RecheckStorage, repo.cleanup.value)
-
-        assertTrue(repo.clearDownloadedStickers(200L))
-        runCurrent()
-        assertEquals(1, transport.requests.size)
-        assertEquals(CacheCleanup.Unavailable, repo.cleanup.value)
-
-        transport.stickers = false
-        assertTrue(repo.clearDownloadedStickers(100L))
-        runCurrent()
-        assertEquals(1, transport.requests.size)
-        assertEquals(0L, repo.storageUsage().getOrThrow().clearableStickerBytes)
-        assertTrue(TdStorageRepository(transport, backgroundScope, { false }, { 100L }).storageUsage().isFailure)
-        assertFalse(TdStorageRepository(transport, backgroundScope, { false }, { 100L }).clearDownloadedStickers(100L))
+        changeOwner = true
+        assertTrue(repo.storageUsage().isFailure)
+        authorized = false
+        assertTrue(repo.storageUsage().isFailure)
+        assertEquals(2, sent.size)
+        assertTrue(sent.all { it == GetStorageStatisticsFast })
     }
 
     @Test
-    fun storageWaitNoticeDoesNotReleaseCleanupLaneOrCancelNativeWork() = runTest {
-        val transport = FakeStorage()
-        val finish = CompletableDeferred<Unit>()
-        transport.finish = finish
-        val repo = TdStorageRepository(transport, backgroundScope, { true }, { 100L })
-        assertTrue(repo.clearDownloadedStickers(100L))
-        runCurrent()
-        advanceTimeBy(25_001L)
-        runCurrent()
-        assertEquals(CacheCleanup.TakingLonger, repo.cleanup.value)
-        assertFalse(repo.clearDownloadedStickers(100L))
-        finish.complete(Unit)
-        runCurrent()
-        assertEquals(CacheCleanup.RecheckStorage, repo.cleanup.value)
-        assertEquals(1, transport.requests.size)
+    fun storageReadTimeoutIsRedactedAndAReadCanBeRetried() = runTest {
+        var slow = true
+        val repo = TdStorageRepository({ true }, { 100L }) {
+            if (slow) delay(25_000L)
+            storageStats()
+        }
+        assertEquals("Could not read storage usage.", repo.storageUsage().exceptionOrNull()?.message)
+        slow = false
+        assertTrue(repo.storageUsage().isSuccess)
     }
 
     @Test
@@ -198,32 +179,13 @@ class StorageAndSessionsTdDesktopTest {
         assertEquals("Could not verify active devices.", repo.getActiveSessions().exceptionOrNull()?.message)
     }
 
-    private class FakeStorage : TdStorageTransport {
-        var stickers = true
-        var finish: CompletableDeferred<Unit>? = null
-        val requests = mutableListOf<OptimizeStorage>()
-
-        private fun stats(): StorageStatistics {
-            val entries = buildList {
-                add(StorageStatisticsByFileType(FileTypeDocument, 1_000L, 1))
-                add(StorageStatisticsByFileType(FileTypeSecure, 3_000L, 1))
-                add(StorageStatisticsByFileType(FileTypeSecret, 700L, 1))
-                add(StorageStatisticsByFileType(FileTypeUnknown, 100L, 1))
-                add(StorageStatisticsByFileType(FileTypePhoto, 200L, 1))
-                if (stickers) add(StorageStatisticsByFileType(FileTypeSticker, 500L, 1))
-            }
-            val total = entries.sumOf { it.size }
-            return StorageStatistics(total, entries.size, listOf(StorageStatisticsByChat(0L, total, entries.size, entries)))
-        }
-
-        override suspend fun getStorageStatistics(): StorageStatistics = stats()
-        override suspend fun getStorageStatisticsFast() = StorageStatisticsFast(6_000L, 6, 2_000L, 300L, 200L)
-        override suspend fun optimizeStorage(request: OptimizeStorage): StorageStatistics {
-            requests += request
-            finish?.await()
-            return stats()
-        }
-    }
+    private fun storageStats() = StorageStatisticsFast(
+        filesSize = 6_000L,
+        fileCount = 6,
+        databaseSize = 2_000L,
+        languagePackDatabaseSize = 300L,
+        logSize = 200L,
+    )
 
     private class FakeSessions {
         var account = 100L
