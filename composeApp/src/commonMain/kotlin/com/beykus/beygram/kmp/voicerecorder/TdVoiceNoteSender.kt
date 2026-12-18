@@ -16,9 +16,9 @@ internal class TdVoiceNoteSender(
         voiceNote: RecordedVoiceNote,
         caption: String,
     ): Result<Unit> = runCatching {
-        require(chatId != 0L) { "Invalid chat id" }
-        require(voiceNote.path.isNotBlank()) { "Voice note path must not be blank" }
-        require(voiceNote.durationSeconds > 0) { "Voice note duration must be positive" }
+        require(chatId != 0L) { "Некорректный идентификатор чата" }
+        require(voiceNote.path.isNotBlank()) { "Путь к голосовому сообщению не указан" }
+        require(voiceNote.durationSeconds > 0) { "Длительность голосового сообщения должна быть положительной" }
         td.send(
             SendMessage(
                 chatId = chatId,

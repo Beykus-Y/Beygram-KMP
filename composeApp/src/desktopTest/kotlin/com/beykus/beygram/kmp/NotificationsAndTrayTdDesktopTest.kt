@@ -32,6 +32,17 @@ private class NotificationsTdFixture : TdLib {
     val requests = mutableListOf<JsonObject>()
     private val events = Channel<String>(Channel.UNLIMITED)
     var chatMuted = false
+    val userAnswers = mutableMapOf(
+        7L to ("Bob" to "Builder"),
+        9L to ("Alice" to "Adams"),
+        10L to ("Secret" to "Person"),
+    )
+    val holdUsers = mutableSetOf<Long>()
+    private val heldUserAnswers = mutableMapOf<Long, String>()
+
+    fun releaseUser(userId: Long) {
+        heldUserAnswers.remove(userId)?.let(events::trySend)
+    }
 
     fun emitAuth(type: String) {
         events.trySend(
@@ -54,13 +65,21 @@ private class NotificationsTdFixture : TdLib {
         )
     }
 
-    fun emitNotificationGroup(groupId: Int, chatId: Long, noticeId: Int, text: String, soundId: Long = 1L) {
+    fun emitNotificationGroup(
+        groupId: Int,
+        chatId: Long,
+        noticeId: Int,
+        text: String,
+        soundId: Long = 1L,
+        senderUserId: Long = 7L,
+        groupType: String = "notificationGroupTypeMessages",
+    ) {
         events.trySend(
             buildJsonObject {
                 put("@client_id", 1)
                 put("@type", "updateNotificationGroup")
                 put("notification_group_id", groupId)
-                put("type", buildJsonObject { put("@type", "notificationGroupTypeMessages") })
+                put("type", buildJsonObject { put("@type", groupType) })
                 put("chat_id", chatId)
                 put("notification_settings_chat_id", chatId)
                 put("notification_sound_id", soundId)
@@ -83,10 +102,10 @@ private class NotificationsTdFixture : TdLib {
                                             "message",
                                             buildJsonObject {
                                                 put("@type", "message")
-                                                put("id", 901L)
+                                                put("id", 900L + noticeId)
                                                 put("chat_id", chatId)
                                                 put("can_be_saved", true)
-                                                put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
+                                                put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", senderUserId) })
                                                 put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
                                                 put(
                                                     "content",
@@ -132,6 +151,7 @@ private class NotificationsTdFixture : TdLib {
         val json = Json.parseToJsonElement(request).jsonObject
         requests += json
         val kind = json.getValue("@type").jsonPrimitive.content
+        val requestedUserId = if (kind == "getUser") json.getValue("user_id").jsonPrimitive.content.toLong() else null
         val answer = buildJsonObject {
             put("@client_id", clientId)
             json["@extra"]?.let { put("@extra", it) }
@@ -149,7 +169,7 @@ private class NotificationsTdFixture : TdLib {
                     val id = json.getValue("chat_id").jsonPrimitive.content.toLong()
                     put("@type", "chat")
                     put("id", id)
-                    put("title", "Design Chat")
+                    put("title", if (id == 44L) "Secret Chat" else "Design Chat")
                     put("has_protected_content", false)
                     put("type", buildJsonObject { put("@type", "chatTypePrivate"); put("user_id", 7L) })
                     put(
@@ -173,10 +193,12 @@ private class NotificationsTdFixture : TdLib {
                     )) put(k, buildJsonObject { put("@type", t) })
                 }
                 "getUser" -> {
+                    val uid = requestedUserId ?: 0L
+                    val (first, last) = userAnswers[uid] ?: ("User$uid" to "")
                     put("@type", "user")
-                    put("id", 7L)
-                    put("first_name", "Bob")
-                    put("last_name", "Builder")
+                    put("id", uid)
+                    put("first_name", first)
+                    put("last_name", last)
                     put("status", buildJsonObject { put("@type", "userStatusEmpty") })
                     put("type", buildJsonObject { put("@type", "userTypeRegular") })
                 }
@@ -196,8 +218,12 @@ private class NotificationsTdFixture : TdLib {
                 }
                 else -> put("@type", "ok")
             }
+        }.toString()
+        if (requestedUserId != null && requestedUserId in holdUsers) {
+            heldUserAnswers[requestedUserId] = answer
+            return
         }
-        events.trySend(answer.toString())
+        events.trySend(answer)
         if (kind == "getOption") emitAuth("authorizationStateReady")
         if (kind == "close") {
             emitAuth("authorizationStateClosed")
@@ -238,6 +264,58 @@ class NotificationsAndTrayTdDesktopTest {
         val controller = DesktopSystemTrayController()
         controller.updateUnreadCount(5)
         controller.dispose()
+    }
+
+    @Test
+    fun notificationSenderNamesAreScopedToMatchingUserAndSkipSecretChats(): Unit = runBlocking {
+        val fixture = NotificationsTdFixture().apply {
+            holdUsers += listOf(7L, 10L)
+        }
+        val gateway = TdGateway("fixture-notifications-sender", fixture)
+        try {
+            withContext(Dispatchers.Default) {
+                withTimeout(12_000) {
+                    gateway.start()
+                    gateway.login.first { it == LoginStep.Ready }
+
+                    fixture.emitNotificationGroup(groupId = 1, chatId = 42L, noticeId = 100, text = "From Bob", senderUserId = 7L)
+                    fixture.emitNotificationGroup(groupId = 2, chatId = 43L, noticeId = 200, text = "From Alice", senderUserId = 9L)
+                    fixture.emitNotificationGroup(
+                        groupId = 3,
+                        chatId = 44L,
+                        noticeId = 300,
+                        text = "Secret message",
+                        senderUserId = 10L,
+                        groupType = "notificationGroupTypeSecretChat",
+                    )
+                    fixture.emitNotificationGroup(groupId = 4, chatId = 45L, noticeId = 400, text = "Normal message", senderUserId = 10L)
+
+                    val aliceResolved = gateway.notificationsState.first { state ->
+                        state.groups.firstOrNull { it.groupId == 2 }?.notices?.firstOrNull()?.sender == "Alice Adams"
+                    }
+                    val bobNoticeBeforeRelease = aliceResolved.groups.first { it.groupId == 1 }.notices.single()
+                    assertEquals("", bobNoticeBeforeRelease.sender, "Another user's name must not leak into Bob's notice")
+                    assertEquals(7L, bobNoticeBeforeRelease.senderUserId)
+                    assertTrue(aliceResolved.groups.first { it.groupId == 3 }.isSecret)
+
+                    fixture.releaseUser(7L)
+                    val bobResolved = gateway.notificationsState.first { state ->
+                        state.groups.firstOrNull { it.groupId == 1 }?.notices?.firstOrNull()?.sender == "Bob Builder"
+                    }
+                    assertEquals("Alice Adams", bobResolved.groups.first { it.groupId == 2 }.notices.single().sender)
+
+                    fixture.releaseUser(10L)
+                    val secretSenderResolved = gateway.notificationsState.first { state ->
+                        state.groups.firstOrNull { it.groupId == 4 }?.notices?.firstOrNull()?.sender == "Secret Person"
+                    }
+                    val secretGroup = secretSenderResolved.groups.first { it.groupId == 3 }
+                    assertEquals("", secretGroup.notices.single().sender, "Secret chat notice must not receive a sender name")
+                    assertEquals(10L, secretGroup.notices.single().senderUserId)
+                }
+            }
+        } finally {
+            gateway.shutdown()
+        }
     }
 
     @Test

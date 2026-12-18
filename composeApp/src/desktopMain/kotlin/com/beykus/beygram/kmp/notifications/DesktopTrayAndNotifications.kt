@@ -12,6 +12,7 @@ import java.awt.TrayIcon
 import java.awt.image.BufferedImage
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 data class DesktopTrayLabels(
     val appName: String = "BeyGram",
@@ -133,9 +134,22 @@ class DesktopSystemTrayController(
         }
         if (isLinux) {
             val sent = runCatching {
-                ProcessBuilder("notify-send", "-a", labels.appName, title, body)
-                    .redirectErrorStream(true)
+                val process = ProcessBuilder("notify-send", "-a", labels.appName, "--", title, body)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
+                // Reap the helper asynchronously so a stuck notification daemon cannot hold a zombie or block the caller.
+                Thread({
+                    runCatching {
+                        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                            process.destroyForcibly()
+                            process.waitFor(1, TimeUnit.SECONDS)
+                        }
+                    }
+                }, "beygram-notify-send-wait").apply {
+                    isDaemon = true
+                    start()
+                }
                 true
             }.getOrDefault(false)
             if (sent) return true

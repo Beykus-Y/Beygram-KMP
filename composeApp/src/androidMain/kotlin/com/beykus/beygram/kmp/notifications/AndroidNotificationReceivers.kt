@@ -10,7 +10,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val REPLY_TIMEOUT_MS = 7_000L
 
 class AndroidNotificationRuntime private constructor(private val context: Context) {
     val preferences = AndroidNotificationPreferencesStore(context)
@@ -25,11 +30,54 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     fun preferencesForAccount(accountId: String): AndroidNotificationPreferencesStore =
         if (accountId == "legacy") preferences
         else secondaryPreferences.computeIfAbsent(accountId) {
+            preferences.registerAccount(it)
             AndroidNotificationPreferencesStore(context, it)
         }
 
     fun attachController(controller: NotificationsController) {
         this.controller = controller
+        flushQueuedReplies(controller)
+    }
+
+    fun detachController(controller: NotificationsController? = null) {
+        if (controller == null || this.controller === controller) {
+            this.controller = null
+        }
+    }
+
+    private fun flushQueuedReplies(active: NotificationsController) {
+        scope.launch {
+            val accounts = listOf("legacy") + preferences.knownAccounts()
+            for (accountId in accounts) {
+                val prefs = preferencesForAccount(accountId)
+                if (!prefs.authorized) {
+                    prefs.queuedReplies().forEach { prefs.removeQueuedReply(it.id) }
+                    continue
+                }
+                for (queued in prefs.queuedReplies()) {
+                    if (controller !== active) return@launch
+                    if (prefs.replyToken() != queued.session) {
+                        prefs.removeQueuedReply(queued.id)
+                        continue
+                    }
+                    val result = withTimeoutOrNull(REPLY_TIMEOUT_MS) {
+                        active.replyFromNotification(
+                            queued.chatId,
+                            queued.text,
+                            queued.replyToMessageId,
+                            queued.topicId,
+                        )
+                    }
+                    prefs.removeQueuedReply(queued.id)
+                    if (result?.isSuccess == true) {
+                        dismiss(accountId, queued.groupId, queued.maxId)
+                    } else {
+                        renderer.markReplyFailed(queued.groupId, queued.maxId)
+                        invalidations.update { it + 1 }
+                    }
+                }
+            }
+        }
     }
 
     fun render(
@@ -67,21 +115,43 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         session: String,
         finished: () -> Unit,
     ) {
+        val completed = AtomicBoolean(false)
+        val finishOnce = {
+            if (completed.compareAndSet(false, true)) finished()
+        }
         scope.launch {
             try {
-                if (chatId == 0L || groupId <= 0 || maxId <= 0 || text.isBlank()) return@launch
-                val prefs = preferencesForAccount(accountId)
-                if (!prefs.authorized || prefs.replyToken() != session) return@launch
-                val active = controller ?: return@launch
-                val res = active.replyFromNotification(chatId, text, replyToMessageId, topicId)
-                if (res.isSuccess) {
-                    dismiss(accountId, groupId, maxId)
-                } else {
-                    renderer.markReplyFailed(groupId, maxId)
-                    invalidations.update { it + 1 }
+                withTimeoutOrNull(REPLY_TIMEOUT_MS) {
+                    if (chatId == 0L || groupId <= 0 || maxId <= 0 || text.isBlank()) return@withTimeoutOrNull
+                    val prefs = preferencesForAccount(accountId)
+                    if (!prefs.authorized || prefs.replyToken() != session) return@withTimeoutOrNull
+                    val active = controller
+                    if (active == null) {
+                        // The process may have been restarted for this broadcast; keep the reply for attachController.
+                        prefs.queueReply(
+                            QueuedNotificationReply(
+                                id = UUID.randomUUID().toString(),
+                                chatId = chatId,
+                                groupId = groupId,
+                                maxId = maxId,
+                                replyToMessageId = replyToMessageId,
+                                topicId = topicId,
+                                text = text,
+                                session = session,
+                            )
+                        )
+                        return@withTimeoutOrNull
+                    }
+                    val res = active.replyFromNotification(chatId, text, replyToMessageId, topicId)
+                    if (res.isSuccess) {
+                        dismiss(accountId, groupId, maxId)
+                    } else {
+                        renderer.markReplyFailed(groupId, maxId)
+                        invalidations.update { it + 1 }
+                    }
                 }
             } finally {
-                finished()
+                finishOnce()
             }
         }
     }
@@ -104,6 +174,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
 class NotificationDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != AndroidNotificationIntents.DISMISS) return
+        if (!AndroidNotificationIntents.valid(context, intent)) return
         val accountId = AndroidNotificationIntents.accountForDismissIntent(intent) ?: return
         val group = intent.getIntExtra(AndroidNotificationIntents.GROUP_ID, 0)
         val newest = intent.getIntExtra(AndroidNotificationIntents.MAX_ID, 0)
