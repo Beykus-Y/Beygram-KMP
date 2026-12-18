@@ -27,7 +27,7 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
         }
         androidMain.dependencies { implementation("androidx.activity:activity-compose:1.12.4"); implementation("io.ktor:ktor-client-cio:3.3.3") }
-        val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs); implementation("io.ktor:ktor-client-cio:3.3.3") } }
+        val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs); implementation("io.ktor:ktor-client-cio:3.3.3"); implementation("net.java.dev.jna:jna:5.17.0") } }
         val desktopTest by getting
         desktopTest.dependencies { implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0") }
         commonTest.dependencies {
