@@ -15,13 +15,14 @@ import com.beykus.beygram.kmp.ghost.GhostModeConfig
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ghost.GhostPreset
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
+import com.beykus.beygram.kmp.proxy.ProxyWorkspaceHost
 import com.beykus.beygram.kmp.sessions.ActiveSessionsWorkspaceScreen
 import com.beykus.beygram.kmp.storage.StorageSettingsWorkspaceScreen
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
 
-private enum class SettingsSubScreen { Storage, Sessions }
+private enum class SettingsSubScreen { Storage, Sessions, Proxy }
 
 @Composable
 internal fun WorkspaceSettingsDialog(
@@ -33,7 +34,8 @@ internal fun WorkspaceSettingsDialog(
     onDismiss: () -> Unit,
 ) {
     var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
-    val storageAndSessions = (gateway as? TdGateway)?.storageAndSessions
+    val tdGateway = gateway as? TdGateway
+    val storageAndSessions = tdGateway?.storageAndSessions
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -68,13 +70,24 @@ internal fun WorkspaceSettingsDialog(
                 } else {
                     subScreen = null
                 }
+                SettingsSubScreen.Proxy -> if (tdGateway != null) {
+                    ProxyWorkspaceHost(
+                        gateway = tdGateway,
+                        onBack = { subScreen = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    subScreen = null
+                }
                 null -> SettingsMainContent(
                     ghost = gateway.ghost,
                     hasStorageAndSessions = storageAndSessions != null,
+                    hasProxy = tdGateway != null,
                     notificationPreferences = notificationPreferences,
                     onNotificationPreferencesChange = onNotificationPreferencesChange,
                     onOpenStorage = { subScreen = SettingsSubScreen.Storage },
                     onOpenSessions = { subScreen = SettingsSubScreen.Sessions },
+                    onOpenProxy = { subScreen = SettingsSubScreen.Proxy },
                     onOpenAppearance = {
                         onDismiss()
                         openAppearance()
@@ -91,10 +104,12 @@ internal fun WorkspaceSettingsDialog(
 private fun SettingsMainContent(
     ghost: GhostModeController?,
     hasStorageAndSessions: Boolean,
+    hasProxy: Boolean,
     notificationPreferences: NotificationPreferences,
     onNotificationPreferencesChange: (NotificationPreferences) -> Unit,
     onOpenStorage: () -> Unit,
     onOpenSessions: () -> Unit,
+    onOpenProxy: () -> Unit,
     onOpenAppearance: () -> Unit,
     onCheckUpdates: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -124,7 +139,12 @@ private fun SettingsMainContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onOpenStorage) { Text("Storage & Cache") }
                     OutlinedButton(onClick = onOpenSessions) { Text("Active Sessions") }
+                    if (hasProxy) OutlinedButton(onClick = onOpenProxy) { Text("Proxy") }
                 }
+                HorizontalDivider(color = scheme.outlineVariant)
+            } else if (hasProxy) {
+                Text("Network", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = onOpenProxy) { Text("Proxy") }
                 HorizontalDivider(color = scheme.outlineVariant)
             }
 

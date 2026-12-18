@@ -15,6 +15,7 @@ import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationsController
 import com.beykus.beygram.kmp.notifications.NotificationsWorkspaceHost
+import com.beykus.beygram.kmp.proxy.ProxyAuthControl
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
 import com.beykus.beygram.kmp.search.GlobalSearchGateway
 import com.beykus.beygram.kmp.search.GlobalSearchSessionState
@@ -615,6 +616,11 @@ private fun TelegramSurface(
                             onClick = { operation { if (login == LoginStep.AppKeys) gateway.configure(field.toInt(), hash)
                                 else gateway.authenticate(login, field) } }) { Text("Continue") }
                     } else Text(label)
+                }
+                val proxyGateway = tdGateway
+                if (proxyGateway != null && login != LoginStep.Ready) {
+                    Spacer(Modifier.height(12.dp))
+                    ProxyAuthControl(proxyGateway)
                 }
             }
         }
