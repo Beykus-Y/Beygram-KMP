@@ -63,6 +63,28 @@ internal object PortableUpdates {
             "The application image overlaps a current or legacy Telegram session path. No replacement is allowed."
         }
     }
+    /** Refuse FAT/exFAT, public-writable paths or unverified DACLs. Do not repair ACLs or ask for elevation. */
+    fun requirePrivateWindowsLocation(root:Path,txn:Path?=null) {
+        val ps=Path.of(requireNotNull(System.getenv("SystemRoot")),"System32","WindowsPowerShell","v1.0","powershell.exe")
+        require(Files.isRegularFile(ps,NOFOLLOW_LINKS))
+        val bundled=requireNotNull(javaClass.getResourceAsStream("/updates/check-update-acl.ps1")).use { it.readNBytes(16_385) }
+        check(bundled.size in 1..16_384)
+        val command=Base64.getEncoder().encodeToString(bundled.toString(Charsets.UTF_8).toByteArray(Charsets.UTF_16LE))
+        val start=ProcessBuilder(ps.toString(),"-NoProfile","-NonInteractive","-EncodedCommand",command)
+        start.directory(ps.parent.toFile()); start.redirectErrorStream(true)
+        start.environment()["BG_OTA_ACL_IMAGE"]=root.toString()
+        start.environment()["BG_OTA_ACL_PARENT"]=root.parent.toString()
+        if(txn==null) start.environment().remove("BG_OTA_ACL_TXN") else start.environment()["BG_OTA_ACL_TXN"]=txn.toString()
+        val process=start.start()
+        try {
+            val finished=process.waitFor(15,java.util.concurrent.TimeUnit.SECONDS)
+            val result=if(finished) process.inputStream.bufferedReader().use { it.readText().trim() } else "timeout"
+            check(finished && process.exitValue()==0 && result=="BeyGram-private-update-path-ok") {
+                val reason=result.takeIf { it.matches(Regex("deny-(parent|image|ancestor|transaction|path)-(owner|shared-write|no-acl|redirected|unavailable)|timeout")) } ?: "unavailable"
+                "Private Windows update location could not be verified ("+reason+"). Use a manual update."
+            }
+        } finally { if(process.isAlive) process.destroyForcibly() }
+    }
     private fun installRoot():Path {
         check(System.getProperty("os.name").startsWith("Windows",true))
         val exe=Path.of(ProcessHandle.current().info().command().orElseThrow()).toAbsolutePath().normalize()
@@ -74,6 +96,7 @@ internal object PortableUpdates {
         val protected=listOf("WINDIR","ProgramFiles","ProgramFiles(x86)","ProgramData","APPDATA","LOCALAPPDATA","TEMP")
             .mapNotNull { System.getenv(it)?.takeIf(String::isNotBlank)?.let(Path::of)?.toAbsolutePath()?.normalize() }
         check(protected.none { root.startsWith(it) } && Files.isWritable(root.parent)) { "Move the complete portable app to a writable personal folder first." }
+        requirePrivateWindowsLocation(root)
         check(plainDir(root.resolve("app")) && plainDir(root.resolve("runtime")))
         check(Files.newDirectoryStream(root).use { entries -> entries.all { it.fileName.toString().lowercase(Locale.ROOT) in setOf("app","runtime","beygram-kmp.exe") || (it.fileName.toString()==NOTICE && Files.isRegularFile(it,NOFOLLOW_LINKS)) } }) {
             "Unmanaged files are present in the app folder. Use a manual update; nothing was changed."
@@ -134,6 +157,7 @@ internal object PortableUpdates {
         val hash=manifestHash(release.tag,zip.size,bytes(release.manifest),bytes(release.signature),key)
         val txn=Files.createTempDirectory(root.parent,".beygram-update-")
         try {
+            requirePrivateWindowsLocation(root,txn)
             val payload=txn.resolve("payload.zip")
             Files.newOutputStream(payload,StandardOpenOption.CREATE_NEW).use { ReleaseCatalog.download(zip,it) }
             check(fileHash(payload)==hash) { "Portable ZIP does not match the signed release manifest." }
@@ -173,6 +197,7 @@ internal object PortableUpdates {
     }
     fun prepareHandoff(s:Staged):Handoff {
         check(installRoot()==s.root && s.transaction.parent==s.root.parent)
+        requirePrivateWindowsLocation(s.root,s.transaction)
         val ps=Path.of(requireNotNull(System.getenv("SystemRoot")),"System32","WindowsPowerShell","v1.0","powershell.exe")
         require(Files.isRegularFile(ps,NOFOLLOW_LINKS))
         // Built-in, locally shipped helper, no downloaded code, elevation, execution-policy override or shell interpolation.

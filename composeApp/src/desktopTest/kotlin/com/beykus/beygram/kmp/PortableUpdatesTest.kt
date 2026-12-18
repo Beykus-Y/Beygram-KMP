@@ -8,6 +8,26 @@ import java.util.zip.ZipOutputStream
 import kotlin.test.*
 
 class PortableUpdatesTest {
+    @Test fun windowsAclAllowsPrivateAndRejectsSharedTransactionParent() {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows",true))
+        val parent=Files.createTempDirectory(java.nio.file.Path.of(System.getProperty("user.home")),"beygram-private-ota-proof-")
+        val root=parent.resolve("BeyGram-KMP"); val txn=parent.resolve(".beygram-update-1234")
+        // Change only a new disposable test directory, never a user or system ACL.
+        val command=checkNotNull(javaClass.getResourceAsStream("/updates/configure-disposable-acl.ps1")).bufferedReader().use { it.readText() }
+        fun setFixtureAcl(shared:Boolean) {
+            val encoded=java.util.Base64.getEncoder().encodeToString(command.toByteArray(Charsets.UTF_16LE))
+            val p=ProcessBuilder(java.nio.file.Path.of(System.getenv("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe").toString(),
+                "-NoProfile","-NonInteractive","-EncodedCommand",encoded).redirectErrorStream(true)
+            p.environment()["BG_OTA_TEST_PARENT"]=parent.toString(); p.environment()["BG_OTA_TEST_SHARED"]=if(shared) "yes" else "no"
+            val child=p.start(); assertEquals(0,child.waitFor(),child.inputStream.bufferedReader().readText())
+        }
+        try {
+            setFixtureAcl(false); Files.createDirectory(root); Files.createDirectory(txn)
+            PortableUpdates.requirePrivateWindowsLocation(root,txn)
+            setFixtureAcl(true); assertFails { PortableUpdates.requirePrivateWindowsLocation(root,txn) }
+            setFixtureAcl(false)
+        } finally { txn.toFile().delete(); root.toFile().delete(); parent.toFile().delete() }
+    }
     @Test fun documentedWindowsComponentsAreClassifiedWithoutCreatingAnyDeviceOrPath() {
         listOf("app","commons-codec-1.19.0.jar","LICENSE-concentus-1.0.2.txt").forEach { assertTrue(PortableUpdates.allowedComponent(it)) }
         listOf("CON","PRN","AUX","NUL","CLOCK$","CONIN$","CONOUT$","com1","LPT9","LPT0",

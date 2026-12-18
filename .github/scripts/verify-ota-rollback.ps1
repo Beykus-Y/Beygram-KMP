@@ -70,6 +70,11 @@ function Test-Swap([string]$case,[bool]$bad,[bool]$cancelAtReady=$false,[bool]$v
         elseif ($bad) { if($apply.ExitCode -eq 0 -or $current -ne 'old'){throw 'Previous image was not restored'} }
         else { if($apply.ExitCode -ne 0 -or $current -ne 'new' -or
                 [IO.File]::ReadAllText((Join-Path $txn 'previous/app/version')) -ne 'old'){throw 'Verified app switch/retained backup failed'} }
+        $opened=Join-Path $live 'app/started'
+        if (!$cancelAtReady) {
+            for($i=0;$i -lt 100 -and ![IO.File]::Exists($opened);$i++){ Start-Sleep -Milliseconds 50 }
+            if(![IO.File]::Exists($opened)){throw 'Authorized update closed the app without reopening a working image'}
+        } elseif([IO.File]::Exists($opened)) { throw 'Canceled transaction relaunched the application' }
         if ([IO.File]::ReadAllText((Join-Path $live 'LICENSE-concentus-1.0.2.txt')) -ne 'synthetic notice kept byte-for-byte') { throw 'Notice lost' }
         if ([IO.File]::ReadAllText($sentinel) -ne 'unchanged'){throw 'Outside marker changed'}
         Write-Host ("PASS: "+$case+"; active="+$current+"; session-marker unchanged.")

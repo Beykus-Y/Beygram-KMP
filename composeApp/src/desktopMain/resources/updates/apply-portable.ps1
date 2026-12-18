@@ -57,7 +57,7 @@ function Test-Image([string]$where) {
         throw 'Candidate did not prove the exact signed package version and native/window startup.'
     }
 }
-$guard=$null; $backedUp=$false; $installed=$false
+$guard=$null; $backedUp=$false; $installed=$false; $originalClosedForUpdate=$false
 try {
     for ($p=[IO.DirectoryInfo]::new($txn); $null -ne $p; $p=$p.Parent) { Assert-Plain $p.FullName }
     Assert-Plain $live; Assert-Plain $staged
@@ -79,6 +79,7 @@ try {
     Assert-Plain $go
     if([IO.File]::Exists($cancel) -or [IO.File]::ReadAllText($go) -cne $IndexHash) { throw 'Handoff canceled or mismatched' }
     if (!$owner.WaitForExit(90000)) { throw 'User session is still open; nothing was replaced' }
+    $originalClosedForUpdate=$true
     Check-Tree
     foreach ($p in [IO.Directory]::EnumerateFileSystemEntries($live)) {
         Assert-Plain $p
@@ -97,6 +98,7 @@ try {
 } catch {
     if ($installed -and [IO.Directory]::Exists($live)) { [IO.Directory]::Move($live,$failed) }
     if ($backedUp -and ![IO.Directory]::Exists($live)) { [IO.Directory]::Move($previous,$live); [void](Start-Image '') }
+    elseif($originalClosedForUpdate -and !$backedUp -and ![IO.File]::Exists((Join-Path $txn 'cancel')) -and [IO.Directory]::Exists($live)) { [void](Start-Image '') }
     [IO.File]::WriteAllText((Join-Path $txn 'result.txt'),'Update failed. See status.log. No session data was modified.')
     throw
 } finally { if ($null -ne $guard) { $guard.Dispose() } }

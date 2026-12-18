@@ -1,6 +1,7 @@
 package com.beykus.beygram.update;
 
-import com.google.gson.*;
+import kotlinx.serialization.json.*;
+import java.math.BigDecimal;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -40,22 +41,33 @@ public final class ReleaseCatalog {
         }
         return false;
     }
+    private static String value(JsonObject o,String key,boolean string) throws IOException {
+        JsonElement element=o.get(key);
+        if (!(element instanceof JsonPrimitive) || ((JsonPrimitive)element).isString()!=string) throw new IOException("Malformed release field: "+key);
+        return ((JsonPrimitive)element).getContent();
+    }
+    private static boolean flag(JsonObject o,String key) throws IOException {
+        String v=value(o,key,false);
+        if ("true".equals(v)) return true;
+        if ("false".equals(v)) return false;
+        throw new IOException("Malformed release flag");
+    }
     static Release parse(String body) throws IOException {
         try {
-            JsonObject r=JsonParser.parseString(body).getAsJsonObject();
-            String tag=r.get("tag_name").getAsString();
-            if (r.get("draft").getAsBoolean() || r.get("prerelease").getAsBoolean() ||
+            JsonObject r=(JsonObject)Json.Default.parseToJsonElement(body);
+            String tag=value(r,"tag_name",true);
+            if (flag(r,"draft") || flag(r,"prerelease") ||
                 !tag.startsWith("v") || !VERSION.matcher(tag.substring(1)).matches()) throw new IOException("Not a stable release");
             String[] names={APK,ZIP,MANIFEST,SIGNATURE}; long[] limits={256*MIB,512*MIB,1024,64}; Asset[] out=new Asset[4];
-            JsonArray assets=r.getAsJsonArray("assets");
+            JsonArray assets=(JsonArray)r.get("assets");
             if (assets.size()>128) throw new IOException("Too many release assets");
             for (JsonElement element:assets) {
-                JsonObject a=element.getAsJsonObject();
-                for(int i=0;i<names.length;i++) if (names[i].equals(a.get("name").getAsString())) {
-                    long size=a.get("size").getAsBigDecimal().longValueExact();
+                JsonObject a=(JsonObject)element;
+                for(int i=0;i<names.length;i++) if (names[i].equals(value(a,"name",true))) {
+                    long size=new BigDecimal(value(a,"size",false)).longValueExact();
                     if(out[i]!=null || size<1 || size>limits[i] ||
-                       !Objects.equals(DOWNLOAD+tag+"/"+names[i],a.get("browser_download_url").getAsString()) ||
-                       !"uploaded".equals(a.get("state").getAsString())) throw new IOException("Invalid asset metadata");
+                       !Objects.equals(DOWNLOAD+tag+"/"+names[i],value(a,"browser_download_url",true)) ||
+                       !"uploaded".equals(value(a,"state",true))) throw new IOException("Invalid asset metadata");
                     out[i]=new Asset(tag,names[i],size);
                 }
             }
