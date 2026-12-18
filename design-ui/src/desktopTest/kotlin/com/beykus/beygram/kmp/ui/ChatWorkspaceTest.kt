@@ -5,6 +5,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.skiaShader
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toArgb
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.test.assertTrue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import java.io.File
@@ -124,6 +129,67 @@ class ChatWorkspaceTest {
         assertNotEquals(a[0],b[0],"Native shader must change actual chrome pixels")
         writeFrame("desktop-skia-main-1120x760",skia)
         writeFrame("desktop-portable-glass-1120x760",fallback)
+    }
+
+    @Test fun glassTextMaintainsNormalTextContrastOnNativeAndPortableSurfaces() = runDesktopComposeUiTest(390,844) {
+        var mode by mutableStateOf(BeyGramThemeMode.Light)
+        var portable by mutableStateOf(false)
+        var labels by mutableStateOf(ChatLabels.English)
+        val colors = listOf(BeyGramThemeMode.Light to warmLight,
+            BeyGramThemeMode.Dark to warmDark, BeyGramThemeMode.Amoled to warmDark)
+        setContent {
+            CompositionLocalProvider(PreferPortableGlass provides portable) {
+                BeyGramTheme(mode,BeyGramStyle.LiquidGlass) {
+                    ChatWorkspace(ChatWorkspaceState(listOf(one),42,listOf(UiMessage(3,"Open chat",false))),
+                        ChatWorkspaceActions({},{},{_,_->}), labels=labels)
+                }
+            }
+        }
+        for ((variant,palette) in colors) for (isPortable in listOf(false,true)) {
+            runOnIdle { mode=variant; portable=isPortable; labels=ChatLabels.English }
+            val back=onNodeWithText("Back",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val placeholder=onNodeWithText("Message",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val page=onRoot().captureToImage()
+            runOnIdle { labels=ChatLabels.English.copy(back="",message="") }
+            val background=onRoot().captureToImage()
+            val id=variant.name.lowercase()+"-"+if(isPortable) "portable" else "skia"
+            assertGlyphContrast(page,background,back,palette.accentInk.toArgb(),"$id Back")
+            assertGlyphContrast(page,background,placeholder,palette.text.toArgb(),"$id placeholder")
+            writeFrame("contrast-$id-390x844",page)
+        }
+    }
+
+    // Compare real glyph pixels against the same pixels in the same compose frame with labels suppressed.
+    // Ignore anti-aliased edges; WCAG contrast concerns the intended opaque glyph colors.
+    private fun assertGlyphContrast(frame:ImageBitmap, baseline:ImageBitmap, box:Rect, ink:Int, name:String) {
+        val a=IntArray(frame.width*frame.height)
+        val b=IntArray(baseline.width*baseline.height)
+        frame.readPixels(a); baseline.readPixels(b)
+        var count=0
+        var minimum=21.0
+        fun channel(color:Int, shift:Int)=(color ushr shift) and 255
+        fun luminance(color:Int):Double {
+            fun linear(shift:Int):Double {
+                val s=channel(color,shift)/255.0
+                return if(s<=0.04045) s/12.92 else ((s+0.055)/1.055).pow(2.4)
+            }
+            return 0.2126*linear(16)+0.7152*linear(8)+0.0722*linear(0)
+        }
+        for(y in box.top.toInt().coerceAtLeast(0) until box.bottom.toInt().coerceAtMost(frame.height)) {
+            for(x in box.left.toInt().coerceAtLeast(0) until box.right.toInt().coerceAtMost(frame.width)) {
+                val i=y*frame.width+x
+                val pix=a[i]
+                if(pix!=b[i] && listOf(16,8,0).all { abs(channel(pix,it)-channel(ink,it))<=8 }) {
+                    count++
+                    val fg=luminance(pix)+0.05
+                    val bg=luminance(b[i])+0.05
+                    minimum=minOf(minimum,maxOf(fg,bg)/minOf(fg,bg))
+                }
+            }
+        }
+        assertTrue(count>8,"$name: foreground glyph not detected ($count pixels)")
+        println("$name: rendered contrast minimum=$minimum from $count glyph pixels")
+        assertTrue(minimum>=4.5,"$name contrast was $minimum:1")
     }
 
     private fun writeFrame(name:String, frame:ImageBitmap) {

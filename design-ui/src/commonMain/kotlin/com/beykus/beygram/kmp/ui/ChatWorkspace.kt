@@ -138,7 +138,7 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
     val p=workspacePalette.current
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(back) TextButton(onClick=goBack){ Text(labels.back) }
+            if(back) TextButton(onClick=goBack){ Text(labels.back, color=p.accentInk) }
             OneLine(state.chats.firstOrNull { it.id==id }?.title.orEmpty(),true)
         }
         val scroll=rememberLazyListState()
@@ -171,7 +171,7 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
             OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
                 if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
                     && canSubmit(draft,enabled)) {send();true} else false
-            },placeholder={Text(labels.message)},maxLines=5,shape=RoundedCornerShape(22.dp))
+            },placeholder={Text(labels.message, color=p.text)},maxLines=5,shape=RoundedCornerShape(22.dp))
             TextButton(onClick=send, enabled=canSubmit(draft,enabled)) {Text(labels.send)}
         }
     }
