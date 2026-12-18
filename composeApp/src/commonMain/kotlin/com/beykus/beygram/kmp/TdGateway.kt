@@ -67,7 +67,12 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     override suspend fun leave(chat: Long) { td.send(CloseChat(chatId = chat)) }
     override suspend fun history(chat: Long): List<TextRow> =
         td.send(GetChatHistory(chatId = chat, limit = 50)).messages.filterNotNull().map {
-            TextRow(it.id, (it.content as? MessageText)?.text?.text ?: "[Media]", it.isOutgoing)
+            val status = when (it.sendingState) {
+                is MessageSendingStatePending -> TextStatus.Pending
+                is MessageSendingStateFailed -> TextStatus.Failed
+                null -> TextStatus.Sent
+            }
+            TextRow(it.id, (it.content as? MessageText)?.text?.text ?: "[Media]", it.isOutgoing, status)
         }.asReversed()
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)
