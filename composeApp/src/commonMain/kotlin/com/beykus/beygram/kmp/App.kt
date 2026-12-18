@@ -43,6 +43,7 @@ fun App(
     enableNotifications: Boolean = true,
     onOpenWindow: () -> Unit = {},
     onExitApplication: () -> Unit = {},
+    onCheckUpdates: (() -> Unit)? = null,
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
     var settingsOpen by remember(gateway) { mutableStateOf(false) }
@@ -66,7 +67,7 @@ fun App(
                 openAppearance = openAppearance,
                 openSettings = if (login == LoginStep.Ready) ({ settingsOpen = true }) else null,
             ) {
-                TelegramSurface(gateway, documentChooser, login)
+                TelegramSurface(gateway, documentChooser, login, onOpenSettings = { settingsOpen = true })
             }
             if (settingsOpen && login == LoginStep.Ready) {
                 WorkspaceSettingsDialog(
@@ -74,6 +75,7 @@ fun App(
                     notificationPreferences = notificationPreferences,
                     onNotificationPreferencesChange = { notificationPreferences = it },
                     openAppearance = openAppearance,
+                    onCheckUpdates = onCheckUpdates,
                     onDismiss = { settingsOpen = false },
                 )
             }
@@ -82,7 +84,12 @@ fun App(
 }
 
 @Composable
-private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?, login: LoginStep) {
+private fun TelegramSurface(
+    gateway: Telegram,
+    documentChooser: DocumentChooser?,
+    login: LoginStep,
+    onOpenSettings: () -> Unit = {},
+) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
     var rows by remember { mutableStateOf(emptyList<ChatRow>()) }
@@ -280,6 +287,10 @@ private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?
                         gateway = tdGateway.profiles(),
                         chatId = openProfileId,
                         onBack = { profileChatId = null },
+                        onOpenSearch = {
+                            if (gateway is GlobalSearchGateway) searchOpen = true
+                        },
+                        onOpenNotifications = onOpenSettings,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

@@ -72,6 +72,7 @@ kotlin {
         }
         val desktopMain by getting { dependencies {
             implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
             implementation("io.ktor:ktor-client-cio:3.3.3")
             implementation("net.java.dev.jna:jna:5.17.0")
             implementation("io.github.jaredmdobson:concentus:1.0.2")

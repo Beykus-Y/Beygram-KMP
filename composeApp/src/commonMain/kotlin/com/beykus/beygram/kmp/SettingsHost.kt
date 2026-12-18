@@ -29,6 +29,7 @@ internal fun WorkspaceSettingsDialog(
     notificationPreferences: NotificationPreferences,
     onNotificationPreferencesChange: (NotificationPreferences) -> Unit,
     openAppearance: () -> Unit,
+    onCheckUpdates: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
@@ -78,6 +79,7 @@ internal fun WorkspaceSettingsDialog(
                         onDismiss()
                         openAppearance()
                     },
+                    onCheckUpdates = onCheckUpdates,
                     onDismiss = onDismiss,
                 )
             }
@@ -94,6 +96,7 @@ private fun SettingsMainContent(
     onOpenStorage: () -> Unit,
     onOpenSessions: () -> Unit,
     onOpenAppearance: () -> Unit,
+    onCheckUpdates: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val p = workspaceColors()
@@ -143,7 +146,12 @@ private fun SettingsMainContent(
             )
 
             HorizontalDivider(color = scheme.outlineVariant)
-            OutlinedButton(onClick = onOpenAppearance) { Text("Appearance") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenAppearance) { Text("Appearance") }
+                if (onCheckUpdates != null) {
+                    OutlinedButton(onClick = onCheckUpdates) { Text("Check for updates") }
+                }
+            }
         }
     }
 }

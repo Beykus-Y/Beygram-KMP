@@ -191,12 +191,16 @@ def assemble(checkout, work, meta):
         env[signing.EMBED] = meta["embedded"]
         if meta["embedded"] == "1":
             env.update(signing.load_values(None, signing.TELEGRAM))
+        for provider_key in signing.PROVIDER:
+            provider_val = os.environ.get(provider_key, "")
+            if provider_val:
+                env[provider_key] = provider_val
         target = ":composeApp:createDistributable" if meta["target"] == "windows" else ":androidApp:assembleRelease"
         wrapper = project / ("gradlew.bat" if os.name == "nt" else "gradlew")
         signing.run((wrapper, target, "--no-daemon", "--no-build-cache", "--no-configuration-cache",
                      "-Pkotlin.incremental=false", "-Pkotlin.compiler.execution.strategy=in-process"),
                     cwd=project, env=env, timeout=1500, message="Private packaging failed (no credential-bearing logs were retained).")
-        for key in signing.TELEGRAM + (signing.EMBED,):
+        for key in signing.TELEGRAM + signing.PROVIDER + (signing.EMBED,):
             env.pop(key, None)
         if meta["target"] == "windows":
             signing.package_windows_image(checkout, project, work, payload, meta["commit"])

@@ -22,7 +22,12 @@ kotlin {
             dependsOn(commonMain.get())
             dependencies { implementation("org.jetbrains.compose.ui:ui-skiko:1.13.0") }
         }
-        val desktopMain by getting { dependsOn(skiaMain) }
+        val desktopMain by getting {
+            dependsOn(skiaMain)
+            dependencies {
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+            }
+        }
         val iosMain by getting { dependsOn(skiaMain) }
         commonMain.dependencies {
             api("org.jetbrains.compose.runtime:runtime:1.13.0")

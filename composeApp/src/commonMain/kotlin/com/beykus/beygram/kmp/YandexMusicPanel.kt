@@ -1,14 +1,26 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Button
+import androidx.compose.material.ButtonDefaults
+import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
+import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
@@ -22,7 +34,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.music.Lookup
 import com.beykus.beygram.kmp.music.MusicTransport
 import com.beykus.beygram.kmp.music.Track
@@ -64,14 +83,30 @@ internal fun YandexMusicPanel(session: MusicSession) {
         Text("Catalog access is not available on this platform yet.")
         return
     }
+    val p = workspaceColors()
     val config = remember { yandexMusicConfig() }
     if (!config.isOAuthConfigured) {
-        Text("Вход в Яндекс Музыку не настроен в этой сборке.", style = MaterialTheme.typography.subtitle1)
-        Text(
-            "Укажите OAUTH_CLIENT_ID и OAUTH_CLIENT_SECRET (а также MP3_SALT и SIGN_KEY) в окружении сборки или запуска. " +
-                "Токены выдаёт OAuth device flow и сохраняются локально на устройстве до выхода.",
-            style = MaterialTheme.typography.body2,
-        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colors.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Яндекс Музыка", style = MaterialTheme.typography.h6, fontWeight = FontWeight.Bold)
+                Text(
+                    "Вход в Яндекс Музыку не настроен в этой сборке.",
+                    style = MaterialTheme.typography.subtitle1,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "Укажите OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, MP3_SALT и SIGN_KEY в окружении сборки или запуска.",
+                    style = MaterialTheme.typography.body2,
+                    color = p.text.copy(alpha = 0.72f),
+                )
+            }
+        }
         return
     }
 
@@ -356,85 +391,178 @@ internal fun YandexMusicPanel(session: MusicSession) {
 
     if (tokens == null) {
         val code = pending
-        if (code == null) {
-            Button(enabled = !authBusy, onClick = { startSignIn() }) {
-                Text(if (authBusy) "Начинаем вход…" else "Войти в Яндекс Музыку")
-            }
-            if (authNote.isNotBlank()) Text(authNote, style = MaterialTheme.typography.body2)
-        } else {
-            Text("Откройте страницу Яндекса и введите код:", style = MaterialTheme.typography.body2)
-            Text(code.verificationUrl, style = MaterialTheme.typography.body2)
-            Text(code.userCode, style = MaterialTheme.typography.h4)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    if (!openUrl(code.verificationUrl)) {
-                        authNote = "Не удалось открыть браузер. Откройте ссылку вручную: ${code.verificationUrl}"
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colors.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Яндекс Музыка", style = MaterialTheme.typography.h6, fontWeight = FontWeight.Bold)
+                if (code == null) {
+                    Text(
+                        "Подключите аккаунт через OAuth device flow для поиска треков и «Моей волны».",
+                        style = MaterialTheme.typography.body2,
+                        color = p.text.copy(alpha = 0.75f),
+                    )
+                    Button(
+                        enabled = !authBusy,
+                        onClick = { startSignIn() },
+                        shape = CircleShape,
+                    ) {
+                        Text(if (authBusy) "Начинаем вход…" else "Войти в Яндекс Музыку", fontWeight = FontWeight.SemiBold)
                     }
-                }) { Text("Открыть страницу") }
-                OutlinedButton(onClick = {
-                    authNote = "Вход отменён."
-                    pending = null
-                }) { Text("Отмена") }
+                    if (authNote.isNotBlank()) Text(authNote, style = MaterialTheme.typography.body2)
+                } else {
+                    Text("Откройте страницу Яндекса и введите код:", style = MaterialTheme.typography.body2)
+                    Text(code.verificationUrl, style = MaterialTheme.typography.caption, color = p.accentInk)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colors.primary.copy(alpha = 0.1f))
+                            .padding(vertical = 14.dp, horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            code.userCode,
+                            style = MaterialTheme.typography.h4,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 3.sp,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (!openUrl(code.verificationUrl)) {
+                                    authNote = "Не удалось открыть браузер. Откройте ссылку вручную: ${code.verificationUrl}"
+                                }
+                            },
+                            shape = CircleShape,
+                        ) { Text("Открыть страницу") }
+                        OutlinedButton(
+                            onClick = {
+                                authNote = "Вход отменён."
+                                pending = null
+                            },
+                            shape = CircleShape,
+                        ) { Text("Отмена") }
+                    }
+                    Text(authNote.ifBlank { "Ожидание подтверждения…" }, style = MaterialTheme.typography.caption)
+                }
             }
-            Text(authNote.ifBlank { "Ожидание подтверждения…" }, style = MaterialTheme.typography.caption)
         }
         return
     }
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Яндекс Музыка: вход выполнен", style = MaterialTheme.typography.subtitle1)
-            TextButton(
-                enabled = !searchBusy && !waveBusy && resolving == null,
-                onClick = {
-                    updateTokens(null)
-                    pending = null
-                    authNote = ""
-                    query = ""
-                    results = emptyList()
-                    note = ""
-                    waveTracks = emptyList()
-                    waveSessionId = null
-                    waveQueue = emptyList()
-                    waveNote = ""
-                },
-            ) { Text("Выйти") }
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            enabled = !searchBusy && resolving == null,
-            label = { Text("Исполнитель или трек") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                enabled = !searchBusy && !waveBusy && resolving == null && query.isNotBlank(),
-                onClick = { doSearch() },
-            ) { Text(if (searchBusy) "Ищем…" else "Найти") }
-        }
-        if (searchBusy) Text("Ищем…", style = MaterialTheme.typography.caption)
-        if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                enabled = !waveBusy && !searchBusy && resolving == null,
-                onClick = { loadWave(more = false) },
-            ) { Text(if (waveBusy && waveTracks.isEmpty()) "Загружаем…" else "Моя волна") }
-            if (waveTracks.isNotEmpty()) {
-                OutlinedButton(
-                    enabled = !waveBusy && !searchBusy && resolving == null,
-                    onClick = { loadWave(more = true) },
-                ) { Text(if (waveBusy) "Загружаем…" else "Ещё треки") }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xff2c1f33), Color(0xff5b2a47), Color(0xff84423b)),
+                        ),
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "ЯНДЕКС МУЗЫКА · МОЯ ВОЛНА",
+                        color = Color(0xffffd180),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
+                    )
+                    TextButton(
+                        enabled = !searchBusy && !waveBusy && resolving == null,
+                        onClick = {
+                            updateTokens(null)
+                            pending = null
+                            authNote = ""
+                            query = ""
+                            results = emptyList()
+                            note = ""
+                            waveTracks = emptyList()
+                            waveSessionId = null
+                            waveQueue = emptyList()
+                            waveNote = ""
+                        },
+                    ) { Text("Выйти", color = Color.White.copy(alpha = 0.88f)) }
+                }
+                Text(
+                    "Персональный поток",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !waveBusy && !searchBusy && resolving == null,
+                        onClick = { loadWave(more = false) },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            backgroundColor = Color(0xffffcc00),
+                            contentColor = Color(0xff1a1610),
+                        ),
+                    ) { Text(if (waveBusy && waveTracks.isEmpty()) "Загружаем…" else "Моя волна", fontWeight = FontWeight.Bold) }
+                    if (waveTracks.isNotEmpty()) {
+                        OutlinedButton(
+                            enabled = !waveBusy && !searchBusy && resolving == null,
+                            onClick = { loadWave(more = true) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                backgroundColor = Color.White.copy(alpha = 0.14f),
+                                contentColor = Color.White,
+                            ),
+                        ) { Text(if (waveBusy) "Загружаем…" else "Ещё треки") }
+                    }
+                }
+                if (waveNote.isNotBlank()) Text(waveNote, color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.body2)
             }
         }
-        if (waveNote.isNotBlank()) Text(waveNote, style = MaterialTheme.typography.body2)
+
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colors.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        enabled = !searchBusy && resolving == null,
+                        label = { Text("Исполнитель или трек") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        enabled = !searchBusy && !waveBusy && resolving == null && query.isNotBlank(),
+                        onClick = { doSearch() },
+                        shape = CircleShape,
+                    ) { Text(if (searchBusy) "Ищем…" else "Найти") }
+                }
+                if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2)
+            }
+        }
 
         if (!session.streamSupported) {
             Text(
@@ -444,28 +572,70 @@ internal fun YandexMusicPanel(session: MusicSession) {
         }
 
         if (results.isNotEmpty()) {
-            Text("Результаты поиска", style = MaterialTheme.typography.subtitle1)
-            for (track in results) key(track.id) {
-                YandexTrackRow(
-                    track = track,
-                    canPlay = session.streamSupported,
-                    busy = session.busy || searchBusy || waveBusy,
-                    resolving = resolving == track.id.id,
-                    onPlay = { playTrack(track) { note = it } },
-                )
-            }
+            YandexTrackCard(
+                title = "Результаты поиска",
+                tracks = results,
+                canPlay = session.streamSupported,
+                busy = session.busy || searchBusy || waveBusy,
+                resolvingId = resolving,
+                onPlay = { track -> playTrack(track) { note = it } },
+            )
         }
 
         if (waveTracks.isNotEmpty()) {
-            Text("Моя волна", style = MaterialTheme.typography.subtitle1)
-            for (track in waveTracks) key(track.id) {
-                YandexTrackRow(
-                    track = track,
-                    canPlay = session.streamSupported,
-                    busy = session.busy || searchBusy || waveBusy,
-                    resolving = resolving == track.id.id,
-                    onPlay = { playTrack(track) { waveNote = it } },
-                )
+            YandexTrackCard(
+                title = "Моя волна",
+                tracks = waveTracks,
+                canPlay = session.streamSupported,
+                busy = session.busy || searchBusy || waveBusy,
+                resolvingId = resolving,
+                onPlay = { track -> playTrack(track) { waveNote = it } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun YandexTrackCard(
+    title: String,
+    tracks: List<Track>,
+    canPlay: Boolean,
+    busy: Boolean,
+    resolvingId: String?,
+    onPlay: (Track) -> Unit,
+) {
+    val p = workspaceColors()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            title.uppercase(),
+            color = p.text.copy(alpha = 0.65f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colors.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                tracks.forEachIndexed { index, track ->
+                    key(track.id) {
+                        if (index > 0) {
+                            Divider(color = p.text.copy(alpha = 0.08f), modifier = Modifier.padding(start = 70.dp))
+                        }
+                        YandexTrackRow(
+                            track = track,
+                            canPlay = canPlay,
+                            busy = busy,
+                            resolving = resolvingId == track.id.id,
+                            onPlay = { onPlay(track) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -479,12 +649,43 @@ private fun YandexTrackRow(
     resolving: Boolean,
     onPlay: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Text(track.title, style = MaterialTheme.typography.subtitle1)
-        Text(track.artist, style = MaterialTheme.typography.caption)
+    val p = workspaceColors()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (canPlay && !busy && !resolving) Modifier.clickable(onClick = onPlay) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colors.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("♫", color = p.accentInk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                track.title,
+                style = MaterialTheme.typography.subtitle1,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                track.artist,
+                style = MaterialTheme.typography.caption,
+                color = p.text.copy(alpha = 0.7f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (canPlay) {
             TextButton(enabled = !busy && !resolving, onClick = onPlay) {
-                Text(if (resolving) "Загрузка…" else "Play")
+                Text(if (resolving) "Загрузка…" else "Play", color = p.accentInk, fontWeight = FontWeight.SemiBold)
             }
         }
     }

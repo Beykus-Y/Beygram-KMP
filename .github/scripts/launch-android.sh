@@ -6,7 +6,7 @@ adb shell am start -W -n com.beykus.beygram.kmp.sandbox/com.beykus.beygram.kmp.a
 for i in {1..25}; do
   adb shell uiautomator dump /sdcard/kmp-launch.xml >/dev/null
   ui=$(adb shell cat /sdcard/kmp-launch.xml)
-  if [[ "$ui" == *"TDLib 1.8.71"* && "$ui" == *"Telegram API ID"* ]]; then
+  if [[ "$ui" == *"TDLib 1.8.71"* && ( "$ui" == *"Telegram API ID"* || "$ui" == *"Phone number with country code"* ) ]]; then
     echo "Installed launcher shows native TDLib version and unauthenticated form"
     exit 0
   fi

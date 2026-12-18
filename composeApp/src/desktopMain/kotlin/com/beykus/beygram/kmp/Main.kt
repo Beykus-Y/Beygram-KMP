@@ -37,6 +37,7 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
     try {
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
+                val shellScope = rememberCoroutineScope()
                 CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides !smoke) {
                     App(
                         gateway = gateway,
@@ -49,6 +50,7 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
                             window.requestFocus()
                         },
                         onExitApplication = ::exitApplication,
+                        onCheckUpdates = if (smoke) null else ({ WindowsShell.checkForUpdates(window, shellScope, ::exitApplication) }),
                     )
                 }
                 if (smoke) LaunchedEffect(Unit) {
@@ -59,11 +61,9 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
                     println("BeyGram window visible; native TDLib version=" + version)
                     exitApplication()
                 }
-                val shellScope = rememberCoroutineScope()
                 DisposableEffect(window) {
                     WindowsShell.decorate(window)
-                    val detach = if (smoke) ({}) else WindowsShell.addUpdateMenu(window, shellScope, ::exitApplication)
-                    onDispose { detach() }
+                    onDispose {}
                 }
             }
         }

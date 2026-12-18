@@ -24,6 +24,8 @@ internal fun ProfileWorkspaceScreen(
     chatId: Long,
     onBack: () -> Unit,
     onOpenMessage: (chatId: Long, messageId: Long) -> Unit = { _, _ -> },
+    onOpenSearch: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = workspaceColors()
@@ -35,6 +37,8 @@ internal fun ProfileWorkspaceScreen(
     var selectedTab by remember(chatId) { mutableStateOf(UiSharedMediaTab.Media) }
     val tabStates = remember(chatId) { mutableStateMapOf<UiSharedMediaTab, UiSharedMediaTabState>() }
     val tabCursors = remember(chatId) { mutableStateMapOf<UiSharedMediaTab, Long>() }
+    var muted by remember(chatId) { mutableStateOf(false) }
+    var statusBanner by remember(chatId) { mutableStateOf<String?>(null) }
 
     suspend fun loadTabPage(tab: UiSharedMediaTab, reset: Boolean) {
         val current = if (reset) UiSharedMediaTabState(loading = true) else (tabStates[tab] ?: UiSharedMediaTabState()).copy(loadingMore = true, error = null)
@@ -73,7 +77,7 @@ internal fun ProfileWorkspaceScreen(
     if (loaded == null) {
         Column(modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("Back", color = p.accentInk) }
+                TextButton(onClick = onBack) { Text("← Back", color = p.accentInk) }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
@@ -107,6 +111,18 @@ internal fun ProfileWorkspaceScreen(
             onOpenMessage(chatId, item.messageId)
             onBack()
         },
+        muted = muted,
+        onCall = { statusBanner = "Voice calls are not available in this KMP build yet." },
+        onSearch = {
+            onBack()
+            onOpenSearch()
+        },
+        onToggleMute = {
+            muted = !muted
+            statusBanner = if (muted) "Notifications muted for this chat." else "Notifications unmuted for this chat."
+        },
+        onNotifications = onOpenNotifications,
+        statusBanner = statusBanner,
         modifier = modifier,
     )
 }

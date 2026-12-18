@@ -47,6 +47,14 @@ jobs:
           xcodebuild -version
           xcrun --sdk ${{ matrix.sdk }} --show-sdk-version
       - name: Link Compose and TDLib for this platform
+        env:
+          TELEGRAM_API_ID: ${{ matrix.sdk == 'iphoneos' && secrets.TELEGRAM_API_ID || '' }}
+          TELEGRAM_API_HASH: ${{ matrix.sdk == 'iphoneos' && secrets.TELEGRAM_API_HASH || '' }}
+          OAUTH_CLIENT_ID: ${{ matrix.sdk == 'iphoneos' && secrets.OAUTH_CLIENT_ID || '' }}
+          OAUTH_CLIENT_SECRET: ${{ matrix.sdk == 'iphoneos' && secrets.OAUTH_CLIENT_SECRET || '' }}
+          MP3_SALT: ${{ matrix.sdk == 'iphoneos' && secrets.MP3_SALT || '' }}
+          SIGN_KEY: ${{ matrix.sdk == 'iphoneos' && secrets.SIGN_KEY || '' }}
+          BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: ${{ matrix.sdk == 'iphoneos' && secrets.TELEGRAM_API_ID != '' && secrets.TELEGRAM_API_HASH != '' && '1' || '0' }}
         run: |
           bash gradlew :composeApp:link${{ matrix.config }}Framework${{ matrix.target }} --stacktrace
           folder="$PWD/composeApp/build/bin/${{ matrix.targetDir }}/$(echo '${{ matrix.config }}' | tr '[:upper:]' '[:lower:]')Framework"

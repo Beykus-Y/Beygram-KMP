@@ -41,6 +41,14 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
       - name: Build install-independent Windows image
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          MP3_SALT: ${{ secrets.MP3_SALT }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+          BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: ${{ secrets.TELEGRAM_API_ID != '' && secrets.TELEGRAM_API_HASH != '' && '1' || '0' }}
         run: .\gradlew.bat :composeApp:createDistributable --stacktrace
       - name: Zip, extract and launch the packaged Windows executable
         shell: pwsh
@@ -63,6 +71,14 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
       - name: Build debug and unsigned release APKs
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          MP3_SALT: ${{ secrets.MP3_SALT }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+          BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: ${{ secrets.TELEGRAM_API_ID != '' && secrets.TELEGRAM_API_HASH != '' && '1' || '0' }}
         run: ./gradlew :androidApp:assembleDebug :androidApp:assembleRelease :androidApp:assembleDebugAndroidTest --stacktrace
       - name: Enable KVM on the disposable hosted emulator
         run: |

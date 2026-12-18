@@ -1,13 +1,19 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
@@ -15,6 +21,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
@@ -165,19 +172,140 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     }
 }
 @Composable private fun MusicLibrary(s: MusicSession) {
-    val picker=rememberAudioPicker { name,source -> s.play(name,"Your library",source) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Surface(shape=RoundedCornerShape(20.dp)) {
-            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xff26203c),Color(0xff403369),Color(0xff4c446a)))).padding(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text("BEYGRAM ORIGINAL",color=Color(0xffd2c4ff),style=MaterialTheme.typography.overline)
-                Text("Afterglow",color=Color.White,style=MaterialTheme.typography.h4,fontWeight=FontWeight.SemiBold)
-                Text("A twelve-second original chime. No account or connection needed.",color=Color.White)
-                Button(enabled=s.available&&!s.busy,onClick={s.play("Afterglow","BeyGram Originals",MusicMedia.Demo)}) { Text("Play Afterglow") }
+    val p = workspaceColors()
+    val picker = rememberAudioPicker { name, source -> s.play(name, "Your library", source) }
+    val dark = MaterialTheme.colors.background.luminance() < 0.5f
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 340.dp
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                elevation = if (dark) 0.dp else 4.dp,
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xff231d38), Color(0xff3d3068), Color(0xff52467c)),
+                            ),
+                        )
+                        .padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "BEYGRAM ORIGINAL",
+                            color = Color(0xffd2c4ff),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                        )
+                        Text(
+                            "Afterglow",
+                            color = Color.White,
+                            fontSize = 28.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                        Text(
+                            "A twelve-second original chime. No account or connection needed.",
+                            color = Color.White.copy(alpha = 0.86f),
+                            style = MaterialTheme.typography.body2,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                enabled = s.available && !s.busy,
+                                onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = Color(0xff8e7bff),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Play Afterglow", fontWeight = FontWeight.SemiBold)
+                            }
+                            if (picker != null) {
+                                OutlinedButton(
+                                    enabled = !s.busy,
+                                    onClick = picker,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        backgroundColor = Color.White.copy(alpha = 0.12f),
+                                        contentColor = Color.White,
+                                    ),
+                                ) {
+                                    Text("Open local audio", fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                    if (wide) {
+                        MusicVinylCollage()
+                    }
+                }
             }
+            if (!s.available) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colors.surface,
+                    modifier = Modifier.fillMaxWidth().border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(16.dp)),
+                ) {
+                    Text(
+                        "Audio playback is not available on this platform yet.",
+                        modifier = Modifier.padding(14.dp),
+                        color = p.text,
+                    )
+                }
+            }
+            if (s.error.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colors.error.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(s.error, color = MaterialTheme.colors.error, modifier = Modifier.padding(14.dp))
+                }
+            }
+            MusicCatalogPanel(s)
         }
-        if(picker!=null) OutlinedButton(enabled=!s.busy,onClick=picker) { Text("Open local audio") }
-        if(!s.available) Text("Audio playback is not available on this platform yet.")
-        if(s.error.isNotEmpty()) Text(s.error,color=MaterialTheme.colors.error)
-        MusicCatalogPanel(s)
+    }
+}
+
+@Composable
+private fun MusicVinylCollage() {
+    Box(Modifier.size(width = 104.dp, height = 104.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(82.dp)
+                .offset(x = 12.dp, y = (-6).dp)
+                .clip(CircleShape)
+                .background(Color(0xff191529))
+                .border(1.5.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(Color(0xff6b59b5)))
+        }
+        Box(
+            Modifier
+                .size(72.dp)
+                .offset(x = (-8).dp, y = 6.dp)
+                .rotate(-8f)
+                .shadow(6.dp, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xff4a3b86))
+                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("♫", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }

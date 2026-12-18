@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -163,6 +164,8 @@ class StickersAndVideoNotesUiTest {
         mainClock.advanceTimeByFrame()
         waitUntil(timeoutMillis = 5_000) {
             mainClock.advanceTimeByFrame()
+            val decodedRendered = onAllNodesWithText("✨").fetchSemanticsNodes().isEmpty()
+            if (!decodedRendered) return@waitUntil false
             val frame = onRoot().captureToImage()
             val px = IntArray(160 * 160)
             frame.readPixels(px, startX = 0, startY = 0, width = 160, height = 160)
