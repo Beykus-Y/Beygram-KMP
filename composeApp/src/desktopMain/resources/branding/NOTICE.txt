@@ -1,0 +1,2 @@
+Window/launcher icon: BeyGram, from Beykus-Y/BeyGram, commit 8e92f7a0d5275623e6a5fe303a54c329cb78516e, app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp (Git blob d540b1b673617f94fd9993e2262ad20f02f8806a). Re-encoded to PNG/ICO, no design changes. The upstream GPL-3.0 license is included in this directory; this notice is limited to the icon.
+Source: https://github.com/Beykus-Y/BeyGram/blob/8e92f7a0d5275623e6a5fe303a54c329cb78516e/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp
