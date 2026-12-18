@@ -235,8 +235,14 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             }
         }
     }
-    override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> =
-        stickerAndVideoNoteController.richMediaHistory(chatId, limit)
+    override suspend fun richMediaHistory(chatId: Long, limit: Int, fromMessageId: Long): List<RichMediaMessage> =
+        stickerAndVideoNoteController.richMediaHistory(chatId, limit, fromMessageId)
+
+    override fun observeRichMediaPermission(ref: ChatMediaRef): Flow<Boolean> =
+        stickerAndVideoNoteController.observeRichMediaPermission(ref)
+
+    override fun isRichMediaPermissionCurrent(ref: ChatMediaRef): Boolean =
+        stickerAndVideoNoteController.isRichMediaPermissionCurrent(ref)
 
     override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> =
         stickerAndVideoNoteController.transferRawMedia(ref)

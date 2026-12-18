@@ -47,6 +47,7 @@ actual fun VideoNotePlatformSurface(
     videoBytes: ByteArray?,
     playing: Boolean,
     durationSeconds: Int,
+    onFirstFrame: () -> Unit,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
     onEnded: () -> Unit,
     onError: () -> Unit,
@@ -54,6 +55,7 @@ actual fun VideoNotePlatformSurface(
 ) {
     if (privatePath.isNullOrBlank() && (videoBytes == null || videoBytes.isEmpty())) return
 
+    val currentOnFirstFrame by rememberUpdatedState(onFirstFrame)
     val currentOnProgress by rememberUpdatedState(onProgress)
     val currentOnEnded by rememberUpdatedState(onEnded)
     val currentOnError by rememberUpdatedState(onError)
@@ -63,6 +65,8 @@ actual fun VideoNotePlatformSurface(
     var prepared by remember(privatePath, videoBytes) { mutableStateOf(false) }
     var activeSurface by remember { mutableStateOf<Surface?>(null) }
 
+    var nativeRendered by remember(privatePath, videoBytes) { mutableStateOf(false) }
+    var sentFrame by remember(privatePath, videoBytes) { mutableStateOf(false) }
     DisposableEffect(privatePath, videoBytes) {
         val mp = MediaPlayer()
         prepared = false
@@ -75,6 +79,10 @@ actual fun VideoNotePlatformSurface(
             mp.setOnPreparedListener {
                 prepared = true
                 if (currentPlaying) runCatching { it.start() }
+            }
+            mp.setOnInfoListener { source, what, _ ->
+                if (source === player && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) nativeRendered = true
+                false
             }
             mp.setOnCompletionListener {
                 currentOnEnded()
@@ -91,6 +99,10 @@ actual fun VideoNotePlatformSurface(
             currentOnError()
         }
         onDispose {
+            mp.setOnInfoListener(null)
+            mp.setOnPreparedListener(null)
+            mp.setOnCompletionListener(null)
+            mp.setOnErrorListener(null)
             player = null
             prepared = false
             runCatching { mp.reset() }
@@ -135,7 +147,14 @@ actual fun VideoNotePlatformSurface(
                         activeSurface = null
                         return true
                     }
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                        if (nativeRendered && !sentFrame && currentPlaying && activeSurface != null &&
+                            isAvailable && isShown && windowVisibility == View.VISIBLE &&
+                            runCatching { player?.isPlaying == true }.getOrDefault(false)) {
+                            sentFrame = true
+                            currentOnFirstFrame()
+                        }
+                    }
                 }
             }
         },
@@ -162,3 +181,5 @@ private class ByteArrayMediaDataSource(private val data: ByteArray) : MediaDataS
     override fun getSize(): Long = data.size.toLong()
     override fun close() = Unit
 }
+
+internal actual val supportsNativeVideoNotes: Boolean = true

@@ -56,6 +56,7 @@ data class RichMediaMessage(
     val text: String,
     val sticker: ChatStickerSummary? = null,
     val videoNote: ChatVideoNoteSummary? = null,
+    val presentationRef: ChatMediaRef? = null,
 )
 
 sealed interface RawMediaTransfer {
@@ -71,7 +72,9 @@ sealed interface RawMediaTransfer {
  * Implemented by [com.beykus.beygram.kmp.TdGateway].
  */
 interface StickerAndVideoNoteGateway {
-    suspend fun richMediaHistory(chatId: Long, limit: Int = 50): List<RichMediaMessage> = emptyList()
+    suspend fun richMediaHistory(chatId: Long, limit: Int = 50, fromMessageId: Long = 0): List<RichMediaMessage> = emptyList()
+    fun observeRichMediaPermission(ref: ChatMediaRef): Flow<Boolean> = flowOf(false)
+    fun isRichMediaPermissionCurrent(ref: ChatMediaRef): Boolean = false
     fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> = flowOf(RawMediaTransfer.Unavailable)
 }
 

@@ -76,11 +76,15 @@ fun VideoNoteMessageBubble(
     val p = workspacePalette.current
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
+    val canDownload = supportsNativeVideoNotes && !videoNote.isSecret && videoNote.file?.allowed == true && rawMediaLoader != null
 
     // Decode instant minithumbnail bytes (unless secret)
-    val miniPreview by produceState<ImageBitmap?>(null, videoNote.minithumbnailBytes, videoNote.isSecret) {
-        val raw = videoNote.minithumbnailBytes
-        value = if (!videoNote.isSecret && raw != null) decodeVideoNoteMinithumbnail(raw) else null
+    val miniPreview by key(videoNote.file, videoNote.thumbnail, videoNote.minithumbnailBytes, videoNote.isSecret) {
+        produceState<ImageBitmap?>(null) {
+            val raw = videoNote.minithumbnailBytes
+            val allowed = videoNote.file?.allowed == true || videoNote.thumbnail?.allowed == true
+            if (!videoNote.isSecret && allowed && raw != null && raw.size <= 16 * 1024) value = decodeVideoNoteMinithumbnail(raw)
+        }
     }
 
     // Auto-download thumbnail via TDLib media loader (unless secret)
@@ -108,7 +112,7 @@ fun VideoNoteMessageBubble(
     val rawState by key(videoNote.file, downloadAttempt, rawMediaLoader) {
         produceState<RawMediaState?>(null) {
             val ref = videoNote.file
-            if (downloadAttempt > 0 && ref != null && ref.allowed && rawMediaLoader != null) {
+            if (canDownload && downloadAttempt > 0 && ref != null && rawMediaLoader != null) {
                 rawMediaLoader.loadRaw(ref).collect { value = it }
             }
         }
@@ -124,10 +128,6 @@ fun VideoNoteMessageBubble(
             playbackFailed = false
             activeSession = true
             playing = true
-            if (!playedMarked) {
-                playedMarked = true
-                onPlayed()
-            }
         }
     }
 
@@ -135,10 +135,18 @@ fun VideoNoteMessageBubble(
         if (downloadFailed) pendingPlayAfterDownload = false
     }
 
-    val canDownload = videoNote.file?.allowed == true && rawMediaLoader != null
+    val revoked = rawState is RawMediaState.Unavailable
+    LaunchedEffect(revoked) {
+        if (revoked) {
+            activeSession = false
+            playing = false
+            progressFraction = 0f
+            remainingSeconds = videoNote.durationSeconds
+        }
+    }
 
     fun handleClick() {
-        if (!canDownload) return
+        if (!canDownload || revoked) return
         if (readyMedia == null) {
             if (!isDownloading) {
                 pendingPlayAfterDownload = true
@@ -149,10 +157,6 @@ fun VideoNoteMessageBubble(
             if (!activeSession) {
                 activeSession = true
                 playing = true
-                if (!playedMarked) {
-                    playedMarked = true
-                    onPlayed()
-                }
             } else {
                 playing = !playing
             }
@@ -160,6 +164,7 @@ fun VideoNoteMessageBubble(
     }
 
     val stateDesc = when {
+        !canDownload || revoked -> labels.unavailable
         playing -> labels.playingState
         activeSession -> labels.pausedState
         isDownloading -> labels.loadingState
@@ -183,11 +188,13 @@ fun VideoNoteMessageBubble(
                     .fillMaxSize()
                     .clip(CircleShape)
                     .background(VideoNoteBackdropBrush)
-                    .combinedClickable(
-                        role = Role.Button,
-                        onClickLabel = if (playing) labels.pauseAction else labels.playAction,
-                        onClick = ::handleClick,
-                        onLongClick = onLongPress,
+                    .then(
+                        if (canDownload || onLongPress != null) Modifier.combinedClickable(
+                            role = if (canDownload && !revoked) Role.Button else null,
+                            onClickLabel = if (!canDownload || revoked) null else if (playing) labels.pauseAction else labels.playAction,
+                            onClick = ::handleClick,
+                            onLongClick = onLongPress,
+                        ) else Modifier
                     )
                     .semantics {
                         contentDescription = a11yDescription
@@ -196,7 +203,7 @@ fun VideoNoteMessageBubble(
                 contentAlignment = Alignment.Center,
             ) {
                 // Minithumbnail & Thumbnail layers
-                val preview = thumbBitmap ?: miniPreview
+                val preview = if (videoNote.isSecret || revoked) null else thumbBitmap ?: miniPreview
                 if (preview != null) {
                     Image(
                         bitmap = preview,
@@ -207,12 +214,18 @@ fun VideoNoteMessageBubble(
                 }
 
                 // Active video surface inside circular clip
-                if (activeSession && readyMedia != null) {
-                    VideoNotePlatformSurface(
+                if (canDownload && activeSession && readyMedia != null) {
+                    key(videoNote.file, readyMedia) { VideoNotePlatformSurface(
                         privatePath = readyMedia.privatePath,
                         videoBytes = readyMedia.bytes,
                         playing = playing,
                         durationSeconds = videoNote.durationSeconds,
+                        onFirstFrame = {
+                            if (playing && !playedMarked && !videoNote.isViewed) {
+                                playedMarked = true
+                                if (!outgoing) onPlayed()
+                            }
+                        },
                         onProgress = { posMs, durMs ->
                             progressFraction = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
                             remainingSeconds = ((durMs - posMs + 500L) / 1000L).toInt().coerceAtLeast(0)
@@ -229,7 +242,7 @@ fun VideoNoteMessageBubble(
                             playbackFailed = true
                         },
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    )
+                    ) }
                 }
 
                 // Progress ring (playback or download)
@@ -258,6 +271,13 @@ fun VideoNoteMessageBubble(
                         modifier = Modifier
                             .background(Color.Black.copy(alpha = 0.65f), CircleShape)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    !canDownload || revoked -> Text(
+                        text = labels.unavailable,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.62f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                     !playing -> Box(
                         modifier = Modifier
@@ -309,7 +329,7 @@ fun VideoNoteMessageBubble(
             }
 
             // Unseen dot next to the circle
-            if (!videoNote.isViewed && !playedMarked) {
+            if (!videoNote.isSecret && !revoked && !videoNote.isViewed && !playedMarked) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)

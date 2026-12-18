@@ -3,6 +3,11 @@ package com.beykus.beygram.kmp.stickers
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -23,6 +28,8 @@ import com.beykus.beygram.kmp.ui.videonotes.UiVideoNoteLabels
 import com.beykus.beygram.kmp.ui.videonotes.VideoNoteMessageBubble
 import com.beykus.beygram.kmp.workspaceRef
 import kotlinx.coroutines.flow.map
+
+private val LocalRichMediaGateway = staticCompositionLocalOf<StickerAndVideoNoteGateway?> { null }
 
 fun ChatStickerSummary.toUiStickerData(): UiStickerData = UiStickerData(
     format = when (format) {
@@ -83,6 +90,7 @@ fun ProvideStickerAndVideoNoteLoaders(
     val imageLoader = remember(gateway) { mediaLoader(gateway) }
     val rawLoader = remember(gateway) { rawMediaLoader(gateway) }
     CompositionLocalProvider(
+        LocalRichMediaGateway provides gateway,
         LocalChatMediaLoader provides imageLoader,
         LocalRawMediaLoader provides rawLoader,
         content = content,
@@ -104,9 +112,22 @@ fun RichChatMediaSlot(
     onVideoNotePlayed: () -> Unit = {},
     onLongPress: (() -> Unit)? = null,
 ) {
-    val sticker = message.sticker
-    val videoNote = message.videoNote
-    when {
+    val gateway = LocalRichMediaGateway.current
+    val ref = message.presentationRef?.takeIf { it.chatId == message.chatId && it.messageId == message.id }
+    if (gateway == null || ref == null) {
+        Text(videoNoteLabels.unavailable, modifier)
+        return
+    }
+    key(gateway, message.chatId, message.id, ref.revision) {
+        val permission = remember(gateway, ref) { gateway.observeRichMediaPermission(ref) }
+        val allowed by permission.collectAsState(initial = false)
+        if (!allowed) {
+            Text(videoNoteLabels.unavailable, modifier)
+            return@key
+        }
+        val sticker = message.sticker
+        val videoNote = message.videoNote
+        when {
         sticker != null -> StickerMessageBubble(
             sticker = sticker.toUiStickerData(),
             modifier = modifier,
@@ -121,8 +142,9 @@ fun RichChatMediaSlot(
             circleSize = videoNoteSize,
             outgoing = message.outgoing,
             labels = videoNoteLabels,
-            onPlayed = onVideoNotePlayed,
+            onPlayed = { if (gateway.isRichMediaPermissionCurrent(ref)) onVideoNotePlayed() },
             onLongPress = onLongPress,
         )
+        }
     }
 }

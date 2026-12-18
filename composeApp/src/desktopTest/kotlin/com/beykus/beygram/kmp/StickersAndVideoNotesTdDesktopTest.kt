@@ -25,6 +25,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 
@@ -65,6 +66,13 @@ private class StickersAndVideoNotesTdFixture(
                 put("@type", "updateFile")
                 put("file", fileJson(id, path, size, complete = true))
             }.toString()
+        )
+    }
+
+    fun protectChat() {
+        protectedChat = true
+        events.trySend(
+            """{"@type":"updateChatHasProtectedContent","@client_id":1,"chat_id":42,"has_protected_content":true}"""
         )
     }
 
@@ -211,6 +219,12 @@ private class StickersAndVideoNotesTdFixture(
                                                     put("waveform", "")
                                                     put("length", 384)
                                                     put("video", fileJson(304, videoNotePath, 5))
+                                                    put("minithumbnail", buildJsonObject {
+                                                        put("@type", "minithumbnail")
+                                                        put("width", 2)
+                                                        put("height", 2)
+                                                        put("data", "AQID")
+                                                    })
                                                 }
                                             )
                                         }
@@ -274,6 +288,9 @@ class StickersAndVideoNotesTdDesktopTest {
                     assertEquals(14, vn.durationSeconds)
                     assertEquals(384, vn.lengthPx)
                     assertFalse(vn.isViewed)
+                    assertContentEquals(byteArrayOf(1, 2, 3), vn.minithumbnail)
+                    val guard = assertNotNull(vnMsg.presentationRef)
+                    assertTrue(gateway.observeRichMediaPermission(guard).first())
                     val vnRef = assertNotNull(vn.file)
                     assertTrue(vnRef.canDownload)
 
@@ -312,6 +329,20 @@ class StickersAndVideoNotesTdDesktopTest {
                     }
                     fixture.deleteMessage(10L)
                     assertEquals(RawMediaTransfer.Unavailable, revoked.await())
+
+                    // A previously visible cached note and its inline bytes must lose the
+                    // same grant, even when its LazyList item hasn't been replaced yet.
+                    val privacyChanged = async { gateway.observeRichMediaPermission(guard).first { !it } }
+                    fixture.protectChat()
+                    assertFalse(privacyChanged.await())
+                    assertFalse(gateway.isRichMediaPermissionCurrent(guard))
+                    assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(vnRef).first())
+                    val protected = gateway.richMediaHistory(42L).first()
+                    assertNull(protected.presentationRef)
+                    val protectedNote = assertNotNull(protected.videoNote)
+                    assertNull(protectedNote.minithumbnail)
+                    assertNull(protectedNote.thumbnail)
+                    assertFalse(assertNotNull(protectedNote.file).canDownload)
                 }
             }
         } finally {

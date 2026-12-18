@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
@@ -124,9 +125,9 @@ internal class TdStickerAndVideoNoteController(
         }
     }
 
-    override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> {
+    override suspend fun richMediaHistory(chatId: Long, limit: Int, fromMessageId: Long): List<RichMediaMessage> {
         val requestedAt = revisionCounter.value
-        val messages = td.send(GetChatHistory(chatId = chatId, limit = limit)).messages.filterNotNull()
+        val messages = td.send(GetChatHistory(chatId = chatId, limit = limit, fromMessageId = fromMessageId)).messages.filterNotNull()
         if (messages.any { it.isStickerOrVideoNote() }) {
             try {
                 val chat = td.send(GetChat(chatId = chatId))
@@ -147,13 +148,13 @@ internal class TdStickerAndVideoNoteController(
             val sticker = msg.extractStickerSummary(eligible, rev)?.let { s ->
                 s.copy(
                     file = issueRaw(s.file),
-                    thumbnail = onThumbnailIssued(s.thumbnail),
+                    thumbnail = onThumbnailIssued(issueRaw(s.thumbnail)),
                 )
             }
             val videoNote = msg.extractVideoNoteSummary(eligible, rev)?.let { v ->
                 v.copy(
                     file = issueRaw(v.file),
-                    thumbnail = onThumbnailIssued(v.thumbnail),
+                    thumbnail = onThumbnailIssued(issueRaw(v.thumbnail)),
                 )
             }
             RichMediaMessage(
@@ -163,9 +164,15 @@ internal class TdStickerAndVideoNoteController(
                 text = msg.chatBody(),
                 sticker = sticker,
                 videoNote = videoNote,
+                presentationRef = listOfNotNull(sticker?.file, sticker?.thumbnail, videoNote?.file, videoNote?.thumbnail).firstOrNull { it.canDownload },
             )
         }.asReversed()
     }
+
+    override fun observeRichMediaPermission(ref: ChatMediaRef): Flow<Boolean> =
+        combine(issuedRefs, td.authorizationState, allowedChats) { _, _, _ -> isAllowed(ref) }.distinctUntilChanged()
+
+    override fun isRichMediaPermissionCurrent(ref: ChatMediaRef): Boolean = isAllowed(ref)
 
     override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> = downloads.observe(ref)
 

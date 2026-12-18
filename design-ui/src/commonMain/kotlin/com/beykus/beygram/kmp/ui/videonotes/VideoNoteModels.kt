@@ -81,7 +81,8 @@ expect suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap?
 /**
  * Platform-specific circular video playback surface.
  * - Android: `TextureView` with oval outline clip + `MediaPlayer`.
- * - Desktop/iOS: safe inline playback clock over circular poster with progress/completion callbacks.
+ * - Desktop/iOS: still poster; no playback, progress, or viewed events.
+ * [onFirstFrame] is invoked only after a frame reaches an attached native texture.
  */
 @Composable
 expect fun VideoNotePlatformSurface(
@@ -89,8 +90,11 @@ expect fun VideoNotePlatformSurface(
     videoBytes: ByteArray?,
     playing: Boolean,
     durationSeconds: Int,
+    onFirstFrame: () -> Unit,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
     onEnded: () -> Unit,
     onError: () -> Unit,
     modifier: Modifier,
 )
+
+internal expect val supportsNativeVideoNotes: Boolean

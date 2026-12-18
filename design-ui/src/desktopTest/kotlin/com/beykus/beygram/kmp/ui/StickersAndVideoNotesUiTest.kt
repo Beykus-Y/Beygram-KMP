@@ -183,7 +183,7 @@ class StickersAndVideoNotesUiTest {
     }
 
     @Test
-    fun videoNoteBubbleDownloadsAndTogglesPlaybackOnClick() = runDesktopComposeUiTest(260, 260) {
+    fun desktopVideoNoteShowsHonestPosterWithoutDownloadOrViewedEvent() = runDesktopComposeUiTest(260, 260) {
         val videoRef = UiMediaRef(1L, 77, UiMediaKind.Document, 1024L, 360, 360, allowed = true)
         var downloadRequests = 0
         var playedCount = 0
@@ -218,15 +218,10 @@ class StickersAndVideoNotesUiTest {
         mainClock.autoAdvance = false
         mainClock.advanceTimeByFrame()
         onNodeWithText("0:12").assertIsDisplayed()
-        onNodeWithContentDescription("Video message, 0:12").performClick()
+        onNodeWithText("Unavailable").assertIsDisplayed()
+        onNodeWithContentDescription("Video message, 0:12").assertHasNoClickAction()
         repeat(5) { mainClock.advanceTimeBy(40) }
-
-        assertEquals(1, downloadRequests)
-        assertEquals(1, playedCount)
-
-        // Clicking while playing pauses playback without re-downloading
-        onNodeWithContentDescription("Video message, 0:12").performClick()
-        mainClock.advanceTimeByFrame()
-        assertEquals(1, downloadRequests)
+        assertEquals(0, downloadRequests)
+        assertEquals(0, playedCount)
     }
 }

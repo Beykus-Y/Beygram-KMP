@@ -73,7 +73,7 @@ internal fun Message.extractStickerSummary(allowed: Boolean, revision: Long): Ch
                 revision = revision,
             )
         },
-        emoji = sticker.emoji,
+        emoji = if (verified) sticker.emoji else "",
         width = sticker.width,
         height = sticker.height,
         isPremium = native.isPremium,
@@ -95,7 +95,7 @@ internal fun Message.extractVideoNoteSummary(allowed: Boolean, revision: Long): 
             messageId = id,
             revision = revision,
         ),
-        thumbnail = if (!native.isSecret) {
+        thumbnail = if (verified) {
             vn.thumbnail?.let { thumb ->
                 thumb.file.scopedRef(
                     chatId = chatId,
@@ -108,7 +108,7 @@ internal fun Message.extractVideoNoteSummary(allowed: Boolean, revision: Long): 
                 )
             }
         } else null,
-        minithumbnail = if (!native.isSecret) vn.minithumbnail?.data else null,
+        minithumbnail = if (verified) vn.minithumbnail?.data?.takeIf { it.size <= 16 * 1024 } else null,
         durationSeconds = vn.duration,
         lengthPx = vn.length,
         isViewed = native.isViewed,
