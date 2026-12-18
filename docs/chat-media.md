@@ -33,3 +33,5 @@ listened to only after native playback reported positive position; the acknowled
 never substitutes for playback or changes chat read handling. With no Java Sound mixer,
 the Windows CI runner records a specific skipped output test; it still verifies real
 Opus decoding to nonzero PCM and starts the extracted portable application.
+
+The 250-row cap stays closed for the rest of the open thread after the cap is first reached. Deleting a retained message therefore cannot skip over rows that were clipped when applying the last page. Reopening begins a fresh bounded timeline.

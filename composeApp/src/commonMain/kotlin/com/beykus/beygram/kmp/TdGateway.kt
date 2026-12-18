@@ -20,7 +20,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     private val mediaRevisions = MutableStateFlow<Map<Pair<Long, Long>, Long>>(emptyMap())
     private val deletedMedia = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
     private val chatMediaRevisions = MutableStateFlow<Map<Long, Long>>(emptyMap())
-    private val timelineEdits = MutableSharedFlow<Pair<Long,Long>>(extraBufferCapacity = 32)
+    private val timelineEdits = MutableSharedFlow<TimelineEdited>(extraBufferCapacity = 32)
     private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
     private val voiceMarkLock = kotlinx.coroutines.sync.Mutex()
     private val mediaRevision = MutableStateFlow(0L)
@@ -94,9 +94,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         return ref
     }
 
-    private suspend fun revokeMessages(chat: Long, ids: Collection<Long>, deleted: Boolean) {
+    private suspend fun revokeMessages(chat: Long, ids: Collection<Long>, deleted: Boolean): Long? {
         val keys = ids.map { chat to it }.toSet()
-        if (keys.isEmpty()) return
+        if (keys.isEmpty()) return null
         val next = mediaRevision.updateAndGet { it + 1 }
         mediaRevisions.update { previous ->
             (previous + keys.associateWith { next }).entries.toList().takeLast(4096).associate { it.toPair() }
@@ -105,6 +105,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         fun affected(ref: ChatMediaRef) = ref.chatId == chat && ref.messageId?.let(ids::contains) == true
         issuedMedia.update { refs -> refs.filterNot(::affected).toSet() }
         downloads.invalidate(::affected)
+        return next
     }
 
     private fun Set<ChatMediaRef>.takeLastMedia(limit: Int) =
@@ -136,8 +137,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                     is UpdateMessageSendSucceeded -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
                     is UpdateMessageSendFailed -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
                     is UpdateMessageContent -> {
-                        revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
-                        timelineEdits.emit(update.chatId to update.messageId)
+                        revokeMessages(update.chatId,listOf(update.messageId),deleted = false)?.let { revision ->
+                            timelineEdits.emit(TimelineEdited(update.chatId,update.messageId,revision))
+                        }
                     }
                     is UpdateMessageEdited -> {
                         revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
@@ -181,7 +183,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         }
     }.distinctUntilChanged()
 
-    override val changedTimelineRows: Flow<Pair<Long,Long>> get() = timelineEdits
+    override val changedTimelineRows: Flow<TimelineEdited> get() = timelineEdits
 
     override val removedTimelineRows = td.updates.filterIsInstance<UpdateDeleteMessages>()
         .filter { !it.fromCache }.map { it.chatId to it.messageIds.toList() }
@@ -233,19 +235,21 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     override suspend fun open(chat: Long) { td.send(OpenChat(chatId = chat)) }
     override suspend fun leave(chat: Long) { td.send(CloseChat(chatId = chat)) }
     override val supportsOlderHistory: Boolean get() = true
-    override suspend fun history(chat: Long): List<TextRow> = historyPage(chat,0)
-    override suspend fun olderHistory(chat: Long, before: Long): List<TextRow> {
+    override suspend fun history(chat: Long): List<TextRow> = historyPage(chat,0).rows
+    override suspend fun olderHistory(chat: Long, before: Long): List<TextRow> = olderHistoryPage(chat,before).rows
+    override suspend fun olderHistoryPage(chat: Long, before: Long): HistoryPage {
         require(before > 0)
         return historyPage(chat,before)
     }
 
-    private suspend fun historyPage(chat: Long, before: Long): List<TextRow> {
+    private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
         val requestedAt = mediaRevision.value
         val messages = td.send(GetChatHistory(chatId = chat, fromMessageId = before,
             limit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1)).messages.filterNotNull()
         val nativeChat = loadMediaChat(chat)
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
-        return messages.map { toTextRow(it,requestedAt,readThrough) }.asReversed()
+        return HistoryPage(messages.mapNotNull { toTextRow(it,requestedAt,readThrough) }.asReversed(),
+            messages.map { it.id })
     }
 
     override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
@@ -258,21 +262,24 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 })
     }
 
-    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?): TextRow {
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?): TextRow? {
         val chat = message.chatId
+        val key = chat to message.id
+        val contentRevision = mediaRevisions.value[key] ?: 0L
+        if (contentRevision > requestedAt || key in deletedMedia.value) return null
         val status = when (message.sendingState) {
             is MessageSendingStatePending -> TextStatus.Pending
             is MessageSendingStateFailed -> TextStatus.Failed
             null -> TextStatus.Sent
         }
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
-        val key = chat to message.id
         val revision = effectiveRevision(chat,message.id)
         val media = message.mediaSummary(allowed && key !in deletedMedia.value && revision <= requestedAt)?.let { summary ->
             fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
             summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
         }
-        return TextRow(message.id,message.chatBody(),message.isOutgoing,status,media,message.date.toLong(),readThrough)
+        if (key in deletedMedia.value || (mediaRevisions.value[key] ?: 0L) != contentRevision) return null
+        return TextRow(message.id,message.chatBody(),message.isOutgoing,status,media,message.date.toLong(),readThrough,contentRevision)
     }
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)

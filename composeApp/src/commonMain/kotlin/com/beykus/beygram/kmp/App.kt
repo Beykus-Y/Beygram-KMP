@@ -64,9 +64,9 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
     LaunchedEffect(gateway, login, selected?.id) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (login != LoginStep.Ready) return@LaunchedEffect
-        gateway.changedTimelineRows.collect { (id,message) ->
+        gateway.changedTimelineRows.collect { (id,message,contentRevision) ->
             if (id == chatId && visibleTimeline === timeline) {
-                val revision = timeline.beginEdit(message)
+                val revision = timeline.beginEdit(message,contentRevision)
                 if (revision != null) {
                     messages = timeline.rows
                     launch {
@@ -149,7 +149,7 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
                                             paging = true; pageError = false
                                             scope.launch {
                                                 try {
-                                                    val older = gateway.olderHistory(chat.id,before)
+                                                    val older = gateway.olderHistoryPage(chat.id,before)
                                                     if (selected?.id == chat.id && visibleTimeline === timeline) {
                                                         pageError = !timeline.prepend(before,older); messages = timeline.rows
                                                         canPage = timeline.olderAnchor() != null

@@ -3,7 +3,7 @@ package com.beykus.beygram.kmp
 import kotlin.test.*
 
 class ChatTimelineTest {
-    private fun row(id: Long, text: String = "$"+"id") = TextRow(id,text,false)
+    private fun row(id: Long, text: String = "$"+"id", revision:Long = 0) = TextRow(id,text,false,contentRevision=revision)
 
     @Test fun refreshDedupRetainsOlderRowsAndKeepsCurrentMessageRevision() {
         val timeline = ChatTimeline()
@@ -43,15 +43,40 @@ class ChatTimelineTest {
         val timeline=ChatTimeline()
         timeline.refresh(listOf(row(4),row(5)))
         timeline.prepend(4,listOf(row(2),row(3)))
-        val token=assertNotNull(timeline.beginEdit(3))
+        val token=assertNotNull(timeline.beginEdit(3,10))
         timeline.refresh(listOf(row(3,"stale"),row(4),row(5)))
         assertNull(timeline.rows.firstOrNull { it.id==3L })
-        timeline.completeEdit(3,token,row(3,"authoritative edit"))
+        timeline.completeEdit(3,token,row(3,"authoritative edit",10))
+        assertEquals("authoritative edit", timeline.rows.single { it.id==3L }.body)
+        // A history snapshot started before the authoritative edit cannot overwrite it.
+        timeline.refresh(listOf(row(3,"older in-flight snapshot"),row(4),row(5)))
         assertEquals("authoritative edit", timeline.rows.single { it.id==3L }.body)
         val token2=assertNotNull(timeline.beginEdit(3))
         timeline.remove(listOf(3))
-        timeline.completeEdit(3,token2,row(3,"late edit"))
+        timeline.completeEdit(3,token2,row(3,"late edit",11))
         assertNull(timeline.rows.firstOrNull { it.id==3L })
+    }
+
+    @Test fun anEditOfARowNotYetLoadedInvalidatesInFlightOlderPayloadButKeepsCursor() {
+        val timeline = ChatTimeline()
+        timeline.refresh(listOf(row(4),row(5)))
+        assertNull(timeline.beginEdit(2,7))
+        assertTrue(timeline.prepend(4,HistoryPage(listOf(row(2,"obsolete")),listOf(4,2))))
+        assertTrue(timeline.rows.none { it.id==2L })
+        assertEquals(2L,timeline.olderAnchor())
+        timeline.refresh(listOf(row(2,"verified",7),row(4),row(5)))
+        assertEquals("verified",timeline.rows.single { it.id==2L }.body)
+    }
+
+    @Test fun historyCapCannotReopenAndSkipClippedNativeRowsAfterDeletion() {
+        val timeline = ChatTimeline()
+        timeline.refresh((1000L..1239L).map { row(it) })
+        assertTrue(timeline.prepend(1000,(950L..999L).map { row(it) }))
+        assertEquals(990L,timeline.rows.first().id)
+        assertNull(timeline.olderAnchor())
+        timeline.remove(listOf(990,1005))
+        assertEquals(248,timeline.rows.size)
+        assertNull(timeline.olderAnchor(), "Do not jump over the clipped 950–989 rows")
     }
 
     @Test fun stalePageCannotMoveAChangedAnchorAndStorageIsBounded() {
