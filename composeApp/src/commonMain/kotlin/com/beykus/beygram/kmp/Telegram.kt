@@ -26,6 +26,8 @@ interface Telegram : AutoCloseable {
     suspend fun leave(chat: Long)
     /** Returns after the request is accepted by TDLib, not after server confirmation. */
     suspend fun send(chat: Long, text: String)
+    /** Sends a user-selected document only after a distinct explicit send action. */
+    suspend fun sendDocument(chat: Long, document: LocalDocument): Unit = throw UnsupportedOperationException("Documents unavailable")
     suspend fun shutdown()
 }
 

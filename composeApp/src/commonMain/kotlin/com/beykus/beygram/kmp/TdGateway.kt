@@ -74,12 +74,23 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                 is MessageSendingStateFailed -> TextStatus.Failed
                 null -> TextStatus.Sent
             }
-            TextRow(it.id, (it.content as? MessageText)?.text?.text ?: "[Media]", it.isOutgoing, status)
+            val text = when (val content = it.content) {
+                is MessageText -> content.text.text
+                is MessageDocument -> content.document.fileName.ifBlank { "Document" }
+                else -> "[Media]"
+            }
+            TextRow(it.id, text, it.isOutgoing, status)
         }.asReversed()
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)
         td.send(SendMessage(chatId = chat,
             inputMessageContent = InputMessageText(text = FormattedText(text = text))))
+    }
+    override suspend fun sendDocument(chat: Long, document: LocalDocument) {
+        td.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
+            document = InputDocument(document = InputFileLocal(path = document.path),
+                disableContentTypeDetection = true),
+        )))
     }
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }

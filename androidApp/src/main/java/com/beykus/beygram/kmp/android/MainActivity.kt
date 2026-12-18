@@ -13,7 +13,7 @@ class MainActivity : ComponentActivity() {
         val client = synchronized(MainActivity::class.java) {
             gateway ?: TdGateway(File(noBackupFilesDir, "tdlib-kmp").absolutePath).also { gateway = it }
         }
-        setContent { App(client) }
+        setContent { App(client, rememberDocuments(this@MainActivity)) }
     }
     companion object { private var gateway: TdGateway? = null }
 }
