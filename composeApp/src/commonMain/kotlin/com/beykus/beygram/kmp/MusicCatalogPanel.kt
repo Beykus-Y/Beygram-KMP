@@ -1,8 +1,92 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.MaterialTheme
+import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.ui.workspaceColors
+
+@Composable
+private fun MusicProviderTab(
+    title: String,
+    selected: Boolean,
+    tag: String,
+    accent: Color,
+    selectedContent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val p = workspaceColors()
+    val shape = RoundedCornerShape(16.dp)
+    val background = if (selected) accent else p.soft
+    val content = if (selected) selectedContent else p.text
+    Box(
+        modifier
+            .clip(shape)
+            .background(background)
+            .border(1.dp, if (selected) Color.Transparent else p.text.copy(alpha = 0.12f), shape)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics { this.selected = selected }
+            .testTag(tag)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(title, color = content, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+    }
+}
 
 @Composable
 internal fun MusicCatalogPanel(session: MusicSession) {
-    YandexMusicPanel(session)
+    // 0 = Яндекс Музыка, 1 = SoundCloud.
+    var provider by remember { mutableStateOf(0) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MusicProviderTab(
+                title = "Яндекс Музыка",
+                selected = provider == 0,
+                tag = "musicTabYandex",
+                accent = Color(0xffffcc00),
+                selectedContent = Color(0xff1a1610),
+                modifier = Modifier.weight(1f),
+                onClick = { provider = 0 },
+            )
+            MusicProviderTab(
+                title = "SoundCloud",
+                selected = provider == 1,
+                tag = "musicTabSoundCloud",
+                accent = Color(0xffff5500),
+                selectedContent = Color.White,
+                modifier = Modifier.weight(1f),
+                onClick = { provider = 1 },
+            )
+        }
+        if (provider == 0) YandexMusicPanel(session) else SoundCloudPanel(session)
+    }
 }

@@ -8,7 +8,11 @@ import kotlin.math.*
 internal sealed interface MusicMedia {
     data object Demo : MusicMedia
     class Local(val ref: String) : MusicMedia
-    class Stream(val url: String, val hls: Boolean) : MusicMedia { override fun toString() = "Catalog stream" }
+    class Stream(
+        val url: String,
+        val hls: Boolean,
+        val headers: Map<String, String> = emptyMap(),
+    ) : MusicMedia { override fun toString() = "Catalog stream" }
 }
 internal data class DeckState(val positionMs: Long, val durationMs: Long, val playing: Boolean, val starting:Boolean = false)
 internal interface MusicDeck {
