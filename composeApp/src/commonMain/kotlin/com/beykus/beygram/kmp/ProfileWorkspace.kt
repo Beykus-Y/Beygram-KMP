@@ -37,6 +37,7 @@ fun ProfileInfo.toUiProfile(): UiProfile = UiProfile(
     canListMembers = canListMembers,
     members = members.map { it.toUiMember() },
     counts = emptyMap(),
+    phone = phone,
 )
 
 private fun ProfileInfo.subtitle(): String = when (kind) {

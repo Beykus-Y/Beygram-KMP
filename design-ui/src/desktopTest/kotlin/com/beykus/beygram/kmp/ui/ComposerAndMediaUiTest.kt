@@ -1,0 +1,231 @@
+package com.beykus.beygram.kmp.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderActions
+import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderState
+import com.beykus.beygram.kmp.ui.voicerecorder.VoiceRecorderInlineDock
+import com.beykus.beygram.kmp.ui.voicerecorder.liveWaveformLevel
+import kotlinx.coroutines.flow.flowOf
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class ComposerAndMediaUiTest {
+    private val chat = UiChat(42, "Studio", "Hi")
+
+    @Test
+    fun composerInlineRecordingReplacesInputRowWithoutDuplicatingControls() = runDesktopComposeUiTest(560, 460) {
+        var recording by mutableStateOf(false)
+        var started = 0
+        var sent = 0
+        var cancelled = 0
+        setContent {
+            BeyGramTheme {
+                ChatWorkspace(
+                    state = ChatWorkspaceState(listOf(chat), 42, listOf(UiMessage(1, "Hello", false))),
+                    actions = ChatWorkspaceActions({}, {}, { _, _ -> }, startVoiceMessage = { started++ }),
+                    hooks = ChatWorkspaceHooks(
+                        composerVoiceActive = recording,
+                        voiceRecorderSlot = {
+                            VoiceRecorderInlineDock(
+                                state = UiVoiceRecorderState(
+                                    active = true,
+                                    locked = true,
+                                    elapsedMs = 7_000L,
+                                    liveAmplitudes = listOf(0.2f, 0.9f, 0.4f, 0.7f, 0.55f, 0.85f),
+                                ),
+                                actions = UiVoiceRecorderActions(
+                                    onStart = {},
+                                    onLock = {},
+                                    onCanceling = {},
+                                    onRelease = {},
+                                    onFinishLocked = { sent++; recording = false },
+                                    onDiscardLocked = { cancelled++; recording = false },
+                                ),
+                            )
+                        },
+                    ),
+                )
+            }
+        }
+        // The recorder slot is not rendered above the composer while idle.
+        onNodeWithTag("voiceRecorderInline").assertDoesNotExist()
+        onNodeWithContentDescription("Голосовое сообщение").performClick()
+        runOnIdle { assertEquals(1, started); recording = true }
+        waitForIdle()
+        // Recording replaces the composer contents in place: text input and mic button are gone.
+        onNode(hasSetTextAction()).assertDoesNotExist()
+        onNodeWithContentDescription("Голосовое сообщение").assertDoesNotExist()
+        onNodeWithTag("voiceRecorderInline").assertIsDisplayed()
+        onNodeWithText("0:07").assertIsDisplayed()
+        onNodeWithTag("voiceRecorderTimer").assertIsDisplayed()
+        onNodeWithTag("voiceRecorderCancel").assertIsDisplayed()
+        onNodeWithTag("voiceRecorderSend").assertIsDisplayed()
+        onNodeWithTag("voiceRecorderSend").performClick()
+        runOnIdle { assertEquals(1, sent) }
+        waitForIdle()
+        onNode(hasSetTextAction()).assertIsDisplayed()
+        onNodeWithTag("voiceRecorderInline").assertDoesNotExist()
+    }
+
+    @Test
+    fun inlineRecorderShowsLiveWaveformAndPulsingDot() = runDesktopComposeUiTest(460, 110) {
+        setContent {
+            BeyGramTheme {
+                Box(Modifier.padding(16.dp)) {
+                    VoiceRecorderInlineDock(
+                        state = UiVoiceRecorderState(
+                            active = true,
+                            locked = true,
+                            elapsedMs = 4_200L,
+                            liveAmplitudes = listOf(0.3f, 0.85f, 0.5f, 0.95f, 0.4f, 0.7f),
+                        ),
+                        actions = UiVoiceRecorderActions({}, {}, {}, {}, {}, {}),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithContentDescription("Уровень записи").assertIsDisplayed()
+        onNodeWithText("0:04").assertIsDisplayed()
+        // The waveform phase and pulse use an infinite transition in the live app; the pure
+        // level function proves bar heights respond to both amplitude and animation phase.
+        val phaseA = (0 until 12).map { i -> liveWaveformLevel(0.7f, phase = 0.2f, index = i) }
+        val phaseB = (0 until 12).map { i -> liveWaveformLevel(0.7f, phase = 1.6f, index = i) }
+        assertTrue(phaseA.toSet().size > 3, "Bars must vary in height, not be flat sticks")
+        assertTrue(phaseA.indices.any { kotlin.math.abs(phaseA[it] - phaseB[it]) > 0.05f }, "Waveform must change with phase")
+    }
+
+    @Test
+    fun photoBubbleRendersThumbnailCaptionBelowAndOpensViewer() = runDesktopComposeUiTest(620, 520) {
+        val image = ImageBitmap(120, 80)
+        val thumbRef = UiMediaRef(42, 3, UiMediaKind.Thumbnail, 1_000, 120, 80, allowed = true)
+        val fileRef = UiMediaRef(42, 2, UiMediaKind.Photo, 5_000, 120, 80, allowed = true)
+        val loads = mutableListOf<Int>()
+        val loader = UiMediaLoader { ref ->
+            loads += ref.file
+            flowOf(UiMediaState.Cached(image))
+        }
+        setContent {
+            CompositionLocalProvider(LocalChatMediaLoader provides loader) {
+                BeyGramTheme {
+                    ChatWorkspace(
+                        state = ChatWorkspaceState(
+                            listOf(chat), 42,
+                            listOf(
+                                UiMessage(
+                                    10, "Photo caption below", false,
+                                    media = UiChatMedia(UiMediaKind.Photo, fileRef, thumbRef, null, null),
+                                ),
+                            ),
+                        ),
+                        actions = ChatWorkspaceActions({}, {}, { _, _ -> }),
+                    )
+                }
+            }
+        }
+        waitUntil(timeoutMillis = 3_000) {
+            onAllNodesWithContentDescription("Photo preview").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithContentDescription("Photo preview").assertIsDisplayed()
+        onNodeWithText("Photo caption below").assertIsDisplayed()
+        onNodeWithText("View photo").assertDoesNotExist()
+        onNodeWithText("Photo").assertDoesNotExist()
+        val previewBounds = onNodeWithContentDescription("Photo preview").fetchSemanticsNode().boundsInRoot
+        val captionBounds = onNodeWithText("Photo caption below").fetchSemanticsNode().boundsInRoot
+        assertTrue(captionBounds.top >= previewBounds.bottom - 1f, "Caption must sit below the photo preview")
+        runOnIdle {
+            assertTrue(3 in loads, "Thumbnail should load for the preview")
+            assertTrue(2 !in loads, "Full photo should wait for the viewer")
+        }
+        onNodeWithContentDescription("Photo preview").performClick()
+        waitUntil(timeoutMillis = 3_000) {
+            onAllNodesWithContentDescription("Full photo").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithContentDescription("Full photo").assertIsDisplayed()
+        runOnIdle { assertTrue(2 in loads, "Opening the viewer loads the full photo") }
+    }
+
+    @Test
+    fun voiceMessageBubbleShowsRoundPlayPauseWaveformAndDuration() = runDesktopComposeUiTest(560, 360) {
+        val ref = UiMediaRef(42, 9, UiMediaKind.Voice, 5_000, 0, 0, allowed = true, message = 11)
+        var toggles = 0
+        var voiceState by mutableStateOf(UiVoiceState())
+        setContent {
+            CompositionLocalProvider(
+                LocalChatVoiceControls provides UiVoiceControls(active = ref, state = voiceState) { toggles++ },
+            ) {
+                BeyGramTheme {
+                    ChatWorkspace(
+                        state = ChatWorkspaceState(
+                            listOf(chat), 42,
+                            listOf(UiMessage(11, "", false, media = UiChatMedia(UiMediaKind.Voice, ref, null, null, 5))),
+                        ),
+                        actions = ChatWorkspaceActions({}, {}, { _, _ -> }),
+                    )
+                }
+            }
+        }
+        // Idle bubble: round Play control, waveform, duration from the message.
+        onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+        onNodeWithTag("voiceNotePlayPause").assertIsDisplayed()
+        onNodeWithContentDescription("Аудиодорожка").assertIsDisplayed()
+        onNodeWithText("0:05").assertIsDisplayed()
+        onNodeWithText("Voice message").assertDoesNotExist()
+        onNodeWithText("Play voice note").assertDoesNotExist()
+        onNodeWithContentDescription("Play voice note").performClick()
+        runOnIdle { assertEquals(1, toggles) }
+
+        // Playing bubble: Pause icon + position / duration clock.
+        runOnIdle { voiceState = UiVoiceState(playing = true, positionMs = 1_000, durationMs = 5_000) }
+        waitForIdle()
+        onNodeWithContentDescription("Pause voice note").assertIsDisplayed()
+        onNodeWithText("0:01 / 0:05").assertIsDisplayed()
+        onNodeWithContentDescription("Pause voice note").performClick()
+        runOnIdle { assertEquals(2, toggles) }
+    }
+
+    @Test
+    fun emptyMessagesWithoutSupportedMediaRenderFallbackInsteadOfEmptyBubbles() = runDesktopComposeUiTest(520, 380) {
+        setContent {
+            BeyGramTheme {
+                ChatWorkspace(
+                    state = ChatWorkspaceState(
+                        listOf(chat), 42,
+                        listOf(
+                            UiMessage(20, "", false, timeLabel = "10:42"),
+                            UiMessage(21, "", true, timeLabel = "10:43", read = true),
+                        ),
+                    ),
+                    actions = ChatWorkspaceActions({}, {}, { _, _ -> }),
+                    hooks = ChatWorkspaceHooks(messageCustomMedia = { false }),
+                )
+            }
+        }
+        onAllNodesWithText("Вложение").assertCountEquals(2)
+        onNodeWithText("10:42").assertIsDisplayed()
+        onNodeWithText("10:43").assertIsDisplayed()
+    }
+}

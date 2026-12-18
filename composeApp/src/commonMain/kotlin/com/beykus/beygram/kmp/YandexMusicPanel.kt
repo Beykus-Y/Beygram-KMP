@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.CircularProgressIndicator
@@ -42,6 +44,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -50,6 +58,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -1165,7 +1174,7 @@ internal fun YandexMusicPanel(
                         letterSpacing = 0.8.sp,
                     )
                     Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         playlists.forEach { playlist ->
@@ -1204,8 +1213,26 @@ internal fun YandexMusicPanel(
                         enabled = resolving == null,
                         label = { Text("Исполнитель или трек") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            if (resolving == null && query.isNotBlank()) {
+                                immediateSearch = true
+                                searchNonce++
+                            }
+                        }),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f).testTag("yandexSearchField"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("yandexSearchField")
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
+                                    if (resolving == null && query.isNotBlank()) {
+                                        immediateSearch = true
+                                        searchNonce++
+                                    }
+                                    true
+                                } else false
+                            },
                         trailingIcon = if (query.isNotEmpty()) {
                             {
                                 TextButton(onClick = { query = "" }) {
@@ -1559,19 +1586,19 @@ private fun YandexWaveSettingsCard(
 }
 
 @Composable
-private fun YandexPlaylistCard(playlist: YandexPlaylist, onClick: () -> Unit) {
+internal fun YandexPlaylistCard(playlist: YandexPlaylist, onClick: () -> Unit) {
     val p = workspaceColors()
+    // Cover clips itself; the text column is not clipped so long author names never lose their first glyphs.
     Column(
         Modifier
-            .width(136.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .width(164.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .testTag("yandexPlaylist-${playlist.kind}"),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         YandexCoverBox(
             playlist.artworkUrl,
-            Modifier.size(136.dp),
+            Modifier.size(164.dp),
             corner = 18.dp,
             symbol = "♫",
             symbolSize = 28.sp,
@@ -1583,6 +1610,7 @@ private fun YandexPlaylistCard(playlist: YandexPlaylist, onClick: () -> Unit) {
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         )
         Text(
             listOfNotNull(
@@ -1591,14 +1619,15 @@ private fun YandexPlaylistCard(playlist: YandexPlaylist, onClick: () -> Unit) {
             ).joinToString(" · "),
             color = p.text.copy(alpha = 0.62f),
             style = MaterialTheme.typography.caption,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         )
     }
 }
 
 @Composable
-private fun YandexTrackListCard(
+internal fun YandexTrackListCard(
     title: String,
     tracks: List<Track>,
     likedIds: Set<String>,

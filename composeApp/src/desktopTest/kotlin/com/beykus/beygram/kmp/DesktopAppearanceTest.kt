@@ -41,16 +41,16 @@ class DesktopAppearanceTest {
 
         onNodeWithText("Settings test chat").performClick()
         onNode(hasSetTextAction()).performTextInput("unsent settings fixture")
-        onNodeWithText("Appearance").performClick()
-        onNodeWithText("AMOLED black").performScrollTo().performClick().assertIsSelected()
+        onNodeWithContentDescription("Оформление").performClick()
+        onNodeWithText("AMOLED").performScrollTo().performClick().assertIsSelected()
         onNodeWithText("Material 3").performScrollTo().performClick().assertIsSelected()
-        onNodeWithText("Done").performClick()
+        onNodeWithText("Готово").performClick()
         onNodeWithText("unsent settings fixture").assertExists()
         runOnIdle { assertEquals("1:Amoled:Material",store.record); mount++ }
-        onNodeWithText("Appearance").performClick()
-        onNodeWithText("AMOLED black").assertIsSelected()
+        onNodeWithContentDescription("Оформление").performClick()
+        onNodeWithText("AMOLED").assertIsSelected()
         onNodeWithText("Material 3").assertIsSelected()
-        onNodeWithText("Done").performClick()
+        onNodeWithText("Готово").performClick()
     }
 
     @Test fun appearanceRemainsReachableInNarrowRtlAtTwoHundredPercentFontScale() = runDesktopComposeUiTest(320,800) {
@@ -61,12 +61,12 @@ class DesktopAppearanceTest {
                 App(gateway,appearanceStore=store)
             }
         }
-        onNodeWithText("Appearance").performClick()
-        onNodeWithText("AMOLED black").performScrollTo().performClick()
-        onNodeWithText("Classic (M2-inspired)").performScrollTo().performClick().assertIsSelected()
-        onNodeWithText("Done").assertIsDisplayed().performClick()
+        onNodeWithContentDescription("Оформление").performClick()
+        onNodeWithText("AMOLED").performScrollTo().performClick()
+        onNodeWithText("Classic").performScrollTo().performClick().assertIsSelected()
+        onNodeWithText("Готово").assertIsDisplayed().performClick()
         runOnIdle { assertEquals("1:Amoled:MaterialClassic",store.record) }
-        onNodeWithText("Appearance").assertIsDisplayed()
+        onNodeWithContentDescription("Оформление").assertIsDisplayed()
     }
 }
 private class AppearanceFixture : AppearanceStore {

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Divider
@@ -36,8 +38,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -258,8 +266,18 @@ internal fun SoundCloudPanel(session: MusicSession) {
                         enabled = !busy && resolvingId == null,
                         label = { Text("Трек, исполнитель или плейлист") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (!busy && resolvingId == null && query.isNotBlank()) doSearch() }),
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f).testTag("soundCloudQuery"),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("soundCloudQuery")
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                                    if (!busy && resolvingId == null && query.isNotBlank()) doSearch()
+                                    true
+                                } else false
+                            },
                     )
                     Button(
                         enabled = !busy && resolvingId == null && query.isNotBlank(),

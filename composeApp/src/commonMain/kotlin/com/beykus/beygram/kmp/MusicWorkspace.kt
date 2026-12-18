@@ -24,6 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
 import com.beykus.beygram.kmp.music.*
+import com.beykus.beygram.kmp.ui.DesktopChromeSlots
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopIconButton
+import com.beykus.beygram.kmp.ui.LocalAppearanceNightToggle
+import com.beykus.beygram.kmp.ui.LocalDesktopChrome
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -502,19 +507,27 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     sessionKey: Any?,
     openAppearance: (() -> Unit)? = null,
     openSettings: (() -> Unit)? = null,
+    drawerProfile: DesktopDrawerProfile? = null,
+    onOpenSaved: (() -> Unit)? = null,
+    onOpenContacts: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
     val base=if(c.background.luminance() < 0.5f) darkColors() else lightColors()
     MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
         background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
-        Surface(color=c.background, contentColor=c.onBackground) { MusicFrameContent(sessionKey,openAppearance,openSettings,content) }
+        Surface(color=c.background, contentColor=c.onBackground) {
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,content)
+        }
     }
 }
 @Composable private fun MusicFrameContent(
     sessionKey: Any?,
     openAppearance: (() -> Unit)?,
     openSettings: (() -> Unit)?,
+    drawerProfile: DesktopDrawerProfile?,
+    onOpenSaved: (() -> Unit)?,
+    onOpenContacts: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -524,148 +537,224 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
     var music by remember(sessionKey) { mutableStateOf(false) }
     var playerExpanded by remember(sessionKey) { mutableStateOf(false) }
+    var drawerOpen by remember(sessionKey) { mutableStateOf(false) }
+    val nightToggle = LocalAppearanceNightToggle.current
+    val darkTheme = p.background.luminance() < 0.5f
     DisposableEffect(s,sessionKey) { onDispose { s.stop() } }
     LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
     LaunchedEffect(s.title) { if (s.title.isBlank()) playerExpanded = false }
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Row(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Header).padding(horizontal=12.dp),
-                verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterStart) {
-                    TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music", color=p.accentInk) }
-                }
-                if (openSettings != null || openAppearance != null) {
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
-                        if (openSettings != null) TextButton(onClick = openSettings) { Text("Settings", color = p.accentInk) }
-                        if (openAppearance != null) TextButton(onClick = openAppearance) { Text("Appearance", color = p.accentInk) }
-                    }
-                }
+    val railTop: (@Composable () -> Unit)? = if (openSettings != null) {
+        {
+            // Top burger opens the compact 280dp navigation drawer (distinct from the bottom Settings gear).
+            DesktopIconButton(
+                glyph = DesktopGlyph.Menu,
+                contentDescription = "Меню",
+                onClick = { drawerOpen = !drawerOpen },
+                selected = drawerOpen,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Меню",
+                modifier = Modifier.testTag("drawerTrigger"),
+            )
+        }
+    } else null
+    val railBottom: @Composable () -> Unit = {
+        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Music,
+                contentDescription = "Музыка",
+                onClick = { showMusic(!music) },
+                selected = music,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Музыка",
+            )
+            if (openAppearance != null) {
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Appearance,
+                    contentDescription = "Оформление",
+                    onClick = openAppearance,
+                    size = 36.dp,
+                    glyphSize = 18.dp,
+                    tooltip = "Оформление",
+                )
             }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                // Keep chat and its unsent draft composed while the screen is not placed or interactive.
-                Box(Modifier.fillMaxSize().layout { measurable,constraints ->
-                    val child=measurable.measure(constraints)
-                    layout(child.width,child.height) { if(!music) child.place(0,0) }
-                }) { CompositionLocalProvider(LocalChatPlaybackActive provides !music,
-                    LocalPauseMusicForVoice provides s::pauseForVoice, LocalChatAudioArbiter provides arbiter, content = content) }
-                if(music) MusicLibrary(s)
-            }
-            if(s.title.isNotBlank()) {
-                MiniMusicPlayer(s, onExpand = { playerExpanded = true })
+            if (openSettings != null) {
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Settings,
+                    contentDescription = "Настройки",
+                    onClick = openSettings,
+                    size = 36.dp,
+                    glyphSize = 18.dp,
+                    tooltip = "Настройки",
+                )
             }
         }
+    }
+    val chatTopPlayer: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
+        { MiniMusicPlayer(s, onExpand = { playerExpanded = true }) }
+    } else null
+    val desktopSlots = DesktopChromeSlots(
+        railTop = railTop,
+        railBottom = railBottom,
+        chatTopPlayer = chatTopPlayer,
+    )
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            // Keep chat and its unsent draft composed while the music screen overlays it.
+            Box(Modifier.fillMaxSize().layout { measurable,constraints ->
+                val child=measurable.measure(constraints)
+                layout(child.width,child.height) { if(!music) child.place(0,0) }
+            }) {
+                CompositionLocalProvider(
+                    LocalDesktopChrome provides desktopSlots,
+                    LocalChatPlaybackActive provides !music,
+                    LocalPauseMusicForVoice provides s::pauseForVoice,
+                    LocalChatAudioArbiter provides arbiter,
+                    content = content,
+                )
+            }
+            if (music) {
+                MusicLibraryScreen(s, onBack = { showMusic(false) })
+            }
+        }
+        DesktopSideDrawer(
+            open = drawerOpen,
+            profile = drawerProfile ?: DesktopDrawerProfile(name = "BeyGram"),
+            darkTheme = darkTheme,
+            onNightThemeChange = { nightToggle?.invoke() },
+            onSaved = {
+                drawerOpen = false
+                onOpenSaved?.invoke()
+            },
+            onContacts = {
+                drawerOpen = false
+                onOpenContacts?.invoke()
+            },
+            onMusic = {
+                drawerOpen = false
+                showMusic(true)
+            },
+            onAppearance = openAppearance?.let { open ->
+                {
+                    drawerOpen = false
+                    open()
+                }
+            },
+            onSettings = openSettings?.let { open ->
+                {
+                    drawerOpen = false
+                    open()
+                }
+            },
+            onDismiss = { drawerOpen = false },
+        )
         if (playerExpanded && s.title.isNotBlank()) {
             FullMusicPlayer(s, onCollapse = { playerExpanded = false })
         }
     }
 }
-@Composable private fun MusicLibrary(s: MusicSession) {
+@Composable
+internal fun MusicLibraryScreen(
+    session: MusicSession,
+    onBack: () -> Unit,
+    catalog: (@Composable () -> Unit)? = null,
+) {
     val p = workspaceColors()
-    val picker = rememberAudioPicker { name, source -> s.play(name, "Your library", source) }
-    val dark = MaterialTheme.colors.background.luminance() < 0.5f
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 340.dp
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+    Column(Modifier.fillMaxSize().background(p.background)) {
+        Row(
+            Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                elevation = if (dark) 0.dp else 4.dp,
+            DesktopIconButton(
+                glyph = DesktopGlyph.Back,
+                contentDescription = "Назад к BeyGram",
+                onClick = onBack,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Назад к чатам",
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+        MusicLibrary(session, catalog)
+    }
+}
+
+@Composable
+internal fun MusicLibrary(
+    s: MusicSession,
+    catalog: (@Composable () -> Unit)? = null,
+) {
+    val p = workspaceColors()
+    val picker = rememberAudioPicker { name, source -> s.play(name, "Локальная библиотека", source) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier
+                .widthIn(max = 1200.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xff231d38), Color(0xff3d3068), Color(0xff52467c)),
-                            ),
-                        )
-                        .padding(20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                Text(
+                    "Библиотека",
+                    modifier = Modifier.weight(1f),
+                    color = p.text,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                TextButton(
+                    enabled = s.available && !s.busy,
+                    onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
+                    modifier = Modifier.testTag("musicPlayAfterglow"),
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            "BEYGRAM ORIGINAL",
-                            color = Color(0xffd2c4ff),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp,
-                        )
-                        Text(
-                            "Afterglow",
-                            color = Color.White,
-                            fontSize = 28.sp,
-                            lineHeight = 32.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            "A twelve-second original chime. No account or connection needed.",
-                            color = Color.White.copy(alpha = 0.86f),
-                            style = MaterialTheme.typography.body2,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                enabled = s.available && !s.busy,
-                                onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    backgroundColor = Color(0xff8e7bff),
-                                    contentColor = Color.White,
-                                ),
-                            ) {
-                                Text("Play Afterglow", fontWeight = FontWeight.SemiBold)
-                            }
-                            if (picker != null) {
-                                OutlinedButton(
-                                    enabled = !s.busy,
-                                    onClick = picker,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        backgroundColor = Color.White.copy(alpha = 0.12f),
-                                        contentColor = Color.White,
-                                    ),
-                                ) {
-                                    Text("Open local audio", fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    }
-                    if (wide) {
-                        MusicVinylCollage()
+                    Text("Afterglow", color = p.accentInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                if (picker != null) {
+                    OutlinedButton(
+                        enabled = !s.busy,
+                        onClick = picker,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("musicLocalFile"),
+                    ) {
+                        Text("Локальный файл", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
             if (!s.available) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colors.surface,
-                    modifier = Modifier.fillMaxWidth().border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(16.dp)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.playerBar,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "Audio playback is not available on this platform yet.",
-                        modifier = Modifier.padding(14.dp),
-                        color = p.text,
+                        "Воспроизведение аудио на этой платформе пока недоступно.",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        color = p.muted,
+                        fontSize = 12.sp,
                     )
                 }
             }
             if (s.error.isNotEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colors.error.copy(alpha = 0.12f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(s.error, color = MaterialTheme.colors.error, modifier = Modifier.padding(14.dp))
+                    Text(s.error, color = MaterialTheme.colors.error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 12.sp)
                 }
             }
-            MusicCatalogPanel(s)
+            if (catalog != null) catalog() else MusicCatalogPanel(s)
         }
     }
 }

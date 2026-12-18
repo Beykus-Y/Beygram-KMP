@@ -10,7 +10,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
+import com.beykus.beygram.kmp.folders.FoldersWorkspaceRail
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceStrip
+import com.beykus.beygram.kmp.folders.toUiChat
 import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationsController
@@ -27,8 +29,9 @@ import com.beykus.beygram.kmp.stickers.rawMediaLoader
 import com.beykus.beygram.kmp.ui.*
 import com.beykus.beygram.kmp.ui.interactions.*
 import com.beykus.beygram.kmp.ui.stickers.LocalRawMediaLoader
+import com.beykus.beygram.kmp.ui.voicerecorder.VoiceRecorderInlineDock
 import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
-import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderWorkspaceBar
+import com.beykus.beygram.kmp.voicerecorder.rememberVoiceRecorderBinding
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.datetime.TimeZone
@@ -49,6 +52,16 @@ fun App(
     val login by gateway.login.collectAsState(LoginStep.Loading)
     var settingsOpen by remember(gateway) { mutableStateOf(false) }
     var notificationPreferences by remember(gateway) { mutableStateOf(NotificationPreferences()) }
+    var selfProfile by remember(gateway) { mutableStateOf<SelfProfile?>(null) }
+    val drawerNavigation = remember(gateway) { DesktopDrawerNavigation() }
+
+    LaunchedEffect(gateway, login) {
+        selfProfile = if (login == LoginStep.Ready) {
+            try { gateway.selfProfile() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        } else null
+    }
 
     if (enableNotifications && gateway is NotificationsController) {
         NotificationsWorkspaceHost(
@@ -67,8 +80,24 @@ fun App(
                 sessionKey = login == LoginStep.Ready,
                 openAppearance = openAppearance,
                 openSettings = if (login == LoginStep.Ready) ({ settingsOpen = true }) else null,
+                drawerProfile = selfProfile?.let { profile ->
+                    DesktopDrawerProfile(
+                        name = profile.name.ifBlank { "BeyGram" },
+                        username = profile.username,
+                        phone = profile.phone,
+                        avatar = profile.avatar?.workspaceRef(),
+                    )
+                },
+                onOpenSaved = { drawerNavigation.requestSaved() },
+                onOpenContacts = { drawerNavigation.requestContacts() },
             ) {
-                TelegramSurface(gateway, documentChooser, login, onOpenSettings = { settingsOpen = true })
+                TelegramSurface(
+                    gateway,
+                    documentChooser,
+                    login,
+                    onOpenSettings = { settingsOpen = true },
+                    drawerNavigation = drawerNavigation,
+                )
             }
             if (settingsOpen && login == LoginStep.Ready) {
                 WorkspaceSettingsDialog(
@@ -90,6 +119,7 @@ private fun TelegramSurface(
     documentChooser: DocumentChooser?,
     login: LoginStep,
     onOpenSettings: () -> Unit = {},
+    drawerNavigation: DesktopDrawerNavigation? = null,
 ) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
@@ -123,6 +153,7 @@ private fun TelegramSurface(
     var searchOpen by remember(gateway) { mutableStateOf(false) }
     val searchSession = remember(gateway) { GlobalSearchSessionState() }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
+    var contactsOpen by remember(gateway) { mutableStateOf(false) }
 
     var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
@@ -222,7 +253,7 @@ private fun TelegramSurface(
     LaunchedEffect(gateway, login, selected, reload) {
         if (login != LoginStep.Ready) {
             messages = emptyList(); rows = emptyList(); selected = null
-            searchOpen = false; profileChatId = null
+            searchOpen = false; profileChatId = null; contactsOpen = false
             return@LaunchedEffect
         }
         val current = selected
@@ -250,6 +281,20 @@ private fun TelegramSurface(
     val tdGateway = gateway as? TdGateway
     val interactions = remember(tdGateway) { tdGateway?.messageInteractions() }
     val richGateway = gateway as? StickerAndVideoNoteGateway
+
+    LaunchedEffect(tdGateway, selected?.id, messages) {
+        if (tdGateway == null || login != LoginStep.Ready || selected == null) return@LaunchedEffect
+        val refs = messages.takeLast(24).flatMap { row ->
+            val m = row.media ?: return@flatMap emptyList()
+            listOfNotNull(
+                m.thumbnail?.takeIf { it.canDownload },
+                m.file?.takeIf {
+                    it.canDownload && (m.kind == ChatMediaKind.Voice || (m.kind == ChatMediaKind.Photo && m.thumbnail == null))
+                },
+            )
+        }
+        if (refs.isNotEmpty()) tdGateway.prefetchMedia(refs)
+    }
 
     LaunchedEffect(richGateway, selected?.id, messages) {
         val chatId = selected?.id ?: return@LaunchedEffect
@@ -288,7 +333,7 @@ private fun TelegramSurface(
         }
         val displayChats = remember(rows, activeFolderChats, foldersGateway) {
             if (foldersGateway != null) {
-                activeFolderChats.map { UiChat(it.id, it.title, it.lastMessage, it.unreadCount, it.avatar?.workspaceRef(), it.isPinned) }
+                activeFolderChats.map { it.toUiChat() }
             } else {
                 rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
             }
@@ -297,26 +342,38 @@ private fun TelegramSurface(
         val rawLoader = remember(richGateway) { richGateway?.let(::rawMediaLoader) }
         val clipboard = LocalClipboardManager.current
 
+        fun chatRowFor(ui: UiChat): ChatRow =
+            rows.firstOrNull { it.id == ui.id }
+                ?: activeFolderChats.firstOrNull { it.id == ui.id }?.let { ChatRow(it.id, it.title, it.avatar) }
+                ?: ChatRow(ui.id, ui.title)
+
+        LaunchedEffect(drawerNavigation?.savedRequests) {
+            if ((drawerNavigation?.savedRequests ?: 0) > 0) {
+                val saved = displayChats.firstOrNull {
+                    it.kind == UiChatKind.Saved ||
+                        it.title.contains("Saved", ignoreCase = true) ||
+                        it.title.contains("Сохран", ignoreCase = true) ||
+                        it.title.contains("Избран", ignoreCase = true)
+                }
+                if (saved != null) {
+                    contactsOpen = false
+                    searchOpen = false
+                    selected = chatRowFor(saved)
+                }
+            }
+        }
+        LaunchedEffect(drawerNavigation?.contactsRequests) {
+            if ((drawerNavigation?.contactsRequests ?: 0) > 0) {
+                searchOpen = false
+                contactsOpen = true
+            }
+        }
+
         Column(Modifier.fillMaxSize()) {
             if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
 
             val openProfileId = profileChatId
-            if (tdGateway != null && openProfileId != null) {
-                CompositionLocalProvider(LocalChatMediaLoader provides chatMedia) {
-                    ProfileWorkspaceScreen(
-                        gateway = tdGateway.profiles(),
-                        chatId = openProfileId,
-                        onBack = { profileChatId = null },
-                        onOpenSearch = {
-                            if (gateway is GlobalSearchGateway) searchOpen = true
-                        },
-                        onOpenNotifications = onOpenSettings,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                return@Column
-            }
-
+            val desktopChrome = LocalDesktopChrome.current
             val chooseAttachment = if (chat != null && documentChooser != null) {
                 rememberAttachmentActions(chat.id, documentChooser) { document ->
                     check(chat.id == selected?.id)
@@ -327,6 +384,12 @@ private fun TelegramSurface(
 
             val searchGateway = gateway as? GlobalSearchGateway
             val voiceGateway = gateway as? VoiceRecorderGateway
+            val voiceBinding = rememberVoiceRecorderBinding(
+                chatId = chat?.id ?: 0L,
+                gateway = voiceGateway,
+                enabled = !loading && !busy,
+                onSent = { reload++ },
+            )
 
             suspend fun refreshMessageReactions(chatId: Long, messageId: Long) {
                 if (interactions == null) return
@@ -337,18 +400,50 @@ private fun TelegramSurface(
             }
 
             val hooks = ChatWorkspaceHooks(
-                chatListHeaderTrailing = if (searchGateway != null) {
-                    {
-                        TextButton(onClick = { searchOpen = true }) { Text("Search") }
-                    }
-                } else null,
+                chatListHeaderTrailing = null,
                 folderTabsSlot = if (foldersGateway != null) {
                     {
                         FoldersWorkspaceStrip(gateway = foldersGateway)
                     }
                 } else null,
-                chatListOverride = if (searchGateway != null && searchOpen) {
-                    { listModifier ->
+                folderRailSlot = if (foldersGateway != null) {
+                    {
+                        FoldersWorkspaceRail(gateway = foldersGateway)
+                    }
+                } else null,
+                folderRailTopSlot = desktopChrome.railTop,
+                folderRailBottomSlot = desktopChrome.railBottom,
+                chatTopPlayerSlot = desktopChrome.chatTopPlayer,
+                onOpenSearch = if (searchGateway != null) ({ searchOpen = true }) else null,
+                rightInspectorSlot = if (tdGateway != null && openProfileId != null) {
+                    {
+                        ProfileWorkspaceScreen(
+                            gateway = tdGateway.profiles(),
+                            chatId = openProfileId,
+                            onBack = { profileChatId = null },
+                            onOpenSearch = {
+                                profileChatId = null
+                                if (gateway is GlobalSearchGateway) searchOpen = true
+                            },
+                            onOpenNotifications = onOpenSettings,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else null,
+                chatListOverride = when {
+                    contactsOpen -> { listModifier ->
+                        DesktopContactsPane(
+                            chats = displayChats,
+                            onSelect = { picked ->
+                                contactsOpen = false
+                                searchOpen = false
+                                selected = chatRowFor(picked)
+                            },
+                            onClose = { contactsOpen = false },
+                            modifier = listModifier,
+                        )
+                    }
+                    searchGateway != null && searchOpen -> { listModifier ->
                         val recent = remember(displayChats, activeFolderChats, rows, foldersGateway) {
                             if (foldersGateway != null) {
                                 activeFolderChats.map {
@@ -369,6 +464,7 @@ private fun TelegramSurface(
                             modifier = listModifier,
                             session = searchSession,
                             recentChats = recent,
+                            labels = com.beykus.beygram.kmp.ui.search.UiGlobalSearchLabels.Russian,
                             onOpenChat = { item ->
                                 selected = ChatRow(item.id, item.title, item.avatar)
                                 searchOpen = false
@@ -387,7 +483,8 @@ private fun TelegramSurface(
                             onClose = { searchOpen = false },
                         )
                     }
-                } else null,
+                    else -> null
+                },
                 onOpenProfile = if (tdGateway != null) ({ id -> profileChatId = id }) else null,
                 messageBubbleDecorator = if (interactions != null && chat != null) {
                     { msg, content ->
@@ -486,16 +583,20 @@ private fun TelegramSurface(
                         },
                     )
                 },
-                voiceRecorderSlot = if (voiceGateway != null && chat != null) {
+                voiceRecorderSlot = if (voiceBinding != null) {
                     {
-                        VoiceRecorderWorkspaceBar(
-                            chatId = chat.id,
-                            gateway = voiceGateway,
+                        VoiceRecorderInlineDock(
+                            state = voiceBinding.state,
+                            actions = voiceBinding.actions,
                             enabled = !loading,
-                            onSent = { reload++ },
                         )
                     }
                 } else null,
+                composerVoiceActive = voiceBinding?.let { it.state.active || it.state.sending } == true,
+                composerVoiceError = voiceBinding?.let { binding ->
+                    binding.state.errorText?.takeIf { !binding.state.active && !binding.state.sending }
+                },
+                onClearComposerVoiceError = voiceBinding?.actions?.onClearError,
                 draftOverride = draftOverride,
                 onConsumeDraftOverride = { draftOverride = null },
             )
@@ -572,6 +673,8 @@ private fun TelegramSurface(
                                     scope.launch { foldersGateway.loadMoreActiveChats(50) }
                                 }
                             },
+                            searchInChat = if (searchGateway != null) ({ searchOpen = true }) else null,
+                            startVoiceMessage = voiceBinding?.let { binding -> { _: Long -> binding.start() } },
                             loadOlder = {
                                 val before = timeline.olderAnchor()
                                 if (!paging && chat != null && before != null) {

@@ -7,6 +7,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import com.beykus.beygram.kmp.ui.UiChat
+import com.beykus.beygram.kmp.ui.UiChatKind
+import com.beykus.beygram.kmp.ui.folders.FolderRail
 import com.beykus.beygram.kmp.ui.folders.FolderTabsBar
 import com.beykus.beygram.kmp.ui.folders.UiChatFolderTab
 import com.beykus.beygram.kmp.ui.folders.UiFolderTabLabels
@@ -44,6 +46,17 @@ fun FolderChatItem.toUiChat(): UiChat = UiChat(
     unreadCount = unreadCount,
     avatar = avatar?.workspaceRef(),
     isPinned = isPinned,
+    kind = when {
+        isChannel -> UiChatKind.Channel
+        isGroup -> UiChatKind.Group
+        title.contains("Saved", ignoreCase = true) || title.contains("Сохран", ignoreCase = true) -> UiChatKind.Saved
+        else -> UiChatKind.Private
+    },
+    isOnline = isOnline,
+    lastMessageTime = lastMessageTime,
+    statusText = statusText,
+    lastMessageOutgoing = lastMessageOutgoing,
+    lastMessageRead = lastMessageRead,
 )
 
 /**
@@ -68,6 +81,37 @@ fun FoldersWorkspaceStrip(
 
     val selectedId = (activeList as? ChatListFilterTarget.Folder)?.folderId
     FolderTabsBar(
+        tabs = tabs,
+        selectedFolderId = selectedId,
+        onSelectFolder = { folderId ->
+            val target = if (folderId == null) ChatListFilterTarget.Main else ChatListFilterTarget.Folder(folderId)
+            scope.launch {
+                gateway.selectChatList(target)
+                onFolderSelected?.invoke(target)
+            }
+        },
+        modifier = modifier,
+        labels = labels,
+    )
+}
+
+/** Hosts the 68dp vertical desktop folder rail (items are rendered by [FolderRail]). */
+@Composable
+fun FoldersWorkspaceRail(
+    gateway: ChatFoldersGateway,
+    modifier: Modifier = Modifier,
+    labels: UiFolderTabLabels = UiFolderTabLabels.English,
+    onFolderSelected: ((ChatListFilterTarget) -> Unit)? = null,
+) {
+    val snapshot by gateway.chatFolders.collectAsState()
+    val activeList by gateway.activeChatList.collectAsState()
+    val scope = rememberCoroutineScope()
+    val tabs = remember(snapshot, labels.allChats) {
+        snapshot.toUiFolderTabs(allChatsTitle = labels.allChats)
+    }
+    if (tabs.isEmpty()) return
+    val selectedId = (activeList as? ChatListFilterTarget.Folder)?.folderId
+    FolderRail(
         tabs = tabs,
         selectedFolderId = selectedId,
         onSelectFolder = { folderId ->

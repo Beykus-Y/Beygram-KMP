@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -8,8 +9,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.profiles.ProfileGateway
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.profile.ProfileScreen
 import com.beykus.beygram.kmp.ui.profile.UiProfile
 import com.beykus.beygram.kmp.ui.profile.UiSharedMediaTab
@@ -75,10 +80,12 @@ internal fun ProfileWorkspaceScreen(
 
     val loaded = profile
     if (loaded == null) {
-        Column(modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("← Back", color = p.accentInk) }
+        Column(modifier.fillMaxSize().background(p.panel)) {
+            Row(Modifier.fillMaxWidth().height(44.dp).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Профиль", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                DesktopIconButton(DesktopGlyph.Close, "Close profile", onBack, size = 32.dp, glyphSize = 15.dp, tooltip = "Закрыть")
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     loadingProfile -> CircularProgressIndicator(color = scheme.primary)

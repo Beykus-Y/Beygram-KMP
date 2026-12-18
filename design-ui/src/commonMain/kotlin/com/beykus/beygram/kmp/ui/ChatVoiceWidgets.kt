@@ -1,18 +1,33 @@
 package com.beykus.beygram.kmp.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 data class UiVoiceState(val loading: Boolean = false, val playing: Boolean = false,
     val positionMs: Long = 0, val durationMs: Long = 0, val error: Boolean = false)
 class UiVoiceControls(val active: UiMediaRef?, val state: UiVoiceState, val toggle: (UiMediaRef) -> Unit)
 val LocalChatVoiceControls = compositionLocalOf<UiVoiceControls?> { null }
 
+/**
+ * Compact Telegram-style voice message bubble: round Play/Pause button, waveform with played
+ * progress and a duration/position clock.
+ */
 @Composable
 internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
     val controls = LocalChatVoiceControls.current ?: return false
@@ -21,26 +36,89 @@ internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
         Text("This build plays voice notes up to 2 minutes.", style = MaterialTheme.typography.bodySmall)
         return true
     }
+    val p = workspacePalette.current
     val state = controls.state.takeIf { ref == controls.active } ?: UiVoiceState()
-    Column {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { controls.toggle(ref) }) {
-                Text(when {
-                    state.loading -> "Cancel voice loading"
-                    state.playing -> "Pause voice note"
-                    state.error -> "Retry voice note"
-                    state.positionMs > 0L && state.positionMs < state.durationMs -> "Resume voice note"
-                    else -> "Play voice note"
-                })
+    val actionLabel = when {
+        state.loading -> "Cancel voice loading"
+        state.playing -> "Pause voice note"
+        state.error -> "Retry voice note"
+        state.positionMs > 0L && state.positionMs < state.durationMs -> "Resume voice note"
+        else -> "Play voice note"
+    }
+    val totalMs = when {
+        state.durationMs > 0L -> state.durationMs
+        duration != null && duration > 0 -> duration * 1000L
+        else -> 0L
+    }
+    val progress = if (totalMs > 0L) (state.positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
+    Column(
+        modifier = Modifier.padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.widthIn(min = 190.dp, max = 300.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(p.accent)
+                    .clickable(role = Role.Button, onClickLabel = actionLabel) { controls.toggle(ref) }
+                    .semantics { contentDescription = actionLabel }
+                    .testTag("voiceNotePlayPause"),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.loading) {
+                    CircularProgressIndicator(Modifier.size(18.dp), color = p.onAccent, strokeWidth = 2.dp)
+                } else {
+                    DesktopGlyphIcon(
+                        glyph = if (state.playing) DesktopGlyph.Pause else DesktopGlyph.Play,
+                        tint = p.onAccent,
+                        modifier = Modifier.size(18.dp),
+                        strokeScale = 1.1f,
+                    )
+                }
             }
-            if (state.durationMs > 0) Text(
-                voiceClock(state.positionMs) + " / " + voiceClock(state.durationMs),
-                Modifier.testTag("chatVoiceClock"), style = MaterialTheme.typography.bodySmall)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AudioWaveformStrip(
+                    progress = progress,
+                    activeColor = p.accent,
+                    restColor = p.muted.copy(alpha = 0.45f),
+                    seed = ref.file,
+                    modifier = Modifier.fillMaxWidth().height(22.dp),
+                )
+                if (state.durationMs > 0L) {
+                    Text(
+                        text = voiceClock(state.positionMs) + " / " + voiceClock(state.durationMs),
+                        modifier = Modifier.testTag("chatVoiceClock"),
+                        color = p.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                    )
+                } else if (duration != null && duration > 0) {
+                    Text(
+                        text = voiceClock(duration.toLong() * 1000L),
+                        modifier = Modifier.testTag("chatVoiceDuration"),
+                        color = p.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                    )
+                }
+            }
         }
-        if (state.error) Text("Could not play this voice note.", style = MaterialTheme.typography.bodySmall)
+        if (state.error) {
+            Text(
+                "Could not play this voice note.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
     return true
 }
+
 private fun voiceClock(time: Long): String {
     val seconds = time.coerceAtLeast(0) / 1000
     return (seconds / 60).toString() + ":" + (seconds % 60).toString().padStart(2, '0')

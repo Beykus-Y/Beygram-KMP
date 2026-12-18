@@ -33,6 +33,33 @@ internal class ChatTimeline {
         ids.forEach { pendingEdits.remove(it); edited.remove(it) }
         rows = rows.filter(::visible)
     }
+    /**
+     * Retires a temporary local message ID when TDLib confirms it with a server ID
+     * (`UpdateMessageSendSucceeded`), preventing duplicate pending + sent bubbles.
+     */
+    fun replaceMessageId(oldId: Long, replacement: TextRow) {
+        if (oldId != replacement.id) {
+            removed.add(oldId)
+            while (removed.size > HISTORY_WINDOW_LIMIT * 4) removed.remove(removed.first())
+            pendingEdits.remove(oldId)
+            edited.remove(oldId)
+        }
+        applyLiveMessage(replacement)
+    }
+    /**
+     * Splices a single live message arrival (e.g. `UpdateNewMessage`) into the timeline
+     * while preserving older loaded history, deduplicating by ID, and respecting edits/deletions.
+     */
+    fun applyLiveMessage(row: TextRow) {
+        row.outboxReadThrough?.let { read ->
+            val prev = outboxReadThrough
+            if (prev == null || read > prev) outboxReadThrough = read
+        }
+        if (!visible(row)) return
+        val existing = rows.firstOrNull { it.id == row.id }
+        if (existing != null && existing.contentRevision > row.contentRevision) return
+        assign(rows + row)
+    }
     /** Remember edits even for not-yet-loaded rows before any in-flight snapshot can supply them. */
     fun beginEdit(id: Long, revision: Long): Long? {
         if (id in removed || (edited[id] ?: 0L) >= revision) return null
