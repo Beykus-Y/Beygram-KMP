@@ -1,15 +1,17 @@
 package com.beykus.beygram.kmp
 
 import io.xbot.tdlib.NativeTdLib
+import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class TdGateway(private val databaseDirectory: String) : Telegram {
+class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram {
+    constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val td = TdClient.create(NativeTdLib, lifetime)
+    private val td = TdClient.create(native, lifetime)
 
     override val login = td.authorizationState.map { state ->
         when (state) {

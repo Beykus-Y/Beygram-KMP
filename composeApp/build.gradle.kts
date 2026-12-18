@@ -17,12 +17,18 @@ kotlin {
     iosArm64(); iosSimulatorArm64()
     sourceSets {
         commonMain.dependencies {
-            implementation(compose.runtime); implementation(compose.foundation); implementation(compose.material)
+            implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
+            implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
+            implementation("org.jetbrains.compose.material:material:1.13.0")
             implementation("io.github.xephosbot:tdlib-kmp-client:1.8.71-1.0.0-alpha05")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
         }
         val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs) } }
-        commonTest.dependencies { implementation(kotlin("test")) }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+        }
     }
 }
 compose.desktop.application { mainClass = "com.beykus.beygram.kmp.MainKt" }
