@@ -4,7 +4,7 @@ enum class Provider { TELEGRAM, YANDEX, SOUNDCLOUD }
 data class TrackId(val provider: Provider, val id: String) { init { require(id.isNotBlank()) } }
 enum class CatalogVisibility { UNKNOWN, PUBLIC, PRIVATE }
 data class Track(val id: TrackId, val title: String, val artist: String, val durationMs: Long? = null,
-    val visibility: CatalogVisibility = CatalogVisibility.UNKNOWN)
+    val visibility: CatalogVisibility = CatalogVisibility.UNKNOWN, val albumId: String? = null)
 
 /** UI confines this state to one dispatcher. A pagination request must hold the exact
  * ticket from the current account/queue; replacing a queue invalidates outstanding pages. */

@@ -113,3 +113,53 @@ compose.desktop.application {
 }
 
 kotlin.sourceSets.getByName("desktopMain").dependencies { implementation(project(":update-core")); implementation("org.apache.commons:commons-compress:1.28.0") }
+
+// Yandex Music build config: generated from environment variables into build/ (gitignored), never logged.
+// Variables absent from the environment become empty strings, so the app still builds without them.
+val yandexBuildConfigDir = layout.buildDirectory.dir("generated/yandex/kotlin")
+val generateYandexBuildConfig = tasks.register("generateYandexBuildConfig") {
+    val outputDir = yandexBuildConfigDir
+    val clientId = providers.environmentVariable("OAUTH_CLIENT_ID").orElse("")
+    val clientSecret = providers.environmentVariable("OAUTH_CLIENT_SECRET").orElse("")
+    val mp3Salt = providers.environmentVariable("MP3_SALT").orElse("")
+    val signKey = providers.environmentVariable("SIGN_KEY").orElse("")
+    inputs.property("oauthClientId", clientId)
+    inputs.property("oauthClientSecret", clientSecret)
+    inputs.property("mp3Salt", mp3Salt)
+    inputs.property("signKey", signKey)
+    outputs.dir(outputDir)
+    doLast {
+        fun escapeKotlin(value: String): String = buildString {
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '$' -> append("\\$")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) append("\\u").append(ch.code.toString(16).padStart(4, '0')) else append(ch)
+                }
+            }
+        }
+        val dir = outputDir.get().asFile.resolve("com/beykus/beygram/kmp")
+        dir.mkdirs()
+        dir.resolve("YandexBuildConfig.kt").writeText(
+            """
+            package com.beykus.beygram.kmp
+
+            /** Generated from build environment variables; empty when unset. Never committed. */
+            internal object YandexBuildConfig {
+                const val OAUTH_CLIENT_ID: String = "${escapeKotlin(clientId.get())}"
+                const val OAUTH_CLIENT_SECRET: String = "${escapeKotlin(clientSecret.get())}"
+                const val MP3_SALT: String = "${escapeKotlin(mp3Salt.get())}"
+                const val SIGN_KEY: String = "${escapeKotlin(signKey.get())}"
+            }
+            """.trimIndent() + "\n",
+        )
+    }
+}
+kotlin.sourceSets.getByName("commonMain").kotlin.srcDir(yandexBuildConfigDir)
+tasks.configureEach {
+    if (name.startsWith("compile")) dependsOn(generateYandexBuildConfig)
+}

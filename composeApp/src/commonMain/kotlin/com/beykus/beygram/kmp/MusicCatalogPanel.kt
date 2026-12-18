@@ -27,7 +27,9 @@ private fun Lookup<*>.description() = when(this) {
     }
     val chosen=provider ?: return
     // The scope, token, client and results are discarded when changing service or leaving Music.
-    key(chosen) { CatalogAccount(chosen,session) }
+    key(chosen) {
+        if (chosen == Provider.YANDEX) YandexMusicPanel(session) else CatalogAccount(chosen, session)
+    }
 }
 @Composable private fun CatalogAccount(provider: Provider, session: MusicSession) {
     val transport = remember { newMusicHttpEngine()?.let(::MusicTransport) }
@@ -52,7 +54,7 @@ private fun Lookup<*>.description() = when(this) {
             finally { busy=false }
         }
     }
-    val api: MusicCatalog = if(provider==Provider.YANDEX) YandexMusic(transport){ credential } else SoundCloud(transport){ credential }
+    val api: MusicCatalog = SoundCloud(transport){ credential }
     OutlinedTextField(credential,{credential=it; results=emptyList(); lyricsFor=null; lines="";note=""},enabled=!busy,
         label={Text("Provider access token (this screen only)")},visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth())
     OutlinedTextField(query,{query=it},enabled=!busy,label={Text("Artist or track")},singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -63,7 +65,6 @@ private fun Lookup<*>.description() = when(this) {
             lines=""; lyricsFor=null;note=if(res is Lookup.Found && results.isEmpty()) "No tracks found." else res.description()
         }
     }) { Text(if(busy) "Working…" else "Search") }
-    if(provider==Provider.YANDEX) Text("Yandex catalog search is available; Yandex playback is not connected yet.",style=MaterialTheme.typography.caption)
     if(provider==Provider.SOUNDCLOUD && !session.streamSupported) Text("Stream playback is not supported by this device backend. Local PCM WAV files are supported on desktop.",style=MaterialTheme.typography.caption)
     for(track in results) key(track.id) {
         Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
