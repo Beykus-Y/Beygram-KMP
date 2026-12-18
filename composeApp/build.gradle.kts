@@ -20,6 +20,7 @@ kotlin {
         commonMain.dependencies {
             implementation(project(":design-ui"))
             implementation(project(":music-core"))
+            implementation("org.jetbrains.compose.material3:material3:1.13.0")
             implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
             implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
             implementation("org.jetbrains.compose.material:material:1.13.0")

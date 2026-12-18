@@ -10,7 +10,7 @@ internal sealed interface MusicMedia {
     class Local(val ref: String) : MusicMedia
     class Stream(val url: String, val hls: Boolean) : MusicMedia { override fun toString() = "Catalog stream" }
 }
-internal data class DeckState(val positionMs: Long, val durationMs: Long, val playing: Boolean)
+internal data class DeckState(val positionMs: Long, val durationMs: Long, val playing: Boolean, val starting:Boolean = false)
 internal interface MusicDeck {
     val supportsCatalogStreams: Boolean
     suspend fun load(media: MusicMedia)

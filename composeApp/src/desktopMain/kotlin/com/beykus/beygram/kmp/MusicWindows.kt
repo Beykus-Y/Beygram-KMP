@@ -32,21 +32,30 @@ internal class WindowsVlcDeck private constructor(private val vlc:Vlc3, private 
     override val supportsCatalogStreams=true
     override suspend fun load(media:MusicMedia) {
         clear()
+        var ownInst:Pointer?=null
+        var ownPlayer:Pointer?=null
+        var ownFile:File?=null
         try {
             val opts=StringArray(arrayOf("--ignore-config","--no-video","--quiet","--no-metadata-network-access"))
-            val inst=checkNotNull(vlc.libvlc_new(4,opts)); instance=inst
+            val inst=checkNotNull(vlc.libvlc_new(4,opts)); ownInst=inst
             val source=when(media) {
                 MusicMedia.Demo -> {
-                    withContext(Dispatchers.IO) { generated=File.createTempFile("beygram-afterglow-", ".wav").also { it.writeBytes(afterglowWav()) } }
-                    vlc.libvlc_media_new_path(inst,checkNotNull(generated).absolutePath)
+                    withContext(Dispatchers.IO) { ownFile=File.createTempFile("beygram-afterglow-", ".wav").also { it.writeBytes(afterglowWav()) } }
+                    vlc.libvlc_media_new_path(inst,checkNotNull(ownFile).absolutePath)
                 }
                 is MusicMedia.Local -> vlc.libvlc_media_new_path(inst,media.ref)
                 is MusicMedia.Stream -> vlc.libvlc_media_new_location(inst,media.url)
             } ?: error("Cannot open media")
             val handle=try { checkNotNull(vlc.libvlc_media_player_new_from_media(source)) } finally { vlc.libvlc_media_release(source) }
-            player=handle
+            ownPlayer=handle
             if(tap!=null) { vlc.libvlc_audio_set_callbacks(handle,tap,null,null,null,null,null); vlc.libvlc_audio_set_format(handle,"S16N",44100,2) }
-        } catch(t:Throwable) { clear(); throw t }
+            instance=inst; player=handle; generated=ownFile
+            ownInst=null; ownPlayer=null; ownFile=null
+        } finally {
+            ownPlayer?.let(vlc::libvlc_media_player_release)
+            ownInst?.let(vlc::libvlc_release)
+            ownFile?.delete()
+        }
     }
     override fun resume() { val p=checkNotNull(player); if(vlc.libvlc_media_player_get_state(p)==4) vlc.libvlc_media_player_set_pause(p,0) else check(vlc.libvlc_media_player_play(p)==0) }
     override fun pause() { player?.let { vlc.libvlc_media_player_set_pause(it,1) } }
@@ -54,7 +63,7 @@ internal class WindowsVlcDeck private constructor(private val vlc:Vlc3, private 
         val p=player?:return DeckState(0,0,false)
         val state=vlc.libvlc_media_player_get_state(p)
         check(state!=7) { "Media decoder failed" }
-        return DeckState(vlc.libvlc_media_player_get_time(p).coerceAtLeast(0),vlc.libvlc_media_player_get_length(p).coerceAtLeast(0),state==3)
+        return DeckState(vlc.libvlc_media_player_get_time(p).coerceAtLeast(0),vlc.libvlc_media_player_get_length(p).coerceAtLeast(0),state==3,state in 0..2)
     }
     override fun clear() {
         player?.let { vlc.libvlc_media_player_stop(it);vlc.libvlc_media_player_release(it) }

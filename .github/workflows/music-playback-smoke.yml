@@ -56,7 +56,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: android-audio-proof, path: "music-android.png\nmusic-test-result.txt", retention-days: 5 }
+  format-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Generate an original fMP4 HLS tone with Linux FFmpeg
+        run: |
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          mkdir audio-hls
+          cd audio-hls
+          ffmpeg -hide_banner -loglevel error -f lavfi -i 'sine=frequency=330:duration=12' -c:a aac -b:a 96k -hls_time 2 -hls_list_size 0 -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 tone.m3u8
+      - uses: actions/upload-artifact@v4
+        with: { name: original-hls-tone, path: audio-hls/, retention-days: 1 }
   windows-codec:
+    needs: format-fixture
     runs-on: windows-latest
     timeout-minutes: 28
     steps:
@@ -76,16 +89,11 @@ jobs:
             New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
             Move-Item (Join-Path $env:RUNNER_TEMP 'vlc-3.0.23') $dest
           }
-          $folder=Join-Path $env:RUNNER_TEMP 'audio-hls'
-          New-Item -ItemType Directory -Force $folder | Out-Null
-          Push-Location $folder
-          ffmpeg -hide_banner -loglevel error -f lavfi -i 'sine=frequency=330:duration=12' -c:a aac -b:a 96k -hls_time 2 -hls_list_size 0 -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 tone.m3u8
-          if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed' }
-          Pop-Location
-          "BEYGRAM_HLS_DIR=$folder" >> $env:GITHUB_ENV
+      - uses: actions/download-artifact@v4
+        with: { name: original-hls-tone, path: '${{ runner.temp }}/audio-hls' }
       - name: Real Windows decode, pause/resume and shared app navigation
         shell: pwsh
-        env: { BEYGRAM_WINDOWS_HLS_PROOF: '1', BEYGRAM_MUSIC_SOUND_PROOF: '1', BEYGRAM_MUSIC_EVIDENCE: '${{ github.workspace }}/music-windows.png' }
+        env: { BEYGRAM_HLS_DIR: '${{ runner.temp }}/audio-hls', BEYGRAM_WINDOWS_HLS_PROOF: '1', BEYGRAM_MUSIC_SOUND_PROOF: '1', BEYGRAM_MUSIC_EVIDENCE: '${{ github.workspace }}/music-windows.png' }
         run: .\gradlew.bat :composeApp:desktopTest --tests '*MusicWindowsTest*' --tests '*DesktopAppTest.nativeAudioMiniPlayerSurvivesReturningToChat' --stacktrace
       - uses: actions/upload-artifact@v4
         if: always()

@@ -76,14 +76,14 @@ private fun Lookup<*>.description() = when(this) {
                         MusicMedia.Stream(item.value.url,item.value.isHls))
                     else note=item.description()
                 }}) { Text("Play") }
-                TextButton(enabled=!busy,onClick={ lyricsFor=track;lines="" }) { Text("Lyrics") }
+                if(track.publicLyricsIdentity()!=null) TextButton(enabled=!busy,onClick={ lyricsFor=track;lines="" }) { Text("Lyrics") }
             }
         }
     }
     lyricsFor?.let { track ->
         Text("Send the title and artist of “"+track.title+"” to LRCLIB for this lookup?")
         TextButton(enabled=!busy,onClick={ request {
-            val identity=LyricsIdentity(track.title,track.artist,null,track.durationMs?:0,false,false,true,true)
+            val identity=track.publicLyricsIdentity() ?: return@request
             val res=LrcLib(transport) { true }.lookup(identity)
             lines=if(res is Lookup.Found) res.value.plain?.takeIf { it.isNotBlank() }
                 ?: res.value.timedLines().joinToString("\n") { it.text }.ifBlank { if(res.value.instrumental) "Instrumental" else "No lyrics available." }

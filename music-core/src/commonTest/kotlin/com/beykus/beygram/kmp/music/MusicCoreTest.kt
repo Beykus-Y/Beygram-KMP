@@ -97,7 +97,7 @@ class MusicCoreTest {
                 "api.soundcloud.com" -> {
                     assertEquals("OAuth account-b", request.headers[HttpHeaders.Authorization])
                     assertEquals("a & b",request.url.parameters["q"])
-                    """{"collection":[{"urn":"soundcloud:tracks:123","title":"A","user":{"username":"B"},"duration":222}]}"""
+                    """{"collection":[{"urn":"soundcloud:tracks:123","title":"A","user":{"username":"B"},"duration":222,"sharing":"public"}]}"""
                 }
                 "lrclib.net" -> {
                     assertNull(request.headers[HttpHeaders.Authorization])
@@ -120,7 +120,7 @@ class MusicCoreTest {
             val ya = assertIs<Lookup.Found<List<Track>>>(YandexMusic(transport) { "account-a" }.search("a & b")).value.single()
             assertEquals(Track(TrackId(Provider.YANDEX, "123"), "A", "B", 111), ya)
             val sc = assertIs<Lookup.Found<List<Track>>>(SoundCloud(transport) { "account-b" }.search("a & b")).value.single()
-            assertEquals(Track(TrackId(Provider.SOUNDCLOUD, "soundcloud:tracks:123"), "A", "B", 222), sc)
+            assertEquals(Track(TrackId(Provider.SOUNDCLOUD, "soundcloud:tracks:123"), "A", "B", 222, CatalogVisibility.PUBLIC), sc)
             val lyrics = lrclib.lookup(identity)
             assertEquals(Lookup.Found(Lyrics("a", null, false)), lyrics)
             assertEquals(listOf("api.music.yandex.net","api.soundcloud.com","lrclib.net"),hosts)

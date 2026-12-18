@@ -26,11 +26,17 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     private var mp: MediaPlayer? = null
     private var ready = false
     private var failed = false
+    private var foreground = true
+    private var generation = 0L
+    private var firstStart = false
+    private var preparedFor = 0L
+    fun visibility(visible:Boolean) { foreground=visible; if(!visible) { generation++; pause() } }
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val focus = AudioManager.OnAudioFocusChangeListener { change -> if(change < 0) pause() }
     override val supportsCatalogStreams = true
     override suspend fun load(media: MusicMedia) {
         clear()
+        preparedFor=generation; firstStart=true
         var generated: File? = null
         val player = MediaPlayer()
         mp = player
@@ -64,9 +70,9 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     }
     @Suppress("DEPRECATION")
     override fun resume() {
-        val p = checkNotNull(mp); check(ready && !failed)
+        val p = checkNotNull(mp); check(ready && !failed && foreground && (!firstStart || preparedFor==generation))
         check(audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC,AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        p.start()
+        p.start(); firstStart=false
     }
     @Suppress("DEPRECATION") private fun abandonFocus() { audio.abandonAudioFocus(focus) }
     override fun pause() { if(ready && !failed) mp?.let { if(it.isPlaying) it.pause() }; abandonFocus() }
@@ -86,9 +92,9 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
         var owner: Context? = context
         while(owner is ContextWrapper && owner !is Activity) owner = owner.baseContext
         val listener = object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityStopped(a:Activity) { if(a===owner) deck.pause() }
+            override fun onActivityStopped(a:Activity) { if(a===owner) deck.visibility(false) }
             override fun onActivityCreated(a:Activity,b:Bundle?) {}
-            override fun onActivityStarted(a:Activity) {}
+            override fun onActivityStarted(a:Activity) { if(a===owner) deck.visibility(true) }
             override fun onActivityResumed(a:Activity) {}
             override fun onActivityPaused(a:Activity) {}
             override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}

@@ -17,7 +17,7 @@ class DesktopAppTest {
             setContent { App(DesktopFixture()) }
         onNodeWithText("Music").performClick()
         onNodeWithText("Play Afterglow").performClick()
-        waitUntil(18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis=18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
         val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
         if(evidence != null) {
             val bitmap = onRoot().captureToImage().asSkiaBitmap()
@@ -34,7 +34,7 @@ class DesktopAppTest {
         Thread.sleep(1300)
         onNodeWithText(paused).assertIsDisplayed()
         onNodeWithText("Resume").performClick()
-        waitUntil(10_000) {
+        waitUntil(timeoutMillis=10_000) {
             onNodeWithTag("musicClock").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
         }
         onNodeWithText("Close").performClick()

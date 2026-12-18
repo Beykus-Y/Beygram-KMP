@@ -22,6 +22,8 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
     var artist by mutableStateOf("")
     var status by mutableStateOf(DeckState(0,0,false))
     var busy by mutableStateOf(false)
+    var advancing by mutableStateOf(false)
+        private set
     var error by mutableStateOf("")
     val available get() = deck != null
     val streamSupported get() = deck?.supportsCatalogStreams == true
@@ -32,22 +34,26 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
         val output = deck ?: return
         if (busy) return
         val active = ++generation
-        busy = true; error = ""; title = label; artist = subtitle; status = DeckState(0,0,false)
-        preparation = scope.launch {
+        busy = true; advancing=false; error = ""; title = label; artist = subtitle; status = DeckState(0,0,false)
+        preparation = scope.launch(start=CoroutineStart.UNDISPATCHED) {
             try {
                 withTimeout(25_000) { output.load(media) }
-                output.resume(); status = output.snapshot()
+                output.resume(); status = output.snapshot(); advancing=status.playing || status.starting
             } catch (e: TimeoutCancellationException) {
                 output.clear(); error = "Audio preparation timed out. Try again."
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { output.clear(); error = "Could not play this audio. Check the output device or choose a supported file." }
-            finally { if(generation == active) busy = false }
+            finally {
+                // If Stop cancelled a pending native load, retire its output before admitting a new load.
+                if(generation != active) output.clear()
+                busy = false
+            }
         }
     }
     fun tick() {
         if(busy || title.isBlank() || error.isNotEmpty()) return
-        try { status = deck?.snapshot() ?: return }
-        catch (_: Exception) { deck?.clear(); status = DeckState(0,0,false); error = "Audio output stopped." }
+        try { status = deck?.snapshot() ?: return; advancing=status.playing || status.starting }
+        catch (_: Exception) { advancing=false; deck?.clear(); status = DeckState(0,0,false); error = "Audio output stopped." }
     }
     fun toggle() {
         if (busy || error.isNotEmpty()) return
@@ -57,20 +63,41 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
             tick()
         } catch (_: Exception) { error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
     }
-    fun stop() { ++generation; preparation?.cancel(); deck?.clear(); title=""; artist=""; status=DeckState(0,0,false); error=""; busy=false }
+    fun stop() {
+        ++generation
+        val running = preparation
+        advancing=false; title=""; artist=""; status=DeckState(0,0,false); error=""
+        if(running!=null && !running.isCompleted) {
+            busy = true
+            running.cancel() // its finally runs on the owning dispatcher and opens the gate
+        } else { deck?.clear(); busy=false }
+    }
 }
 private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (sec/60).toString()+":"+(sec%60).toString().padStart(2,'0') }
 
-@Composable internal fun MusicFrame(content: @Composable () -> Unit) {
+@Composable internal fun MusicFrame(sessionKey: Any?, content: @Composable () -> Unit) {
+    com.beykus.beygram.kmp.ui.BeyGramTheme {
+        val c=androidx.compose.material3.MaterialTheme.colorScheme
+        val dark=androidx.compose.foundation.isSystemInDarkTheme()
+        val base=if(dark) darkColors() else lightColors()
+        MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
+            background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
+            Surface { MusicFrameContent(sessionKey,content) }
+        }
+    }
+}
+@Composable private fun MusicFrameContent(sessionKey: Any?, content: @Composable () -> Unit) {
     val deck=rememberMusicDeck()
     val scope=rememberCoroutineScope()
     val s=remember(deck,scope) { MusicSession(deck,scope) }
-    var music by remember { mutableStateOf(false) }
-    DisposableEffect(s) { onDispose { s.stop() } }
-    LaunchedEffect(s,s.title) { if(s.title.isNotBlank()) while(isActive) { s.tick(); delay(180) } }
+    var music by remember(sessionKey) { mutableStateOf(false) }
+    DisposableEffect(s,sessionKey) { onDispose { s.stop() } }
+    LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
+    val focus=androidx.compose.ui.platform.LocalFocusManager.current
+    fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-            TextButton(onClick={ music = !music }) { Text(if(music) "Back to BeyGram" else "Music") }
+            TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music") }
             if(music) Text("MUSIC  /  BEYGRAM",Modifier.padding(12.dp),style=MaterialTheme.typography.caption)
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -83,7 +110,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         }
         if(s.title.isNotBlank()) Surface(elevation=4.dp) {
             Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton(onClick={ music=true },modifier=Modifier.weight(1f)) { Column {
+                TextButton(onClick={ showMusic(true) },modifier=Modifier.weight(1f)) { Column {
                     Text(s.title,maxLines=1,overflow=TextOverflow.Ellipsis)
                     Text(if(s.error.isNotBlank()) "Playback unavailable" else s.artist,style=MaterialTheme.typography.caption,maxLines=1)
                     Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),
