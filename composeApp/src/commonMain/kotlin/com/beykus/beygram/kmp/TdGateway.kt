@@ -142,8 +142,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                         }
                     }
                     is UpdateMessageEdited -> {
-                        revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
-                        timelineEdits.emit(update.chatId to update.messageId)
+                        revokeMessages(update.chatId,listOf(update.messageId),deleted = false)?.let { revision ->
+                            timelineEdits.emit(TimelineEdited(update.chatId,update.messageId,revision))
+                        }
                     }
                     is UpdateDeleteMessages -> if (!update.fromCache) {
                         // Non-permanent here can mean the chat no longer has access to the message.
@@ -244,12 +245,13 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
 
     private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
         val requestedAt = mediaRevision.value
-        val messages = td.send(GetChatHistory(chatId = chat, fromMessageId = before,
-            limit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1)).messages.filterNotNull()
+        val raw = td.send(GetChatHistory(chatId = chat, fromMessageId = before,
+            limit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1)).messages
+        val messages = raw.filterNotNull()
         val nativeChat = loadMediaChat(chat)
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         return HistoryPage(messages.mapNotNull { toTextRow(it,requestedAt,readThrough) }.asReversed(),
-            messages.map { it.id })
+            messages.map { it.id },raw.size)
     }
 
     override suspend fun timelineRow(chat: Long, id: Long): TextRow? {

@@ -3,7 +3,7 @@ package com.beykus.beygram.kmp
 import kotlin.test.*
 
 class ChatTimelineTest {
-    private fun row(id: Long, text: String = "$"+"id", revision:Long = 0) = TextRow(id,text,false,contentRevision=revision)
+    private fun row(id: Long, text: String = id.toString(), revision:Long = 0) = TextRow(id,text,false,contentRevision=revision)
 
     @Test fun refreshDedupRetainsOlderRowsAndKeepsCurrentMessageRevision() {
         val timeline = ChatTimeline()
@@ -28,6 +28,7 @@ class ChatTimelineTest {
         val timeline = ChatTimeline()
         timeline.refresh(listOf(row(4),row(5)))
         timeline.remove(listOf(3))
+        assertFalse(timeline.prepend(4,HistoryPage(emptyList(),emptyList(),nativeRowCount=1)))
         assertFalse(timeline.prepend(4,listOf(row(4))))
         assertFalse(timeline.reachedStart)
         assertEquals(4L,timeline.olderAnchor())
@@ -51,7 +52,7 @@ class ChatTimelineTest {
         // A history snapshot started before the authoritative edit cannot overwrite it.
         timeline.refresh(listOf(row(3,"older in-flight snapshot"),row(4),row(5)))
         assertEquals("authoritative edit", timeline.rows.single { it.id==3L }.body)
-        val token2=assertNotNull(timeline.beginEdit(3))
+        val token2=assertNotNull(timeline.beginEdit(3,11))
         timeline.remove(listOf(3))
         timeline.completeEdit(3,token2,row(3,"late edit",11))
         assertNull(timeline.rows.firstOrNull { it.id==3L })

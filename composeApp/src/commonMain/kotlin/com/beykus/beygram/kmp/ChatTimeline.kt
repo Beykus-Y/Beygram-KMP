@@ -72,7 +72,7 @@ internal class ChatTimeline {
     /** False means the native page did not advance; never interpret a filtered page as end. */
     fun prepend(before: Long, page: HistoryPage): Boolean {
         if (olderAnchor() != before) return true
-        if (page.nativeIds.isEmpty()) { reachedStart = true; return true }
+        if (page.nativeRowCount == 0) { reachedStart = true; return true }
         val next = page.nativeIds.filter { it < before }.minOrNull() ?: return false
         nativeOlderCursor = next
         // Existing content wins ties over a page response of the same revision.

@@ -15,7 +15,8 @@ enum class TextStatus { Sent, Pending, Failed }
 data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent, val media: ChatMediaSummary? = null,
     val sentAtEpochSeconds: Long = 0, val outboxReadThrough: Long? = null, val contentRevision: Long = 0)
 
-data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id))
+data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id),
+    val nativeRowCount: Int = nativeIds.size)
 data class TimelineEdited(val chat: Long, val message: Long, val revision: Long)
 
 /** The only contract application code needs. Wrapper-generated classes stay in TdGateway. */
