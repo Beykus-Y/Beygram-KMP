@@ -1,6 +1,8 @@
 package com.beykus.beygram.kmp.sessions
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,55 +27,53 @@ fun ActiveSessionsWorkspaceScreen(
     val scope = rememberCoroutineScope()
     val controller = remember(repository) { SessionsController(repository, scope) }
 
-    LaunchedEffect(controller) { controller.refresh() }
+    val revocation by repository.revocation.collectAsState()
+    LaunchedEffect(controller, revocation) {
+        if (!revocation.inFlight) controller.refresh()
+    }
 
     ActiveSessionsScreen(
-        state = controller.toUiState(),
+        state = controller.toUiState(revocation),
         actions = UiSessionsActions(
             onBack = onBack,
             onRefresh = controller::refresh,
             onOpenDetail = controller::openDetail,
             onCloseDetail = controller::closeDetail,
-            onConfirmDevice = controller::confirmThisDevice,
             onAskTerminate = controller::askTerminate,
-            onAskTerminateAll = controller::askTerminateAll,
             onConfirmTerminate = controller::terminateConfirmed,
             onDismissTerminate = controller::closeTerminateDialog,
-            onSetCalls = controller::setCalls,
-            onSetSecretChats = controller::setSecretChats,
-            onOpenTtlSheet = controller::openTtlSheet,
-            onCloseTtlSheet = controller::closeTtlSheet,
-            onPickTtl = controller::applyTtl,
         ),
         modifier = modifier,
         labels = labels,
     )
 }
 
-internal fun SessionsController.toUiState(): UiSessionsState {
+internal fun SessionsController.toUiState(revocation: RevocationState): UiSessionsState {
     val current = currentSession?.toUi(::titleFor)
     val others = otherSessions.map { it.toUi(::titleFor) }
-    val detail = detailSession?.toUi(::titleFor)
+    val detail = detailSession?.toUi(::titleFor, includeNetworkDetails = true)
     val target = chosenTerminationSession?.toUi(::titleFor)
     return UiSessionsState(
         current = current,
         others = others,
         inactiveTtlDays = inactiveTtlDays,
         loading = loading,
-        busy = busy,
+        busy = revocation.inFlight,
         error = error,
         targetSession = target,
-        confirmTerminateAll = confirmTerminateAll,
-        actionError = actionError,
-        uncertain = uncertain,
+        canTerminate = revocation.canStart && !loading && error == null,
         detailSession = detail,
-        detailError = detailError,
-        ttlOpen = ttlOpen,
-        ttlError = ttlError,
+        revocationNotice = when (revocation) {
+            RevocationState.Idle, RevocationState.CheckingTarget, RevocationState.Sent -> null
+            RevocationState.TakingLonger -> "Telegram is still processing the request. Don't submit it again."
+            RevocationState.Verified -> "Telegram confirmed that the device is signed out."
+            RevocationState.TargetUnavailable -> "The selected device could not be verified. No sign-out request was sent."
+            RevocationState.AwaitingVerification -> "The result is not yet verified. Refresh devices before taking another action."
+        },
     )
 }
 
-private fun DeviceSession.toUi(titleOf: (DeviceSession) -> String): UiDeviceSession {
+private fun DeviceSession.toUi(titleOf: (DeviceSession) -> String, includeNetworkDetails: Boolean = false): UiDeviceSession {
     val appPart = listOf(application, applicationVersion).filter { it.isNotBlank() }.joinToString(" ")
     val sysPart = listOf(platform, systemVersion).filter { it.isNotBlank() }.joinToString(" ")
     val subtitle = listOf(appPart, sysPart).filter { it.isNotBlank() }.joinToString(" · ")
@@ -99,8 +99,8 @@ private fun DeviceSession.toUi(titleOf: (DeviceSession) -> String): UiDeviceSess
         applicationLine = appLine,
         loggedInText = formatSessionTimestamp(logInDate),
         lastActiveText = formatSessionTimestamp(lastActive),
-        ip = ip,
-        location = location,
+        ip = if (includeNetworkDetails) ip else "",
+        location = if (includeNetworkDetails) location else "",
         unconfirmed = unconfirmed,
         passwordPending = passwordPending,
         canAcceptCalls = canAcceptCalls,

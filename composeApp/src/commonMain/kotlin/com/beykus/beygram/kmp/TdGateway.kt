@@ -13,6 +13,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val td = TdClient.create(native, lifetime)
+    private val settingsCanReadPrivateData = MutableStateFlow(false)
     private val documents = DocumentUploads()
     private val revokedMediaChats = MutableStateFlow<Set<Long>>(emptySet())
     private val allowedChats = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
@@ -141,7 +142,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
 
     override suspend fun start(): String {
         td.execute(SetLogVerbosityLevel(newVerbosityLevel = 0))
-        return (td.send(GetOption(name = "version")) as OptionValueString).value
+        return (td.send(GetOption(name = "version")) as OptionValueString).value.also {
+            settingsCanReadPrivateData.value = true
+        }
     }
     override suspend fun configure(apiId: Int, apiHash: String) {
         require(apiId > 0 && apiHash.isNotBlank())
@@ -224,7 +227,13 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         }
     }
     val storageAndSessions: StorageAndSessionsGateway by lazy {
-        StorageAndSessionsGateway(databaseDirectory) { fn -> td.send(fn) }
+        StorageAndSessionsGateway(
+            lifetime = lifetime,
+            isAuthorized = {
+                settingsCanReadPrivateData.value && td.authorizationState.value is AuthorizationStateReady
+            },
+            send = { fn -> td.send(fn) },
+        )
     }
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }

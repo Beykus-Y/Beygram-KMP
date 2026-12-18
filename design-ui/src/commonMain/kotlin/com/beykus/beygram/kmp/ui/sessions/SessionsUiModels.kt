@@ -36,7 +36,9 @@ data class UiDeviceSession(
     val passwordPending: Boolean = false,
     val canAcceptCalls: Boolean = true,
     val canAcceptSecretChats: Boolean = true,
-)
+) {
+    override fun toString(): String = "UiDeviceSession(redacted)"
+}
 
 @Immutable
 data class UiSessionsState(
@@ -47,13 +49,9 @@ data class UiSessionsState(
     val busy: Boolean = false,
     val error: String? = null,
     val targetSession: UiDeviceSession? = null,
-    val confirmTerminateAll: Boolean = false,
-    val actionError: String? = null,
-    val uncertain: Boolean = false,
+    val canTerminate: Boolean = false,
     val detailSession: UiDeviceSession? = null,
-    val detailError: String? = null,
-    val ttlOpen: Boolean = false,
-    val ttlError: String? = null,
+    val revocationNotice: String? = null,
 )
 
 @Immutable
@@ -62,16 +60,9 @@ data class UiSessionsActions(
     val onRefresh: () -> Unit = {},
     val onOpenDetail: (Long) -> Unit = {},
     val onCloseDetail: () -> Unit = {},
-    val onConfirmDevice: (Long) -> Unit = {},
     val onAskTerminate: (Long) -> Unit = {},
-    val onAskTerminateAll: () -> Unit = {},
     val onConfirmTerminate: () -> Unit = {},
     val onDismissTerminate: () -> Unit = {},
-    val onSetCalls: (Long, Boolean) -> Unit = { _, _ -> },
-    val onSetSecretChats: (Long, Boolean) -> Unit = { _, _ -> },
-    val onOpenTtlSheet: () -> Unit = {},
-    val onCloseTtlSheet: () -> Unit = {},
-    val onPickTtl: (Int) -> Unit = {},
 )
 
 @Immutable
@@ -80,26 +71,21 @@ data class UiSessionsLabels(
     val backLabel: String = "Back",
     val refreshLabel: String = "Refresh",
     val retryLabel: String = "Retry",
-    val introText: String = "Your active Telegram authorizations across devices. Select any session to review details, permissions, or sign out remotely.",
+    val introText: String = "Your active Telegram authorizations across devices. Review device details and sign out a specific other device.",
     val currentDeviceGroup: String = "This Device",
     val otherDevicesPrefix: String = "Active Sessions",
     val noOtherDevices: String = "No other active sessions",
     val emptySessions: String = "No active sessions found",
     val autoTerminateGroup: String = "Automatically Terminate",
     val autoTerminateTitle: String = "If inactive for",
-    val autoTerminateNote: String = "Telegram automatically signs out devices inactive longer than the selected duration.",
     val unknownValue: String = "Not specified",
-    val terminateAllButton: String = "Terminate All Other Sessions",
     val terminateSessionTitle: String = "Terminate session?",
-    val terminateAllTitle: String = "Terminate all other sessions?",
-    val terminateWarning: String = "This device will be signed out and will need to sign in again.",
-    val terminateAllWarning: String = "All other signed-in devices will be logged out immediately.",
+    val terminateWarning: String = "The selected device will be signed out and will need to sign in again.",
     val confirmButton: String = "Terminate",
     val cancelButton: String = "Cancel",
     val closeButton: String = "Close",
     val unconfirmedBanner: String = "Unconfirmed sign-in from a new device. Review details before trusting.",
     val passwordPendingBanner: String = "Waiting for two-step verification password on this device.",
-    val confirmItIsMeButton: String = "Yes, it's me",
     val terminateSessionButton: String = "Terminate Session",
     val detailModel: String = "Device",
     val detailType: String = "Platform type",
@@ -113,6 +99,8 @@ data class UiSessionsLabels(
     val permissionsTitle: String = "Permissions",
     val permissionCalls: String = "Accept calls",
     val permissionSecretChats: String = "Accept secret chats",
+    val permissionAllowed: String = "Allowed",
+    val permissionDisabled: String = "Disabled",
 ) {
     fun ttlLabel(days: Int): String = when (days) {
         7 -> "1 week"

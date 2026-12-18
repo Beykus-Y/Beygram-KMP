@@ -1,251 +1,266 @@
 package com.beykus.beygram.kmp
 
-import com.beykus.beygram.kmp.sessions.DeviceSession
-import com.beykus.beygram.kmp.sessions.SessionDeviceKind
+import com.beykus.beygram.kmp.sessions.RevocationState
+import com.beykus.beygram.kmp.sessions.SessionTermination
 import com.beykus.beygram.kmp.sessions.SessionsController
 import com.beykus.beygram.kmp.sessions.TdSessionsRepository
-import com.beykus.beygram.kmp.storage.CachePolicy
+import com.beykus.beygram.kmp.storage.CacheCleanup
 import com.beykus.beygram.kmp.storage.StorageCategory
-import com.beykus.beygram.kmp.storage.StorageController
-import com.beykus.beygram.kmp.storage.StoragePolicySettings
-import com.beykus.beygram.kmp.storage.StorageRepository
-import com.beykus.beygram.kmp.storage.StorageSettingsStore
-import com.beykus.beygram.kmp.storage.StorageSizeLimit
-import com.beykus.beygram.kmp.storage.StorageUsage
 import com.beykus.beygram.kmp.storage.TdStorageRepository
 import com.beykus.beygram.kmp.storage.TdStorageTransport
-import com.beykus.beygram.kmp.storage.storageCategoryOf
-import io.xbot.tdlib.api.ConfirmSession
-import io.xbot.tdlib.api.FileTypeAudio
 import io.xbot.tdlib.api.FileTypeDocument
 import io.xbot.tdlib.api.FileTypePhoto
+import io.xbot.tdlib.api.FileTypeSecret
+import io.xbot.tdlib.api.FileTypeSecure
 import io.xbot.tdlib.api.FileTypeSticker
-import io.xbot.tdlib.api.FileTypeVideo
-import io.xbot.tdlib.api.FileTypeVoiceNote
-import io.xbot.tdlib.api.FileTypeWallpaper
+import io.xbot.tdlib.api.FileTypeUnknown
 import io.xbot.tdlib.api.GetActiveSessions
 import io.xbot.tdlib.api.Ok
 import io.xbot.tdlib.api.OptimizeStorage
 import io.xbot.tdlib.api.Session
 import io.xbot.tdlib.api.SessionDeviceTypeAndroid
-import io.xbot.tdlib.api.SessionDeviceTypeChrome
 import io.xbot.tdlib.api.SessionDeviceTypeWindows
 import io.xbot.tdlib.api.Sessions
-import io.xbot.tdlib.api.SetInactiveSessionTtl
 import io.xbot.tdlib.api.StorageStatistics
 import io.xbot.tdlib.api.StorageStatisticsByChat
 import io.xbot.tdlib.api.StorageStatisticsByFileType
 import io.xbot.tdlib.api.StorageStatisticsFast
 import io.xbot.tdlib.api.TdFunction
 import io.xbot.tdlib.api.TdObject
-import io.xbot.tdlib.api.TerminateAllOtherSessions
 import io.xbot.tdlib.api.TerminateSession
-import io.xbot.tdlib.api.ToggleSessionCanAcceptCalls
-import io.xbot.tdlib.api.ToggleSessionCanAcceptSecretChats
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StorageAndSessionsTdDesktopTest {
-
     @Test
-    fun tdStorageRepositoryCategorizesClearsAndAppliesPolicy() = runTest {
-        val optimized = mutableListOf<OptimizeStorage>()
-        val transport = object : TdStorageTransport {
-            override suspend fun getStorageStatistics(timeoutMs: Long) = StorageStatistics(
-                size = 6_000L,
-                count = 6,
-                byChat = listOf(
-                    StorageStatisticsByChat(
-                        chatId = 1L,
-                        size = 6_000L,
-                        count = 6,
-                        byFileType = listOf(
-                            StorageStatisticsByFileType(FileTypePhoto, 1_000L, 1),
-                            StorageStatisticsByFileType(FileTypeVideo, 1_500L, 1),
-                            StorageStatisticsByFileType(FileTypeDocument, 800L, 1),
-                            StorageStatisticsByFileType(FileTypeVoiceNote, 700L, 1),
-                            StorageStatisticsByFileType(FileTypeAudio, 900L, 1),
-                            StorageStatisticsByFileType(FileTypeSticker, 600L, 1),
-                            StorageStatisticsByFileType(FileTypeWallpaper, 500L, 1),
-                        ),
-                    )
-                ),
-            )
+    fun storageIsReadOnlyExceptExplicitStickerCacheAndNeverFallsBackToAllTypes() = runTest {
+        val transport = FakeStorage()
+        val repo = TdStorageRepository(transport, backgroundScope, { true }, { 100L })
+        assertEquals(500L, repo.storageUsage().getOrThrow().clearableStickerBytes)
+        assertEquals(4_000L, repo.storageUsage().getOrThrow().bytes(StorageCategory.Files))
+        assertTrue(transport.requests.isEmpty())
+        assertTrue(repo.clearDownloadedStickers(100L))
+        runCurrent()
 
-            override suspend fun getStorageStatisticsFast() = StorageStatisticsFast(
-                filesSize = 6_000L,
-                fileCount = 6,
-                databaseSize = 2_000L,
-                languagePackDatabaseSize = 300L,
-                logSize = 200L,
-            )
+        val request = transport.requests.single()
+        assertEquals(listOf(FileTypeSticker), request.fileTypes)
+        assertEquals(0L, request.size)
+        assertEquals(-1, request.immunityDelay)
+        assertEquals(CacheCleanup.RecheckStorage, repo.cleanup.value)
 
-            override suspend fun optimizeStorage(request: OptimizeStorage, timeoutMs: Long): StorageStatistics {
-                optimized += request
-                return StorageStatistics(size = 1_600L, count = 2, byChat = emptyList())
-            }
-        }
+        assertTrue(repo.clearDownloadedStickers(200L))
+        runCurrent()
+        assertEquals(1, transport.requests.size)
+        assertEquals(CacheCleanup.Unavailable, repo.cleanup.value)
 
-        val repo = TdStorageRepository(transport, measureUploadBytes = { 400L })
-        val usage = repo.storageUsage().getOrThrow()
-
-        assertEquals(1_000L, usage.bytes(StorageCategory.Photos))
-        assertEquals(1_500L, usage.bytes(StorageCategory.Videos))
-        assertEquals(800L, usage.bytes(StorageCategory.Files))
-        assertEquals(700L, usage.bytes(StorageCategory.VoiceAndVideoNotes))
-        assertEquals(900L, usage.bytes(StorageCategory.Music))
-        assertEquals(600L, usage.bytes(StorageCategory.Stickers))
-        assertEquals(500L, usage.bytes(StorageCategory.Other))
-        assertEquals(2_500L, usage.databaseBytes)
-        assertEquals(400L, usage.uploadBytes)
-        assertEquals(8_900L, usage.totalBytes)
-
-        val progressEvents = mutableListOf<Pair<Int, Int>>()
-        val freed = repo.clearStorage(setOf(StorageCategory.Photos, StorageCategory.Stickers)) { done, total ->
-            progressEvents += done to total
-        }.getOrThrow()
-
-        assertEquals(3_200L, freed)
-        assertEquals(listOf(0 to 2, 1 to 2, 2 to 2), progressEvents)
-        assertEquals(2, optimized.size)
-        assertEquals(0L, optimized[0].size)
-
-        val unlimitedFreed = repo.applyCachePolicy(CachePolicy(maxBytes = null, maxAgeSeconds = null)).getOrThrow()
-        assertEquals(0L, unlimitedFreed)
-
-        repo.applyCachePolicy(CachePolicy(maxBytes = 2L * 1024 * 1024 * 1024, maxAgeSeconds = 7 * 86400)).getOrThrow()
-        assertEquals(3, optimized.size)
-        assertEquals(7, optimized.last().fileTypes.size)
-        assertEquals(StorageCategory.Stickers, storageCategoryOf(FileTypeSticker))
+        transport.stickers = false
+        assertTrue(repo.clearDownloadedStickers(100L))
+        runCurrent()
+        assertEquals(1, transport.requests.size)
+        assertEquals(0L, repo.storageUsage().getOrThrow().clearableStickerBytes)
+        assertTrue(TdStorageRepository(transport, backgroundScope, { false }, { 100L }).storageUsage().isFailure)
+        assertFalse(TdStorageRepository(transport, backgroundScope, { false }, { 100L }).clearDownloadedStickers(100L))
     }
 
     @Test
-    fun storageControllerPreservesTouchedSelectionAcrossRefresh() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(SupervisorJob() + dispatcher)
-        val fakeRepo = object : StorageRepository {
-            override suspend fun storageUsage() = Result.success(
-                StorageUsage(
-                    bytesByCategory = mapOf(
-                        StorageCategory.Photos to 100L,
-                        StorageCategory.Music to 200L,
-                        StorageCategory.Stickers to 300L,
-                    ),
-                    databaseBytes = 50L,
-                )
-            )
-
-            override suspend fun clearStorage(
-                categories: Set<StorageCategory>,
-                onProgress: (Int, Int) -> Unit,
-            ) = Result.success(100L)
-
-            override suspend fun applyCachePolicy(policy: CachePolicy) = Result.success(0L)
-        }
-        val store = object : StorageSettingsStore {
-            private val state = MutableStateFlow(StoragePolicySettings())
-            override val settings: StateFlow<StoragePolicySettings> = state.asStateFlow()
-            override fun update(transform: (StoragePolicySettings) -> StoragePolicySettings): Result<StoragePolicySettings> {
-                val next = transform(state.value)
-                state.value = next
-                return Result.success(next)
-            }
-        }
-
-        val controller = StorageController(fakeRepo, store, scope)
-        controller.refresh()
-        advanceUntilIdle()
-        assertEquals(setOf(StorageCategory.Photos, StorageCategory.Music, StorageCategory.Stickers), controller.selected)
-
-        controller.toggle(StorageCategory.Music)
-        assertEquals(setOf(StorageCategory.Photos, StorageCategory.Stickers), controller.selected)
-
-        controller.refresh()
-        advanceUntilIdle()
-        assertEquals(setOf(StorageCategory.Photos, StorageCategory.Stickers), controller.selected)
-
-        controller.changeSettings { it.copy(sizeLimit = StorageSizeLimit.FiveGigabytes) }
-        advanceUntilIdle()
-        assertEquals(StorageSizeLimit.FiveGigabytes, controller.settings.value.sizeLimit)
+    fun storageWaitNoticeDoesNotReleaseCleanupLaneOrCancelNativeWork() = runTest {
+        val transport = FakeStorage()
+        val finish = CompletableDeferred<Unit>()
+        transport.finish = finish
+        val repo = TdStorageRepository(transport, backgroundScope, { true }, { 100L })
+        assertTrue(repo.clearDownloadedStickers(100L))
+        runCurrent()
+        advanceTimeBy(25_001L)
+        runCurrent()
+        assertEquals(CacheCleanup.TakingLonger, repo.cleanup.value)
+        assertFalse(repo.clearDownloadedStickers(100L))
+        finish.complete(Unit)
+        runCurrent()
+        assertEquals(CacheCleanup.RecheckStorage, repo.cleanup.value)
+        assertEquals(1, transport.requests.size)
     }
 
     @Test
-    fun tdSessionsRepositoryAndControllerExecuteActionsAndOrdering() = runTest {
-        val sent = mutableListOf<TdFunction<out TdObject>>()
-        val repo = TdSessionsRepository { fn ->
-            sent += fn
-            when (fn) {
-                GetActiveSessions -> Sessions(
-                    sessions = listOf(
-                        testTdSession(id = 10L, current = false, unconfirmed = false, lastActive = 100, type = SessionDeviceTypeChrome),
-                        testTdSession(id = 20L, current = false, unconfirmed = true, lastActive = 50, type = SessionDeviceTypeAndroid),
-                        testTdSession(id = 30L, current = true, unconfirmed = false, lastActive = 10, type = SessionDeviceTypeWindows),
-                    ),
-                    inactiveSessionTtlDays = 90,
-                )
-
-                is TerminateSession,
-                TerminateAllOtherSessions,
-                is ConfirmSession,
-                is ToggleSessionCanAcceptCalls,
-                is ToggleSessionCanAcceptSecretChats,
-                is SetInactiveSessionTtl,
-                -> Ok
-
-                else -> Ok
-            }
-        }
-
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val controller = SessionsController(repo, CoroutineScope(SupervisorJob() + dispatcher))
+    fun onlyAConfirmedOtherDeviceCanReachNativeAndRemovalIsReadBack() = runTest {
+        val wire = FakeSessions()
+        val repo = wire.repository(backgroundScope)
+        val controller = SessionsController(repo, backgroundScope)
         controller.refresh()
-        advanceUntilIdle()
-
-        assertEquals(listOf(30L, 20L, 10L), controller.sessions.map { it.id })
-        assertEquals(SessionDeviceKind.Windows, controller.currentSession?.kind)
-        assertEquals(SessionDeviceKind.Android, controller.otherSessions.first().kind)
-        assertEquals(SessionDeviceKind.Browser, controller.otherSessions.last().kind)
-        assertEquals(90, controller.inactiveTtlDays)
+        runCurrent()
+        assertEquals(30L, controller.currentSession?.id)
+        controller.askTerminate(30L)
+        assertNull(controller.chosenTerminationSession)
+        controller.askTerminate(999L)
+        assertNull(controller.chosenTerminationSession)
+        controller.terminateConfirmed()
+        assertTrue(wire.terminated.isEmpty())
 
         controller.askTerminate(20L)
+        assertNotNull(controller.chosenTerminationSession)
+        assertTrue(wire.terminated.isEmpty())
+        controller.closeTerminateDialog()
         controller.terminateConfirmed()
-        advanceUntilIdle()
-        assertTrue(sent.any { it is TerminateSession && it.sessionId == 20L })
-
-        controller.confirmThisDevice(20L)
-        advanceUntilIdle()
-        assertTrue(sent.any { it is ConfirmSession && it.sessionId == 20L })
-
-        controller.setCalls(10L, false)
-        advanceUntilIdle()
-        assertTrue(sent.any { it is ToggleSessionCanAcceptCalls && it.sessionId == 10L && !it.canAcceptCalls })
-
-        controller.setSecretChats(10L, true)
-        advanceUntilIdle()
-        assertTrue(sent.any { it is ToggleSessionCanAcceptSecretChats && it.sessionId == 10L && it.canAcceptSecretChats })
-
-        controller.applyTtl(180)
-        advanceUntilIdle()
-        assertTrue(sent.any { it is SetInactiveSessionTtl && it.inactiveSessionTtlDays == 180 })
-
-        assertTrue(repo.setInactiveSessionTtl(500).isFailure)
-        assertFalse(repo.terminateAllOtherSessions().isFailure)
+        assertTrue(wire.terminated.isEmpty())
+        controller.askTerminate(20L)
+        controller.terminateConfirmed()
+        runCurrent()
+        assertEquals(listOf(20L), wire.terminated)
+        assertEquals(RevocationState.Verified, repo.revocation.value)
+        assertTrue(wire.snapshotReads >= 3)
+        controller.refresh()
+        runCurrent()
+        assertEquals(listOf(10L), controller.otherSessions.map { it.id })
     }
 
-    private fun testTdSession(
+    @Test
+    fun accountChangeOrTargetBecomingCurrentBlocksSignOut() = runTest {
+        val wire = FakeSessions()
+        val repo = wire.repository(backgroundScope)
+        val controller = SessionsController(repo, backgroundScope)
+        controller.refresh()
+        runCurrent()
+        controller.askTerminate(20L)
+        wire.account = 200L
+        controller.terminateConfirmed()
+        runCurrent()
+        assertEquals(RevocationState.TargetUnavailable, repo.revocation.value)
+        assertTrue(wire.terminated.isEmpty())
+
+        wire.account = 100L
+        controller.refresh()
+        runCurrent()
+        controller.askTerminate(20L)
+        wire.current = 20L
+        controller.terminateConfirmed()
+        runCurrent()
+        assertEquals(RevocationState.TargetUnavailable, repo.revocation.value)
+        assertTrue(wire.terminated.isEmpty())
+        assertFalse(repo.terminateConfirmed(SessionTermination(100L, 20L, 20L)))
+    }
+
+    @Test
+    fun deadlineAndRouteReopenCannotResubmitWhileOneCallIsInFlightOrUnverified() = runTest {
+        val wire = FakeSessions()
+        wire.finish = CompletableDeferred()
+        wire.removeOnReply = false
+        val repo = wire.repository(backgroundScope)
+        val parent = Job()
+        val firstRoute = CoroutineScope(backgroundScope.coroutineContext + parent)
+        val controller = SessionsController(repo, firstRoute)
+        controller.refresh()
+        runCurrent()
+        controller.askTerminate(20L)
+        controller.terminateConfirmed()
+        runCurrent()
+        firstRoute.cancel()
+        advanceTimeBy(25_001L)
+        runCurrent()
+        assertEquals(RevocationState.TakingLonger, repo.revocation.value)
+        assertEquals(listOf(20L), wire.terminated)
+        val reopened = SessionsController(repo, backgroundScope)
+        reopened.refresh()
+        reopened.askTerminate(20L)
+        reopened.terminateConfirmed()
+        assertFalse(repo.terminateConfirmed(SessionTermination(100L, 30L, 20L)))
+
+        wire.finish?.complete(Unit)
+        runCurrent()
+        assertEquals(RevocationState.AwaitingVerification, repo.revocation.value)
+        assertTrue(repo.getActiveSessions().isSuccess)
+        assertFalse(repo.terminateConfirmed(SessionTermination(100L, 30L, 10L)))
+        wire.targets.remove(20L)
+        assertTrue(repo.getActiveSessions().isSuccess)
+        assertEquals(RevocationState.Verified, repo.revocation.value)
+        assertEquals(listOf(20L), wire.terminated)
+    }
+
+    @Test
+    fun errorsAndDisplayStateNeverStringifyNetworkDetails() = runTest {
+        val wire = FakeSessions()
+        val repo = wire.repository(backgroundScope)
+        val loaded = repo.getActiveSessions().getOrThrow()
+        assertFalse(loaded.toString().contains("198.51.100.1"))
+        assertFalse(loaded.sessions.first().toString().contains("198.51.100.1"))
+        wire.fail = true
+        assertEquals("Could not verify active devices.", repo.getActiveSessions().exceptionOrNull()?.message)
+    }
+
+    private class FakeStorage : TdStorageTransport {
+        var stickers = true
+        var finish: CompletableDeferred<Unit>? = null
+        val requests = mutableListOf<OptimizeStorage>()
+
+        private fun stats(): StorageStatistics {
+            val entries = buildList {
+                add(StorageStatisticsByFileType(FileTypeDocument, 1_000L, 1))
+                add(StorageStatisticsByFileType(FileTypeSecure, 3_000L, 1))
+                add(StorageStatisticsByFileType(FileTypeSecret, 700L, 1))
+                add(StorageStatisticsByFileType(FileTypeUnknown, 100L, 1))
+                add(StorageStatisticsByFileType(FileTypePhoto, 200L, 1))
+                if (stickers) add(StorageStatisticsByFileType(FileTypeSticker, 500L, 1))
+            }
+            val total = entries.sumOf { it.size }
+            return StorageStatistics(total, entries.size, listOf(StorageStatisticsByChat(0L, total, entries.size, entries)))
+        }
+
+        override suspend fun getStorageStatistics(): StorageStatistics = stats()
+        override suspend fun getStorageStatisticsFast() = StorageStatisticsFast(6_000L, 6, 2_000L, 300L, 200L)
+        override suspend fun optimizeStorage(request: OptimizeStorage): StorageStatistics {
+            requests += request
+            finish?.await()
+            return stats()
+        }
+    }
+
+    private class FakeSessions {
+        var account = 100L
+        var current = 30L
+        val targets = mutableSetOf(20L, 10L)
+        var fail = false
+        var finish: CompletableDeferred<Unit>? = null
+        var removeOnReply = true
+        var snapshotReads = 0
+        val terminated = mutableListOf<Long>()
+
+        fun repository(scope: CoroutineScope) = TdSessionsRepository(scope, { true }, { account }, ::send)
+
+        private suspend fun send(fn: TdFunction<out TdObject>): TdObject = when (fn) {
+            GetActiveSessions -> {
+                snapshotReads++
+                if (fail) error("Synthetic detail 198.51.100.1 / fake-session-id")
+                Sessions(
+                    sessions = (setOf(current) + targets).map { id -> testTdSession(
+                        id = id, current = id == current, unconfirmed = id == 20L, lastActive = id.toInt(),
+                        type = if (id == current) SessionDeviceTypeWindows else SessionDeviceTypeAndroid,
+                    ) },
+                    inactiveSessionTtlDays = 90,
+                )
+            }
+            is TerminateSession -> {
+                terminated += fn.sessionId
+                finish?.await()
+                if (removeOnReply) targets.remove(fn.sessionId)
+                Ok
+            }
+            else -> error("Unexpected fixture request")
+        }
+    }
+
+    companion object {
+        private fun testTdSession(
         id: Long,
         current: Boolean,
         unconfirmed: Boolean,
@@ -271,4 +286,6 @@ class StorageAndSessionsTdDesktopTest {
         ipAddress = "198.51.100.1",
         location = "Earth",
     )
+    }
 }
+

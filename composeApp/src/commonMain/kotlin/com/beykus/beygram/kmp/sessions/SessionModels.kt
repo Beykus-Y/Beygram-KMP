@@ -19,7 +19,6 @@ import io.xbot.tdlib.api.SessionDeviceTypeVivaldi
 import io.xbot.tdlib.api.SessionDeviceTypeWindows
 import io.xbot.tdlib.api.SessionDeviceTypeXbox
 import io.xbot.tdlib.api.Sessions
-import kotlinx.coroutines.withTimeoutOrNull
 
 enum class SessionDeviceKind {
     Android,
@@ -52,12 +51,19 @@ data class DeviceSession(
     val passwordPending: Boolean,
     val canAcceptCalls: Boolean,
     val canAcceptSecretChats: Boolean,
-)
+) {
+    // These records are for the private device-detail view, not diagnostics.
+    override fun toString(): String = "DeviceSession(redacted)"
+}
 
 data class ActiveSessions(
     val sessions: List<DeviceSession>,
     val inactiveSessionTtlDays: Int,
-)
+    internal val accountId: Long,
+) {
+    internal val currentId: Long? get() = sessions.singleOrNull { it.current }?.id
+    override fun toString(): String = "ActiveSessions(redacted)"
+}
 
 internal fun sessionDeviceKindOf(type: SessionDeviceType?): SessionDeviceKind = when (type) {
     is SessionDeviceTypeAndroid -> SessionDeviceKind.Android
@@ -103,26 +109,14 @@ internal fun deviceSessionOf(session: Session): DeviceSession = DeviceSession(
     canAcceptSecretChats = session.canAcceptSecretChats,
 )
 
-internal fun activeSessionsOf(sessions: Sessions): ActiveSessions = ActiveSessions(
+internal fun activeSessionsOf(sessions: Sessions, accountId: Long): ActiveSessions = ActiveSessions(
     sessions = sessions.sessions.map(::deviceSessionOf),
     inactiveSessionTtlDays = sessions.inactiveSessionTtlDays,
+    accountId = accountId,
 )
 
 internal const val SESSION_LOAD_TIMEOUT_MS = 20_000L
 internal const val SESSION_ACTION_TIMEOUT_MS = 25_000L
-
-internal sealed interface SessionAwait<out T> {
-    data class Completed<T>(val result: Result<T>) : SessionAwait<T>
-    data object TimedOut : SessionAwait<Nothing>
-}
-
-internal suspend fun <T> awaitSessionRequest(
-    timeoutMs: Long,
-    request: suspend () -> Result<T>,
-): SessionAwait<T> {
-    require(timeoutMs > 0)
-    return withTimeoutOrNull(timeoutMs) { SessionAwait.Completed(request()) } ?: SessionAwait.TimedOut
-}
 
 expect fun formatSessionTimestamp(epochSeconds: Long): String
 

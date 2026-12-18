@@ -2,103 +2,47 @@ package com.beykus.beygram.kmp.ui.storage
 
 import androidx.compose.runtime.Immutable
 
-enum class UiStorageCategory {
-    Photos,
-    Videos,
-    Files,
-    VoiceAndVideoNotes,
-    Music,
-    Stickers,
-    Other,
-}
-
-enum class UiStorageSizeLimit(val gigabytes: Int?) {
-    OneGigabyte(1),
-    TwoGigabytes(2),
-    FiveGigabytes(5),
-    TenGigabytes(10),
-    Unlimited(null),
-}
-
-enum class UiStorageRetention(val days: Int?) {
-    ThreeDays(3),
-    Week(7),
-    Month(30),
-    Forever(null),
-}
+enum class UiStorageCategory { Photos, Videos, Files, VoiceAndVideoNotes, Music, Stickers, Other }
 
 @Immutable
 data class UiStorageUsage(
-    val bytesByCategory: Map<UiStorageCategory, Long>,
-    val databaseBytes: Long,
-    val uploadBytes: Long = 0L,
-    val formattedByCategory: Map<UiStorageCategory, String> = emptyMap(),
-    val formattedTotal: String = "0 B",
-    val formattedDatabase: String = "0 B",
-    val formattedUploads: String = "0 B",
-    val formattedSelected: String = "0 B",
-    val formattedFreed: String? = null,
-) {
-    val filesBytes: Long get() = bytesByCategory.values.sum()
-    val totalBytes: Long get() = filesBytes + databaseBytes + uploadBytes
-    fun bytes(category: UiStorageCategory): Long = bytesByCategory[category] ?: 0L
-}
+    val formattedByCategory: Map<UiStorageCategory, String>,
+    val formattedTotal: String,
+    val formattedDatabase: String,
+    val canClearStickers: Boolean = false,
+)
 
 @Immutable
 data class UiStorageState(
     val usage: UiStorageUsage? = null,
-    val selected: Set<UiStorageCategory> = emptySet(),
     val loading: Boolean = true,
-    val usageStale: Boolean = false,
-    val cleaningProgress: Float? = null,
-    val applying: Boolean = false,
     val busy: Boolean = false,
-    val policyControlsEnabled: Boolean = true,
-    val sizeLimit: UiStorageSizeLimit = UiStorageSizeLimit.TenGigabytes,
-    val retention: UiStorageRetention = UiStorageRetention.Forever,
     val error: String? = null,
+    val status: String? = null,
 )
 
 @Immutable
 data class UiStorageActions(
     val onBack: () -> Unit = {},
     val onRefresh: () -> Unit = {},
-    val onToggleCategory: (UiStorageCategory) -> Unit = {},
-    val onClearSelected: () -> Unit = {},
-    val onClearAll: () -> Unit = {},
-    val onSelectSizeLimit: (UiStorageSizeLimit) -> Unit = {},
-    val onSelectRetention: (UiStorageRetention) -> Unit = {},
+    val onConfirmClearStickers: () -> Unit = {},
 )
 
 @Immutable
 data class UiStorageLabels(
     val screenTitle: String = "Storage and Cache",
     val backLabel: String = "Back",
-    val usageTitle: String = "Storage usage",
+    val usageTitle: String = "Telegram storage on this device",
     val loadingLabel: String = "Calculating storage…",
-    val staleLabel: String = "Could not refresh storage sizes",
-    val retryLabel: String = "Retry",
-    val uploadsTitle: String = "Pending uploads",
-    val uploadsDetail: String = "Local copies created while sending media",
-    val databaseTitle: String = "Local database",
-    val databaseDetail: String = "Messages & chat index (never removed by cache cleanup)",
-    val selectedSizePrefix: String = "Selected cache:",
-    val clearSelectedLabel: String = "Clear Selected",
-    val clearAllLabel: String = "Clear All Cache",
-    val clearSelectedTitle: String = "Clear selected categories?",
-    val clearAllTitle: String = "Clear all cached media?",
-    val clearConfirmText: String = "Cached files will be removed from this device. Your messages remain in Telegram and can be re-downloaded later.",
-    val clearConfirmButton: String = "Clear",
-    val cancelButton: String = "Cancel",
-    val freeingPrefix: String = "Clearing cache:",
-    val freedPrefix: String = "Freed:",
-    val limitTitle: String = "Maximum cache size",
-    val limitDetail: String = "Older cached files are automatically evicted once usage exceeds this limit.",
-    val retentionTitle: String = "Keep media",
-    val retentionDetail: String = "Cached files unused longer than this duration are removed automatically.",
-    val footnote: String = "Clearing cache never deletes messages, contacts, or cloud media.",
-    val unlimitedLabel: String = "Unlimited",
-    val foreverLabel: String = "Forever",
+    val refreshLabel: String = "Refresh",
+    val databaseTitle: String = "Local database and logs",
+    val clearLabel: String = "Clear cached stickers",
+    val clearTitle: String = "Clear downloaded stickers?",
+    val clearBody: String = "Older downloaded sticker files will be removed now. Telegram can download them again. Messages, uploads, and other files won't be removed.",
+    val clearConfirm: String = "Clear stickers",
+    val cancel: String = "Cancel",
+    val clearing: String = "Clearing downloaded stickers…",
+    val footnote: String = "Other categories are shown for information. This screen does not delete messages, uploads or other media.",
     val categoryNames: Map<UiStorageCategory, String> = mapOf(
         UiStorageCategory.Photos to "Photos",
         UiStorageCategory.Videos to "Videos",
@@ -109,16 +53,6 @@ data class UiStorageLabels(
         UiStorageCategory.Other to "Other",
     ),
 ) {
-    fun sizeLimitLabel(limit: UiStorageSizeLimit): String =
-        limit.gigabytes?.let { "$it GB" } ?: unlimitedLabel
-
-    fun retentionLabel(retention: UiStorageRetention): String = when (retention) {
-        UiStorageRetention.ThreeDays -> "3 days"
-        UiStorageRetention.Week -> "1 week"
-        UiStorageRetention.Month -> "1 month"
-        UiStorageRetention.Forever -> foreverLabel
-    }
-
     companion object {
         val English = UiStorageLabels()
     }

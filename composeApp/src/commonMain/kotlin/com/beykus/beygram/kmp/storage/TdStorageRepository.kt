@@ -1,6 +1,6 @@
 package com.beykus.beygram.kmp.storage
 
-import io.xbot.tdlib.api.FileType
+import io.xbot.tdlib.api.FileTypeSticker
 import io.xbot.tdlib.api.GetStorageStatistics
 import io.xbot.tdlib.api.GetStorageStatisticsFast
 import io.xbot.tdlib.api.OptimizeStorage
@@ -10,130 +10,114 @@ import io.xbot.tdlib.api.StorageStatisticsFast
 import io.xbot.tdlib.api.TdFunction
 import io.xbot.tdlib.api.TdObject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
-/**
- * Coordinates TDLib storage maintenance operations so deletions and policy runs never execute in parallel.
- * Ported 1-to-1 from BeyGram's MaintenanceLane.
- */
-internal class MaintenanceLane {
-    private val mutex = Mutex()
-    private var latestToken = 0L
-
-    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
-
-    suspend fun <T> latestOnly(skipped: T, block: suspend () -> T): T {
-        val token = ++latestToken
-        return mutex.withLock {
-            if (token != latestToken) skipped else block()
-        }
-    }
-}
-
 internal interface TdStorageTransport {
-    suspend fun getStorageStatistics(timeoutMs: Long): StorageStatistics
+    suspend fun getStorageStatistics(): StorageStatistics
     suspend fun getStorageStatisticsFast(): StorageStatisticsFast
-    suspend fun optimizeStorage(request: OptimizeStorage, timeoutMs: Long): StorageStatistics
+    suspend fun optimizeStorage(request: OptimizeStorage): StorageStatistics
 }
 
 internal class ClientStorageTransport(
     private val send: suspend (TdFunction<out TdObject>) -> TdObject,
 ) : TdStorageTransport {
-    override suspend fun getStorageStatistics(timeoutMs: Long): StorageStatistics =
-        withTimeout(timeoutMs) {
-            send(GetStorageStatistics(chatLimit = NO_CHAT_BREAKDOWN)) as StorageStatistics
-        }
+    override suspend fun getStorageStatistics(): StorageStatistics =
+        withTimeout(120_000L) { send(GetStorageStatistics(chatLimit = NO_CHAT_BREAKDOWN)) as StorageStatistics }
 
     override suspend fun getStorageStatisticsFast(): StorageStatisticsFast =
-        withTimeout(FAST_TIMEOUT_MS) {
-            send(GetStorageStatisticsFast) as StorageStatisticsFast
-        }
+        withTimeout(20_000L) { send(GetStorageStatisticsFast) as StorageStatisticsFast }
 
-    override suspend fun optimizeStorage(request: OptimizeStorage, timeoutMs: Long): StorageStatistics =
-        withTimeout(timeoutMs) {
-            send(request) as StorageStatistics
-        }
-
-    private companion object {
-        const val FAST_TIMEOUT_MS = 20_000L
-    }
+    override suspend fun optimizeStorage(request: OptimizeStorage): StorageStatistics =
+        send(request) as StorageStatistics
 }
 
-class TdStorageRepository internal constructor(
+internal class TdStorageRepository(
     private val transport: TdStorageTransport,
-    private val measureUploadBytes: suspend () -> Long = { 0L },
+    private val lifetime: CoroutineScope,
+    private val isAuthorized: () -> Boolean,
+    private val getAccountId: suspend () -> Long,
 ) : StorageRepository {
-    private val lane = MaintenanceLane()
+    private val lane = Mutex()
+    private val _cleanup = MutableStateFlow(CacheCleanup.Idle)
+    override val cleanup: StateFlow<CacheCleanup> = _cleanup.asStateFlow()
 
-    override suspend fun storageUsage(): Result<StorageUsage> = runCatchingExceptCancellation {
-        val stats = transport.getStorageStatistics(STORAGE_TIMEOUT_MS)
+    override suspend fun storageUsage(): Result<StorageUsage> = try {
+        check(isAuthorized())
+        val account = readAccountId()
+        val entries = transport.getStorageStatistics().fileTypeEntries()
         val fast = transport.getStorageStatisticsFast()
-        val byCategory = stats.fileTypeEntries()
-            .groupingBy { storageCategoryOf(it.fileType) }
-            .fold(0L) { total, entry -> total + entry.size }
-        StorageUsage(
-            bytesByCategory = byCategory,
+        check(readAccountId() == account)
+        Result.success(StorageUsage(
+            bytesByCategory = entries.groupingBy { storageCategoryOf(it.fileType) }
+                .fold(0L) { total, entry -> total + entry.size.coerceAtLeast(0L) },
             databaseBytes = fast.databaseSize + fast.languagePackDatabaseSize + fast.logSize,
-            uploadBytes = measureUploadBytes(),
-        )
+            clearableStickerBytes = entries.stickerBytes(),
+            accountId = account,
+        ))
+    } catch (c: TimeoutCancellationException) {
+        Result.failure(StorageSnapshotUnavailable())
+    } catch (c: CancellationException) {
+        throw c
+    } catch (_: Exception) {
+        Result.failure(StorageSnapshotUnavailable())
     }
 
-    override suspend fun clearStorage(
-        categories: Set<StorageCategory>,
-        onProgress: (done: Int, total: Int) -> Unit,
-    ): Result<Long> = runCatchingExceptCancellation {
-        lane.exclusive {
-            val typesByCategory: Map<StorageCategory, List<FileType>> =
-                transport.getStorageStatistics(TDLIB_BACKSTOP_MS)
-                    .fileTypeEntries()
-                    .map { it.fileType }
-                    .distinctBy { it::class }
-                    .groupBy { storageCategoryOf(it) }
-            val targets = StorageCategory.entries.filter { it in categories && it in typesByCategory }
-            var freed = 0L
-            targets.forEachIndexed { index, category ->
-                onProgress(index, targets.size)
-                val deleted = transport.optimizeStorage(
-                    clearFileTypesRequest(typesByCategory.getValue(category)),
-                    TDLIB_BACKSTOP_MS,
-                )
-                freed += deleted.size
+    override fun clearDownloadedStickers(accountId: Long): Boolean {
+        if (accountId <= 0L || !lifetime.isActive || !isAuthorized() || !lane.tryLock()) return false
+        _cleanup.value = CacheCleanup.Clearing
+        lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                check(readAccountId() == accountId)
+                val cached = transport.getStorageStatistics().fileTypeEntries().stickerBytes()
+                check(readAccountId() == accountId)
+                if (cached > 0L) {
+                    val notice = launch {
+                        delay(25_000L)
+                        _cleanup.compareAndSet(CacheCleanup.Clearing, CacheCleanup.TakingLonger)
+                    }
+                    try {
+                        // Do not cancel native work when the settings view closes.
+                        // Report a fresh size, not "freed bytes" from an attempted native unlink.
+                        transport.optimizeStorage(clearDownloadedStickerCacheRequest())
+                    } finally {
+                        notice.cancel()
+                    }
+                }
+                _cleanup.value = CacheCleanup.RecheckStorage
+            } catch (_: TimeoutCancellationException) {
+                _cleanup.value = CacheCleanup.Unavailable
+            } catch (c: CancellationException) {
+                _cleanup.value = CacheCleanup.Unavailable
+                throw c
+            } catch (_: Exception) {
+                _cleanup.value = CacheCleanup.Unavailable
+            } finally {
+                lane.unlock()
             }
-            onProgress(targets.size, targets.size)
-            freed
         }
+        return true
     }
 
-    override suspend fun applyCachePolicy(policy: CachePolicy): Result<Long> = runCatchingExceptCancellation {
-        lane.latestOnly(skipped = 0L) {
-            val fileTypes = transport.getStorageStatistics(TDLIB_BACKSTOP_MS)
-                .fileTypeEntries()
-                .map { it.fileType }
-                .distinctBy { it::class }
-            val request = policy.toOptimizeStorageRequest(fileTypes) ?: return@latestOnly 0L
-            transport.optimizeStorage(request, TDLIB_BACKSTOP_MS).size
-        }
+    private suspend fun readAccountId(): Long {
+        check(isAuthorized())
+        return withTimeout(20_000L) { getAccountId() }.also { check(it > 0L && isAuthorized()) }
     }
 
     private fun StorageStatistics.fileTypeEntries(): List<StorageStatisticsByFileType> =
         byChat.flatMap { it.byFileType }
 
-    private inline fun <T> runCatchingExceptCancellation(block: () -> T): Result<T> = try {
-        Result.success(block())
-    } catch (c: CancellationException) {
-        throw c
-    } catch (t: Throwable) {
-        Result.failure(t)
-    }
+    private fun List<StorageStatisticsByFileType>.stickerBytes(): Long =
+        filter { it.fileType is FileTypeSticker }.sumOf { it.size.coerceAtLeast(0L) }
 
-    private companion object {
-        const val STORAGE_TIMEOUT_MS = 120_000L
-        const val TDLIB_BACKSTOP_MS = 10 * 60_000L
-    }
+    private class StorageSnapshotUnavailable : IllegalStateException("Could not read storage usage.")
 }
-
-expect fun createStorageSettingsStore(scopeId: String = "default"): StorageSettingsStore
-
-expect fun computeLocalUploadBytes(databaseDirectory: String): Long

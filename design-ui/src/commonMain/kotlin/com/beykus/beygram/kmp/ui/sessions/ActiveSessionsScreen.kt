@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,9 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,8 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.workspaceBar
 import com.beykus.beygram.kmp.ui.workspacePalette
-
-private val INACTIVE_TTL_OPTIONS = listOf(7, 30, 90, 180, 365)
 
 /**
  * Isolated Active Devices / Sessions screen ready to plug into BeyGram KMP settings.
@@ -132,6 +126,10 @@ fun ActiveSessionsScreen(
                 }
             }
 
+            state.revocationNotice?.let { notice ->
+                item { Text(notice, color = p.text, fontSize = 14.sp, modifier = Modifier.padding(4.dp)) }
+            }
+
             if (state.loading && state.current == null && state.others.isEmpty() && state.error == null) {
                 item {
                     Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
@@ -193,82 +191,38 @@ fun ActiveSessionsScreen(
                 item {
                     SessionsGroupCard(title = labels.autoTerminateGroup) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable(
-                                    enabled = !state.busy && state.inactiveTtlDays != null,
-                                    role = Role.Button,
-                                    onClick = actions.onOpenTtlSheet,
-                                )
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(labels.autoTerminateTitle, color = p.text, fontSize = 15.sp)
-                                Text(
-                                    text = state.inactiveTtlDays?.let(labels::ttlLabel) ?: labels.unknownValue,
-                                    color = p.muted,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                            Text(">", color = p.muted, fontSize = 18.sp)
+                            Text(labels.autoTerminateTitle, color = p.text, fontSize = 15.sp,
+                                modifier = Modifier.weight(1f))
+                            Text(state.inactiveTtlDays?.let(labels::ttlLabel) ?: labels.unknownValue,
+                                color = p.muted, fontSize = 13.sp)
                         }
-                    }
-                }
-            }
-
-            if (state.others.isNotEmpty()) {
-                item {
-                    OutlinedButton(
-                        onClick = actions.onAskTerminateAll,
-                        enabled = !state.busy && !state.loading,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(labels.terminateAllButton, color = dangerColor)
                     }
                 }
             }
         }
     }
 
-    if (state.targetSession != null || state.confirmTerminateAll) {
+    state.targetSession?.let { target ->
         AlertDialog(
-            onDismissRequest = { if (!state.busy) actions.onDismissTerminate() },
-            title = {
-                Text(if (state.confirmTerminateAll) labels.terminateAllTitle else labels.terminateSessionTitle)
-            },
+            onDismissRequest = actions.onDismissTerminate,
+            title = { Text(labels.terminateSessionTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (state.confirmTerminateAll) {
-                            "${labels.otherDevicesPrefix} (${state.others.size})"
-                        } else {
-                            state.targetSession?.title.orEmpty()
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(if (state.confirmTerminateAll) labels.terminateAllWarning else labels.terminateWarning)
-                    state.actionError?.takeIf { it.isNotBlank() }?.let { err ->
-                        Text(err, color = dangerColor)
-                    }
-                    if (state.busy) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent)
-                    }
+                    Text(target.title, fontWeight = FontWeight.SemiBold)
+                    if (target.subtitle.isNotBlank()) Text(target.subtitle)
+                    Text(labels.terminateWarning)
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = !state.busy && !state.uncertain,
-                    onClick = actions.onConfirmTerminate,
-                ) {
+                Button(enabled = state.canTerminate, onClick = actions.onConfirmTerminate) {
                     Text(labels.confirmButton)
                 }
             },
             dismissButton = {
-                TextButton(enabled = !state.busy, onClick = actions.onDismissTerminate) {
-                    Text(labels.cancelButton)
-                }
+                TextButton(onClick = actions.onDismissTerminate) { Text(labels.cancelButton) }
             },
         )
     }
@@ -276,64 +230,10 @@ fun ActiveSessionsScreen(
     state.detailSession?.let { detail ->
         SessionDetailDialog(
             session = detail,
-            busy = state.busy,
-            error = state.detailError,
+            canTerminate = state.canTerminate,
             labels = labels,
             onDismiss = actions.onCloseDetail,
-            onConfirmDevice = { actions.onConfirmDevice(detail.id) },
             onTerminate = { actions.onAskTerminate(detail.id) },
-            onSetCalls = { enabled -> actions.onSetCalls(detail.id, enabled) },
-            onSetSecretChats = { enabled -> actions.onSetSecretChats(detail.id, enabled) },
-        )
-    }
-
-    if (state.ttlOpen) {
-        val options = state.inactiveTtlDays?.takeIf { it !in INACTIVE_TTL_OPTIONS }?.let {
-            (INACTIVE_TTL_OPTIONS + it).sorted()
-        } ?: INACTIVE_TTL_OPTIONS
-
-        AlertDialog(
-            onDismissRequest = { if (!state.busy) actions.onCloseTtlSheet() },
-            title = { Text(labels.autoTerminateTitle) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(labels.autoTerminateNote, color = p.muted, fontSize = 13.sp)
-                    options.forEach { days ->
-                        val selected = days == state.inactiveTtlDays
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = selected,
-                                    enabled = !state.busy,
-                                    role = Role.RadioButton,
-                                    onClick = { actions.onPickTtl(days) },
-                                )
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = selected, onClick = null, enabled = !state.busy)
-                            Text(
-                                text = labels.ttlLabel(days),
-                                color = if (selected) p.accentInk else p.text,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
-                        }
-                    }
-                    state.ttlError?.takeIf { it.isNotBlank() }?.let { err ->
-                        Text(err, color = dangerColor, fontSize = 13.sp)
-                    }
-                    if (state.busy) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !state.busy, onClick = actions.onCloseTtlSheet) {
-                    Text(labels.closeButton)
-                }
-            },
         )
     }
 }
@@ -435,14 +335,10 @@ private fun SessionRow(session: UiDeviceSession, onOpen: () -> Unit) {
 @Composable
 private fun SessionDetailDialog(
     session: UiDeviceSession,
-    busy: Boolean,
-    error: String?,
+    canTerminate: Boolean,
     labels: UiSessionsLabels,
     onDismiss: () -> Unit,
-    onConfirmDevice: () -> Unit,
     onTerminate: () -> Unit,
-    onSetCalls: (Boolean) -> Unit,
-    onSetSecretChats: (Boolean) -> Unit,
 ) {
     val p = workspacePalette.current
     val dangerColor = MaterialTheme.colorScheme.error
@@ -471,24 +367,12 @@ private fun SessionDetailDialog(
 
                 Spacer(Modifier.height(4.dp))
                 Text(labels.permissionsTitle, color = p.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                PermissionSwitchRow(labels.permissionCalls, session.canAcceptCalls, !busy, onSetCalls)
-                PermissionSwitchRow(labels.permissionSecretChats, session.canAcceptSecretChats, !busy, onSetSecretChats)
-
-                error?.takeIf { it.isNotBlank() }?.let { err ->
-                    Text(err, color = dangerColor, fontSize = 13.sp)
-                }
-                if (session.unconfirmed) {
-                    Button(onClick = onConfirmDevice, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(labels.confirmItIsMeButton)
-                    }
-                }
-                if (!session.current) {
-                    OutlinedButton(onClick = onTerminate, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                DetailLine(labels.permissionCalls, if (session.canAcceptCalls) labels.permissionAllowed else labels.permissionDisabled)
+                DetailLine(labels.permissionSecretChats, if (session.canAcceptSecretChats) labels.permissionAllowed else labels.permissionDisabled)
+                if (!session.current && canTerminate) {
+                    OutlinedButton(onClick = onTerminate, modifier = Modifier.fillMaxWidth()) {
                         Text(labels.terminateSessionButton, color = dangerColor)
                     }
-                }
-                if (busy) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent)
                 }
             }
         },
@@ -533,21 +417,6 @@ private fun DetailLine(label: String, value: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Text(label, color = p.muted, fontSize = 12.sp)
         Text(value, color = p.text, fontSize = 14.sp)
-    }
-}
-
-@Composable
-private fun PermissionSwitchRow(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    val p = workspacePalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, color = if (enabled) p.text else p.muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

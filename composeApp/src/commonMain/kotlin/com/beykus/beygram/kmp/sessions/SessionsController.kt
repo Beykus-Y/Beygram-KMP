@@ -7,17 +7,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/**
- * State controller for Active Devices / Sessions, ported 1-to-1 from BeyGram's `ActiveSessionsScreen`.
- * Serializes writes, handles bounded timeouts with `uncertain` confirmation lock, and reconciles
- * details/termination targets when sessions disappear on the server.
- */
+/** Settings-only presentation state; mutation ownership stays in the account's gateway. */
 class SessionsController(
     private val repository: SessionsRepository,
     private val scope: CoroutineScope,
-    private val unknownDeviceLabel: String = "Unknown device",
-    private val timeoutActionLabel: String = "Request timed out. Refreshing sessions…",
-    private val timeoutLoadLabel: String = "Could not load sessions in time",
 ) {
     var sessions by mutableStateOf<List<DeviceSession>>(emptyList())
         private set
@@ -25,220 +18,97 @@ class SessionsController(
         private set
     var loading by mutableStateOf(true)
         private set
-    var busy by mutableStateOf(false)
-        private set
     var error by mutableStateOf<String?>(null)
         private set
-
     var targetSessionId by mutableStateOf<Long?>(null)
         private set
-    var confirmTerminateAll by mutableStateOf(false)
-        private set
-    var actionError by mutableStateOf<String?>(null)
-        private set
-    var uncertain by mutableStateOf(false)
-        private set
-
     var detailSessionId by mutableStateOf<Long?>(null)
         private set
-    var detailError by mutableStateOf<String?>(null)
-        private set
-    var ttlOpen by mutableStateOf(false)
-        private set
-    var ttlError by mutableStateOf<String?>(null)
-        private set
+
+    private var snapshot: ActiveSessions? = null
+    private var loadingNow = false
+    private var pending: SessionTermination? = null
 
     val currentSession: DeviceSession? get() = sessions.firstOrNull { it.current }
     val otherSessions: List<DeviceSession> get() = sessions.filterNot { it.current }
     val detailSession: DeviceSession? get() = sessions.firstOrNull { it.id == detailSessionId }
-    val chosenTerminationSession: DeviceSession? get() = sessions.firstOrNull { it.id == targetSessionId }
+    val chosenTerminationSession: DeviceSession? get() = sessions.firstOrNull { it.id == targetSessionId && !it.current }
 
     fun refresh() {
-        if (busy) return
-        scope.launch { loadInternal() }
+        if (loadingNow || repository.revocation.value.inFlight) return
+        loadingNow = true
+        loading = true
+        snapshot = null
+        closeTerminateDialog()
+        error = null
+        scope.launch {
+            try {
+                repository.getActiveSessions().fold(
+                    onSuccess = { loaded ->
+                        snapshot = loaded
+                        sessions = loaded.sessions.sortedWith(sessionOrder)
+                        inactiveTtlDays = loaded.inactiveSessionTtlDays
+                        if (detailsMissing()) closeDetail()
+                    },
+                    onFailure = { showSnapshotFailure() },
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                showSnapshotFailure()
+            } finally {
+                loading = false
+                loadingNow = false
+            }
+        }
     }
 
     fun openDetail(sessionId: Long) {
-        detailSessionId = sessionId
-        detailError = null
+        if (!loading && snapshot != null && sessions.any { it.id == sessionId }) detailSessionId = sessionId
     }
 
     fun closeDetail() {
         detailSessionId = null
-        detailError = null
     }
 
     fun askTerminate(sessionId: Long) {
+        if (loading || !repository.revocation.value.canStart) return
+        val confirmedList = snapshot ?: return
+        val current = confirmedList.currentId ?: return
+        if (confirmedList.sessions.none { it.id == sessionId && !it.current }) return
+        pending = SessionTermination(confirmedList.accountId, current, sessionId)
         targetSessionId = sessionId
-        confirmTerminateAll = false
-        actionError = null
-        uncertain = false
-    }
-
-    fun askTerminateAll() {
-        targetSessionId = null
-        confirmTerminateAll = true
-        actionError = null
-        uncertain = false
+        closeDetail()
     }
 
     fun closeTerminateDialog() {
-        if (busy) return
-        clearDialogState()
+        pending = null
+        targetSessionId = null
     }
 
     fun terminateConfirmed() {
-        if (busy) return
-        actionError = null
-        if (confirmTerminateAll) {
-            runWrite(
-                onError = { actionError = it },
-                onDone = { clearDialogState(); refresh() },
-                onTimeout = { actionError = timeoutActionLabel; uncertain = true; refresh() },
-            ) { repository.terminateAllOtherSessions() }
-        } else {
-            val id = targetSessionId ?: return
-            runWrite(
-                onError = { actionError = it },
-                onDone = { clearDialogState(); refresh() },
-                onTimeout = { actionError = timeoutActionLabel; uncertain = true; refresh() },
-            ) { repository.terminateSession(id) }
-        }
+        if (loading || !repository.revocation.value.canStart) return
+        val request = pending ?: return
+        val state = snapshot ?: return
+        if (request.accountId != state.accountId || request.currentId != state.currentId ||
+            state.sessions.none { it.id == request.targetId && !it.current }) return
+        if (repository.terminateConfirmed(request)) closeTerminateDialog()
     }
 
-    fun confirmThisDevice(sessionId: Long) {
-        detailError = null
-        runWrite(
-            onError = { detailError = it },
-            onDone = { refresh() },
-            onTimeout = { detailError = timeoutActionLabel; refresh() },
-        ) { repository.confirmSession(sessionId) }
+    fun titleFor(session: DeviceSession): String = session.device.ifBlank {
+        session.platform.ifBlank { session.application.ifBlank { "Unknown device" } }
     }
 
-    fun setCalls(sessionId: Long, enabled: Boolean) {
-        detailError = null
-        runWrite(
-            onError = { detailError = it },
-            onDone = { refresh() },
-            onTimeout = { detailError = timeoutActionLabel; refresh() },
-        ) { repository.setCanAcceptCalls(sessionId, enabled) }
+    private fun detailsMissing(): Boolean = detailSessionId?.let { id -> sessions.none { it.id == id } } == true
+
+    private fun showSnapshotFailure() {
+        error = "Could not verify active devices."
+        snapshot = null
+        sessions = emptyList()
+        inactiveTtlDays = null
+        closeDetail()
+        closeTerminateDialog()
     }
-
-    fun setSecretChats(sessionId: Long, enabled: Boolean) {
-        detailError = null
-        runWrite(
-            onError = { detailError = it },
-            onDone = { refresh() },
-            onTimeout = { detailError = timeoutActionLabel; refresh() },
-        ) { repository.setCanAcceptSecretChats(sessionId, enabled) }
-    }
-
-    fun openTtlSheet() {
-        ttlError = null
-        ttlOpen = true
-    }
-
-    fun closeTtlSheet() {
-        ttlOpen = false
-        ttlError = null
-    }
-
-    fun applyTtl(days: Int) {
-        if (days == inactiveTtlDays) {
-            ttlOpen = false
-            return
-        }
-        ttlError = null
-        runWrite(
-            onError = { ttlError = it },
-            onDone = { ttlOpen = false; refresh() },
-            onTimeout = { ttlError = timeoutActionLabel; refresh() },
-        ) { repository.setInactiveSessionTtl(days) }
-    }
-
-    private suspend fun loadInternal() {
-        loading = true
-        error = null
-        try {
-            when (val request = awaitSessionRequest(SESSION_LOAD_TIMEOUT_MS) { repository.getActiveSessions() }) {
-                is SessionAwait.Completed -> request.result.fold(
-                    onSuccess = { loaded ->
-                        sessions = loaded.sessions.sortedWith(sessionOrder)
-                        inactiveTtlDays = loaded.inactiveSessionTtlDays
-                        uncertain = false
-                        reconcileDialogs()
-                    },
-                    onFailure = { err ->
-                        error = err.message?.takeIf { it.isNotBlank() } ?: "Could not load sessions"
-                    },
-                )
-
-                SessionAwait.TimedOut -> error = timeoutLoadLabel
-            }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (err: Throwable) {
-            error = err.message?.takeIf { it.isNotBlank() } ?: "Could not load sessions"
-        } finally {
-            loading = false
-        }
-    }
-
-    private fun runWrite(
-        onError: (String) -> Unit,
-        onDone: () -> Unit,
-        onTimeout: () -> Unit,
-        write: suspend () -> Result<Unit>,
-    ) {
-        if (busy || loading) return
-        busy = true
-        scope.launch {
-            try {
-                when (val request = awaitSessionRequest(SESSION_ACTION_TIMEOUT_MS, write)) {
-                    is SessionAwait.Completed -> request.result.fold(
-                        onSuccess = { onDone() },
-                        onFailure = { err ->
-                            onError(err.message?.takeIf { it.isNotBlank() } ?: "Action failed")
-                        },
-                    )
-
-                    SessionAwait.TimedOut -> onTimeout()
-                }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (err: Throwable) {
-                onError(err.message?.takeIf { it.isNotBlank() } ?: "Action failed")
-            } finally {
-                busy = false
-            }
-        }
-    }
-
-    private fun reconcileDialogs() {
-        val open = detailSessionId
-        if (open != null && sessions.none { it.id == open }) {
-            closeDetail()
-        }
-        if (!busy) {
-            val chosen = targetSessionId
-            if (chosen != null && sessions.none { it.id == chosen && !it.current }) {
-                clearDialogState()
-            }
-            if (confirmTerminateAll && sessions.none { !it.current }) {
-                clearDialogState()
-            }
-        }
-    }
-
-    private fun clearDialogState() {
-        targetSessionId = null
-        confirmTerminateAll = false
-        actionError = null
-        uncertain = false
-    }
-
-    fun titleFor(session: DeviceSession): String =
-        session.device.ifBlank { session.platform.ifBlank { session.application.ifBlank { unknownDeviceLabel } } }
 
     companion object {
         val sessionOrder: Comparator<DeviceSession> = compareByDescending<DeviceSession> { it.current }
