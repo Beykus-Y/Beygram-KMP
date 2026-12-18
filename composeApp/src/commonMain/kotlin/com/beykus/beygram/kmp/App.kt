@@ -16,7 +16,7 @@ fun App(
     gateway: Telegram,
     documentChooser: DocumentChooser? = null,
     appearanceStore: AppearanceStore? = null,
-    onLightChrome: ((Boolean) -> Unit)? = null,
+    onLightChrome: ((Boolean, Int) -> Unit)? = null,
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
     AppearanceHost(appearanceStore, onLightChrome) { openAppearance ->

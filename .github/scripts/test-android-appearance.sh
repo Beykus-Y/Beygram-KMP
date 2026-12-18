@@ -65,6 +65,11 @@ tap "Appearance"
 tap "AMOLED black"
 assert_saved '1:Amoled:LiquidGlass'
 capture native-appearance-liquid-amoled
+tap "Done"
+read_bounds "Telegram API ID" >/dev/null
+sleep 0.5
+capture native-launcher-amoled-system-bars
+tap "Appearance"
 tap "Material 3"
 assert_saved '1:Amoled:Material'
 tap "Done"
