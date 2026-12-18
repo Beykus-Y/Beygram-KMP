@@ -1,5 +1,8 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.voicerecorder.RecordedVoiceNote
+import com.beykus.beygram.kmp.voicerecorder.TdVoiceNoteSender
+import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -8,7 +11,8 @@ import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram, ChatMediaGateway {
+class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) :
+    Telegram, ChatMediaGateway, VoiceRecorderGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val td = TdClient.create(native, lifetime)
@@ -26,6 +30,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage) },
     )
+    private val voiceNoteSender = TdVoiceNoteSender(td)
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
         td.authorizationState.value is AuthorizationStateReady &&
@@ -222,6 +227,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             }
         }
     }
+    override suspend fun sendVoiceNote(chatId: Long, voiceNote: RecordedVoiceNote, caption: String) =
+        voiceNoteSender.sendVoiceNote(chatId, voiceNote, caption)
+
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
