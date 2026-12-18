@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 class MobileAppTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun launcherWorkspaceOpensChatAndUsesExplicitSend() = with(compose) {
+    @Test fun launcherWorkspaceOpensChatAndUsesExplicitSend(): Unit = with(compose) {
         val gateway = MobileFixture()
         setContent { App(gateway) }
         onNodeWithText("Inbox fixture").performClick()
