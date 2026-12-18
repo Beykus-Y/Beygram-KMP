@@ -26,6 +26,7 @@ internal interface Vlc3 : Library {
 }
 internal fun interface AudioTap : Callback { fun invoke(opaque:Pointer?, samples:Pointer, count:Int, pts:Long) }
 internal class WindowsVlcDeck private constructor(private val vlc:Vlc3, private val tap:AudioTap?): MusicDeck {
+    private val transportState=VlcTransportState()
     private var instance:Pointer?=null
     private var player:Pointer?=null
     private var generated:File?=null
@@ -57,15 +58,23 @@ internal class WindowsVlcDeck private constructor(private val vlc:Vlc3, private 
             ownFile?.delete()
         }
     }
-    override fun resume() { val p=checkNotNull(player); if(vlc.libvlc_media_player_get_state(p)==4) vlc.libvlc_media_player_set_pause(p,0) else check(vlc.libvlc_media_player_play(p)==0) }
-    override fun pause() { player?.let { vlc.libvlc_media_player_set_pause(it,1) } }
+    override fun resume() {
+        val p=checkNotNull(player); transportState.resume()
+        when(vlc.libvlc_media_player_get_state(p)) {
+            4 -> vlc.libvlc_media_player_set_pause(p,0)
+            6 -> { vlc.libvlc_media_player_stop(p);check(vlc.libvlc_media_player_play(p)==0) }
+            else -> check(vlc.libvlc_media_player_play(p)==0)
+        }
+    }
+    override fun pause() { transportState.pause();player?.let { vlc.libvlc_media_player_set_pause(it,1) } }
     override fun snapshot():DeckState {
         val p=player?:return DeckState(0,0,false)
         val state=vlc.libvlc_media_player_get_state(p)
         check(state!=7) { "Media decoder failed" }
-        return DeckState(vlc.libvlc_media_player_get_time(p).coerceAtLeast(0),vlc.libvlc_media_player_get_length(p).coerceAtLeast(0),state==3,state in 0..2)
+        return DeckState(vlc.libvlc_media_player_get_time(p).coerceAtLeast(0),vlc.libvlc_media_player_get_length(p).coerceAtLeast(0),state==3,transportState.waitingForNative(state))
     }
     override fun clear() {
+        transportState.pause()
         player?.let { vlc.libvlc_media_player_stop(it);vlc.libvlc_media_player_release(it) }
         player=null; instance?.let(vlc::libvlc_release); instance=null
         generated?.delete(); generated=null
@@ -84,4 +93,13 @@ internal class WindowsVlcDeck private constructor(private val vlc:Vlc3, private 
             } catch(_:LinkageError) { null } catch(_:RuntimeException) { null }
         }
     }
+}
+
+/** libVLC is asynchronous: the first native sample after unpause can still report Paused.
+ * Continue sampling until the real Playing event or a timeout; never manufacture a position. */
+internal class VlcTransportState(private val startGate:JvmStartGate=JvmStartGate(25_000_000_000L)) {
+    private var wantsPlayback=false
+    fun resume() { wantsPlayback=true;startGate.start() }
+    fun pause() { wantsPlayback=false;startGate.reset() }
+    fun waitingForNative(state:Int):Boolean = wantsPlayback && (startGate.waiting(state==3,false) || state==1 || state==2)
 }

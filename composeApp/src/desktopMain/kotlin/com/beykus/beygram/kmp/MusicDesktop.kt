@@ -12,14 +12,14 @@ import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
 internal actual fun newMusicHttpEngine(): HttpClientEngine? = CIO.create()
-internal class JvmStartGate(private val now:()->Long = System::nanoTime) {
+internal class JvmStartGate(private val timeoutNs:Long = 4_000_000_000L, private val now:()->Long = System::nanoTime) {
     private var requested: Long? = null
     fun start() { requested=now() }
     fun reset() { requested=null }
     fun waiting(running:Boolean,ended:Boolean):Boolean {
         if(running||ended) reset()
         val at=requested ?: return false
-        check(now()-at<4_000_000_000L) { "Mixer did not start" }
+        check(now()-at<timeoutNs) { "Mixer did not start" }
         return true
     }
 }
