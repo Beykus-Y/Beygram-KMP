@@ -27,6 +27,7 @@ import com.beykus.beygram.kmp.music.*
 import com.beykus.beygram.kmp.ui.DesktopChromeSlots
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopIconButton
+import com.beykus.beygram.kmp.ui.LocalAppearanceNightToggle
 import com.beykus.beygram.kmp.ui.LocalDesktopChrome
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
@@ -506,19 +507,27 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     sessionKey: Any?,
     openAppearance: (() -> Unit)? = null,
     openSettings: (() -> Unit)? = null,
+    drawerProfile: DesktopDrawerProfile? = null,
+    onOpenSaved: (() -> Unit)? = null,
+    onOpenContacts: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
     val base=if(c.background.luminance() < 0.5f) darkColors() else lightColors()
     MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
         background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
-        Surface(color=c.background, contentColor=c.onBackground) { MusicFrameContent(sessionKey,openAppearance,openSettings,content) }
+        Surface(color=c.background, contentColor=c.onBackground) {
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,content)
+        }
     }
 }
 @Composable private fun MusicFrameContent(
     sessionKey: Any?,
     openAppearance: (() -> Unit)?,
     openSettings: (() -> Unit)?,
+    drawerProfile: DesktopDrawerProfile?,
+    onOpenSaved: (() -> Unit)?,
+    onOpenContacts: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -528,6 +537,9 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
     var music by remember(sessionKey) { mutableStateOf(false) }
     var playerExpanded by remember(sessionKey) { mutableStateOf(false) }
+    var drawerOpen by remember(sessionKey) { mutableStateOf(false) }
+    val nightToggle = LocalAppearanceNightToggle.current
+    val darkTheme = p.background.luminance() < 0.5f
     DisposableEffect(s,sessionKey) { onDispose { s.stop() } }
     LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
     LaunchedEffect(s.title) { if (s.title.isBlank()) playerExpanded = false }
@@ -535,13 +547,16 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
     val railTop: (@Composable () -> Unit)? = if (openSettings != null) {
         {
+            // Top burger opens the compact 280dp navigation drawer (distinct from the bottom Settings gear).
             DesktopIconButton(
                 glyph = DesktopGlyph.Menu,
-                contentDescription = "Menu",
-                onClick = openSettings,
+                contentDescription = "Меню",
+                onClick = { drawerOpen = !drawerOpen },
+                selected = drawerOpen,
                 size = 36.dp,
                 glyphSize = 18.dp,
                 tooltip = "Меню",
+                modifier = Modifier.testTag("drawerTrigger"),
             )
         }
     } else null
@@ -623,6 +638,37 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 }
             }
         }
+        DesktopSideDrawer(
+            open = drawerOpen,
+            profile = drawerProfile ?: DesktopDrawerProfile(name = "BeyGram"),
+            darkTheme = darkTheme,
+            onNightThemeChange = { nightToggle?.invoke() },
+            onSaved = {
+                drawerOpen = false
+                onOpenSaved?.invoke()
+            },
+            onContacts = {
+                drawerOpen = false
+                onOpenContacts?.invoke()
+            },
+            onMusic = {
+                drawerOpen = false
+                showMusic(true)
+            },
+            onAppearance = openAppearance?.let { open ->
+                {
+                    drawerOpen = false
+                    open()
+                }
+            },
+            onSettings = openSettings?.let { open ->
+                {
+                    drawerOpen = false
+                    open()
+                }
+            },
+            onDismiss = { drawerOpen = false },
+        )
         if (playerExpanded && s.title.isNotBlank()) {
             FullMusicPlayer(s, onCollapse = { playerExpanded = false })
         }

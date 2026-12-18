@@ -22,6 +22,9 @@ interface AppearanceStore {
     fun write(record: String)
 }
 
+/** Lets the desktop side drawer toggle between dark and light theme without opening Appearance. */
+val LocalAppearanceNightToggle = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @Immutable
 data class WorkspaceAppearance(
     val mode: BeyGramThemeMode = BeyGramThemeMode.Dark,
@@ -53,23 +56,31 @@ fun AppearanceHost(
     }
     var open by remember { mutableStateOf(false) }
     var notSaved by remember { mutableStateOf(false) }
+    fun applyAppearance(next: WorkspaceAppearance) {
+        if (appearance != next || notSaved) {
+            appearance = next
+            notSaved = store?.let { disk -> runCatching { disk.write(next.encode()) }.isFailure } ?: false
+        }
+    }
     BeyGramTheme(appearance.mode, appearance.style) {
         val background = workspacePalette.current.background
+        val dark = background.luminance() < 0.5f
         LaunchedEffect(background, onLightChrome) {
-            onLightChrome?.invoke(background.luminance() > 0.5f, background.toArgb())
+            onLightChrome?.invoke(dark, background.toArgb())
         }
-        content { open = true }
-        if (open) AppearanceSettings(
-            value = appearance,
-            change = {
-                if (appearance != it || notSaved) {
-                    appearance = it
-                    notSaved = store?.let { disk -> runCatching { disk.write(it.encode()) }.isFailure } ?: false
-                }
+        CompositionLocalProvider(
+            LocalAppearanceNightToggle provides {
+                applyAppearance(appearance.copy(mode = if (dark) BeyGramThemeMode.Light else BeyGramThemeMode.Dark))
             },
-            dismiss = { open = false },
-            notSaved = notSaved,
-        )
+        ) {
+            content { open = true }
+            if (open) AppearanceSettings(
+                value = appearance,
+                change = ::applyAppearance,
+                dismiss = { open = false },
+                notSaved = notSaved,
+            )
+        }
     }
 }
 

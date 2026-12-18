@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -46,6 +54,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -106,6 +115,22 @@ fun GlobalSearchPane(
     val activeFilterCount = state.filter.activeCount(impliedKind)
     val filterBarVisible = state.query.isNotBlank() && searchFiltersApplyTo(state.category)
 
+    fun openFirstResult() {
+        state.chats.firstOrNull()?.let { actions.onOpenChat(it); return }
+        state.messages.firstOrNull()?.let { actions.onOpenMessage(it.chatId, it.messageId); return }
+        state.publicChats.firstOrNull()?.let { actions.onOpenPublicChat(it) }
+    }
+
+    fun submitSearch() {
+        if (state.query.isBlank()) return
+        val onSubmit = actions.onSubmitSearch
+        if (onSubmit != null) onSubmit() else openFirstResult()
+    }
+
+    fun clearOrClose() {
+        if (state.query.isNotEmpty()) actions.onQueryChange("") else actions.onClose?.invoke()
+    }
+
     Column(modifier = modifier.fillMaxSize().background(p.background)) {
         // Top search input bar
         Row(
@@ -120,10 +145,28 @@ fun GlobalSearchPane(
             OutlinedTextField(
                 value = state.query,
                 onValueChange = actions.onQueryChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("globalSearchField")
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.Enter, Key.NumPadEnter -> {
+                                submitSearch()
+                                true
+                            }
+                            Key.Escape -> {
+                                clearOrClose()
+                                true
+                            }
+                            else -> false
+                        }
+                    },
                 placeholder = { Text(labels.searchPlaceholder, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = RoundedCornerShape(22.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                 trailingIcon = if (state.query.isNotEmpty()) {
                     {
                         TextButton(onClick = { actions.onQueryChange("") }) {

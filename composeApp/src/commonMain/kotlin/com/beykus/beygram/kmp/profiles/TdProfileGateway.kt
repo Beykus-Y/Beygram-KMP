@@ -17,6 +17,40 @@ internal class TdProfileGateway(
     private val avatarRef: (Long, File?) -> ChatMediaRef? = { _, _ -> null },
     private val scopeMedia: (Long, Message) -> ChatMediaSummary? = { _, _ -> null },
 ) : ProfileGateway {
+    override suspend fun selfProfile(): ProfileInfo? {
+        val user = try {
+            td.send(GetMe)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        val full = try {
+            td.send(GetUserFullInfo(userId = user.id))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val usernames = user.usernames?.activeUsernames.orEmpty().filter { it.isNotBlank() }
+        val name = listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
+        return ProfileInfo(
+            chatId = 0L,
+            title = name.ifBlank { "BeyGram" },
+            kind = ProfileKind.Person,
+            avatar = avatarRef(0L, user.profilePhoto?.small),
+            firstName = user.firstName,
+            lastName = user.lastName,
+            username = usernames.firstOrNull().orEmpty(),
+            usernames = usernames,
+            bio = full?.bio?.text.orEmpty(),
+            status = presenceOf(user),
+            isVerified = user.verificationStatus?.isVerified == true,
+            isSelf = true,
+            phone = user.phoneNumber.takeIf { it.isNotBlank() && user.haveAccess }.orEmpty(),
+        )
+    }
+
     override suspend fun chatProfile(chatId: Long): ProfileInfo {
         val chat = td.send(GetChat(chatId = chatId))
         onChatSeen(chat)

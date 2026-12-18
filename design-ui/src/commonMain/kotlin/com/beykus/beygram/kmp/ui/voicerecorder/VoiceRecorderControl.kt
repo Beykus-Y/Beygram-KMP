@@ -1,5 +1,11 @@
 package com.beykus.beygram.kmp.ui.voicerecorder
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,11 +18,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,10 +57,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
+import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.workspaceBar
 import com.beykus.beygram.kmp.ui.workspacePalette
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 
 private val COMPOSER_CONTROL_SIZE = 48.dp
 
@@ -187,29 +200,170 @@ fun VoiceRecordingDock(
     }
 }
 
+/** One live waveform bar height in 0.08..1 for an amplitude sample, animation phase and bar index. */
+internal fun liveWaveformLevel(amplitude: Float, phase: Float, index: Int): Float {
+    val source = amplitude.coerceIn(0.06f, 1f)
+    // A travelling wave keeps the meter alive between microphone chunks while the captured
+    // amplitude still controls the overall envelope.
+    val wave = 0.74f + 0.26f * sin(phase + index * 0.62f).toFloat()
+    val ripple = 0.16f * sin(phase * 2f - index * 0.35f).toFloat()
+    return (source * wave + ripple * (0.35f + source)).coerceIn(0.08f, 1f)
+}
+
 @Composable
 fun LiveWaveformStrip(
     amplitudes: List<Float>,
     barColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val count = 24
-        val slice = amplitudes.takeLast(count)
-        val barWidth = (size.width / (count * 1.6f)).coerceAtLeast(2f)
-        val gap = if (count > 1) (size.width - count * barWidth) / (count - 1) else 0f
+    val transition = rememberInfiniteTransition(label = "voiceWaveform")
+    val phase = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing)),
+        label = "wavePhase",
+    )
+    Canvas(modifier.semantics { contentDescription = "Уровень записи" }) {
+        // Thin, evenly spaced bars that fill any composer width (including 2K monitors) without
+        // turning into oversized pills; the live amplitude envelope is resampled across the strip.
+        val barWidth = 3.dp.toPx()
+        val gap = 4.dp.toPx()
+        val count = ((size.width + gap) / (barWidth + gap)).toInt().coerceIn(24, 200)
+        val totalWidth = count * barWidth + (count - 1) * gap
+        val startX = ((size.width - totalWidth) / 2f).coerceAtLeast(0f)
         val midY = size.height / 2f
-        val pad = count - slice.size
+        val wavePhase = phase.value
         for (i in 0 until count) {
-            val level = if (i < pad) 0.1f else slice[i - pad].coerceIn(0.08f, 1f)
-            val h = (size.height * level).coerceAtLeast(3f)
-            val x = i * (barWidth + gap)
+            val amplitude = when {
+                amplitudes.isEmpty() -> 0.12f
+                amplitudes.size == 1 -> amplitudes[0].coerceIn(0.06f, 1f)
+                else -> {
+                    val pos = i.toFloat() / (count - 1) * (amplitudes.size - 1)
+                    val lo = pos.toInt().coerceIn(0, amplitudes.lastIndex)
+                    val hi = (lo + 1).coerceAtMost(amplitudes.lastIndex)
+                    val frac = pos - lo
+                    (amplitudes[lo] * (1f - frac) + amplitudes[hi] * frac).coerceIn(0.06f, 1f)
+                }
+            }
+            val edge = (minOf(i, count - 1 - i) / (count * 0.08f) + 0.35f).coerceAtMost(1f)
+            val level = (liveWaveformLevel(amplitude, wavePhase, i) * edge).coerceIn(0.06f, 1f)
+            val h = (size.height * level).coerceAtLeast(3.dp.toPx())
+            val x = startX + i * (barWidth + gap)
             drawRoundRect(
-                color = barColor,
+                color = barColor.copy(alpha = 0.5f + 0.5f * level),
                 topLeft = Offset(x, midY - h / 2f),
                 size = Size(barWidth, h),
                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
             )
+        }
+    }
+}
+
+@Composable
+fun RecordingPulseDot(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "recordPulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recordPulseAlpha",
+    )
+    Box(
+        modifier
+            .size(10.dp)
+            .clip(CircleShape)
+            .background(color.copy(alpha = pulse)),
+    )
+}
+
+/**
+ * Inline composer recorder: replaces the composer row while a voice message is being recorded.
+ * Shows a pulsing REC dot, live timer, animated waveform and cancel/send actions.
+ */
+@Composable
+fun VoiceRecorderInlineDock(
+    state: UiVoiceRecorderState,
+    actions: UiVoiceRecorderActions,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.Russian,
+) {
+    val p = workspacePalette.current
+    val dangerColor = MaterialTheme.colorScheme.error
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .testTag("voiceRecorderInline"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (state.active && !state.sending) {
+            RecordingPulseDot(color = dangerColor)
+            Text(
+                text = formatVoiceDuration((state.elapsedMs / 1000L).toInt()),
+                color = p.text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("voiceRecorderTimer"),
+            )
+            LiveWaveformStrip(
+                amplitudes = state.liveAmplitudes,
+                barColor = if (state.canceling) dangerColor else p.accent,
+                modifier = Modifier.weight(1f).height(28.dp),
+            )
+            DesktopIconButton(
+                glyph = DesktopGlyph.Close,
+                contentDescription = "Отменить запись",
+                onClick = actions.onDiscardLocked,
+                enabled = enabled,
+                size = 34.dp,
+                glyphSize = 15.dp,
+                tooltip = "Отменить запись",
+                modifier = Modifier.testTag("voiceRecorderCancel"),
+            )
+            DesktopIconButton(
+                glyph = DesktopGlyph.Send,
+                contentDescription = "Отправить голосовое",
+                onClick = actions.onFinishLocked,
+                enabled = enabled,
+                filled = true,
+                size = 34.dp,
+                glyphSize = 16.dp,
+                tooltip = "Отправить голосовое",
+                modifier = Modifier.testTag("voiceRecorderSend"),
+            )
+        } else {
+            if (state.sending) {
+                CircularProgressIndicator(Modifier.size(18.dp), color = p.accent, strokeWidth = 2.dp)
+                Text(
+                    text = "Отправка голосового…",
+                    color = p.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                DesktopGlyphIcon(DesktopGlyph.Mic, p.muted, Modifier.size(18.dp), strokeScale = 1f)
+                Text(
+                    text = state.errorText?.takeIf { it.isNotBlank() } ?: labels.recordingStatus,
+                    color = if (state.errorText.isNullOrBlank()) p.muted else dangerColor,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!state.errorText.isNullOrBlank()) {
+                    TextButton(onClick = actions.onClearError) {
+                        Text(labels.cancel, color = p.accentInk)
+                    }
+                }
+            }
         }
     }
 }
