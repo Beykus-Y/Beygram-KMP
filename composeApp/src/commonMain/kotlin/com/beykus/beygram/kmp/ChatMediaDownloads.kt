@@ -46,7 +46,7 @@ internal class ChatMediaDownloads(
             val cached = cacheLock.withLock { ready[ref.chatId to ref.fileId] }
             if (!permitted(ref)) return@withLock null
             val current = entries[ref.fileId]?.takeUnless {
-                it.job.isCompleted && it.progress.value == ChatMediaTransfer.Failed
+                it.job.isCompleted && (it.progress.value == ChatMediaTransfer.Failed || it.progress.value == ChatMediaTransfer.Unavailable)
             }
             val active = current ?: Entry(ref).also {
                 if (entries.size >= 48) return@withLock null
@@ -87,11 +87,11 @@ internal class ChatMediaDownloads(
         lock.withLock { entries[file.id]?.update?.value = file }
     }
 
-    suspend fun disallow(chatId: Long) {
+    suspend fun disallow(chatId: Long, files: Set<Int>? = null) {
         lock.withLock {
-            val affected = entries.values.toList().filter { chatId in it.chats }
+            val affected = entries.values.toList().filter { chatId in it.chats && (files == null || it.ref.fileId in files) }
             affected.forEach { it.progress.value = ChatMediaTransfer.Unavailable; it.job.cancelAndJoin() }
-            cacheLock.withLock { ready.keys.removeAll { it.first == chatId } }
+            cacheLock.withLock { ready.keys.removeAll { it.first == chatId && (files == null || it.second in files) } }
         }
     }
 

@@ -39,6 +39,12 @@ class ChatMediaTdDesktopTest {
                 assertTrue(request["synchronous"] == null || !request.getValue("synchronous").jsonPrimitive.boolean)
                 fixture.complete()
                 assertContentEquals(bytes,transfer.await())
+                val revoked = async(start = CoroutineStart.UNDISPATCHED) {
+                    gateway.transferMedia(asset).first { it == ChatMediaTransfer.Unavailable }
+                }
+                fixture.permanentlyDelete()
+                assertEquals(ChatMediaTransfer.Unavailable,revoked.await())
+                assertFalse(assertNotNull(gateway.history(42).single().media?.file).canDownload)
                 fixture.protected = true
                 val blocked = assertNotNull(gateway.history(42).single().media?.file)
                 assertFalse(blocked.canDownload)
@@ -67,6 +73,9 @@ private class TdMediaFixture(private val path: String) : TdLib {
     }
     fun complete() {
         events.trySend(buildJsonObject { put("@type","updateFile"); put("@client_id",1); put("file",file(true)) }.toString())
+    }
+    fun permanentlyDelete() {
+        events.trySend("""{"@type":"updateDeleteMessages","@client_id":1,"chat_id":42,"message_ids":[8],"is_permanent":true,"from_cache":false}""")
     }
     private fun authorization(type: String) {
         events.trySend("""{"@type":"updateAuthorizationState","@client_id":1,"authorization_state":{"@type":"$type"}}""")

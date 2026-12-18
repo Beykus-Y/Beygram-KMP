@@ -24,11 +24,10 @@ class ChatMediaAppDesktopTest {
             }
         }
         onNodeWithText("Fixture Media").performClick()
-        onNodeWithText("View photo").assertIsDisplayed()
         onNodeWithContentDescription("Photo preview").assertIsDisplayed()
         onNodeWithText("Not available here").assertIsDisplayed()
         runOnIdle { check(gateway.requests.containsAll(setOf(1,3))); check(2 !in gateway.requests && 4 !in gateway.requests && 5 !in gateway.requests) }
-        onNodeWithText("View photo").performClick()
+        onNodeWithContentDescription("Photo preview").performClick()
         onNodeWithContentDescription("Full photo").assertIsDisplayed()
         runOnIdle { check(2 in gateway.requests) }
         capture("chat-media-viewer")

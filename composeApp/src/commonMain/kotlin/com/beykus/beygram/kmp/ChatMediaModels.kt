@@ -14,6 +14,8 @@ data class ChatMediaRef(
     val width: Int = 0,
     val height: Int = 0,
     val canDownload: Boolean = false,
+    val messageId: Long? = null,
+    val revision: Long = 0,
 ) {
     internal val byteLimit: Int get() = when (kind) {
         ChatMediaKind.Avatar, ChatMediaKind.Thumbnail -> 2 * 1024 * 1024
@@ -32,6 +34,7 @@ data class ChatMediaSummary(
     val thumbnail: ChatMediaRef? = null,
     val name: String? = null,
     val durationSeconds: Int? = null,
+    val spoiler: Boolean = false,
 )
 
 sealed interface ChatMediaTransfer {

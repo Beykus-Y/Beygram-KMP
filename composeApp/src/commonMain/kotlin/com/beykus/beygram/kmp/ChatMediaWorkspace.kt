@@ -5,14 +5,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.map
 
 internal fun ChatMediaRef.workspaceRef() = UiMediaRef(chatId, fileId, UiMediaKind.valueOf(kind.name),
-    sizeBytes, width, height, canDownload)
+    sizeBytes, width, height, canDownload, messageId, revision)
 internal fun ChatMediaSummary.workspaceMedia() = UiChatMedia(UiMediaKind.valueOf(kind.name),
-    file?.workspaceRef(), thumbnail?.workspaceRef(), name, durationSeconds)
+    file?.workspaceRef(), thumbnail?.workspaceRef(), name, durationSeconds, spoiler)
 internal fun mediaLoader(gateway: Telegram): UiMediaLoader? {
     val media = gateway as? ChatMediaGateway ?: return null
     return UiMediaLoader { ref ->
         val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.valueOf(ref.kind.name),
-            ref.bytes, ref.width, ref.height, ref.allowed)
+            ref.bytes, ref.width, ref.height, ref.allowed, ref.message, ref.revision)
         media.transferMedia(model).map { state ->
             when (state) {
                 ChatMediaTransfer.Unavailable -> UiMediaState.Unavailable

@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -13,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -23,9 +25,9 @@ import kotlinx.coroutines.flow.collect
 
 enum class UiMediaKind { Avatar, Thumbnail, Photo, Voice, Audio, Document }
 data class UiMediaRef(val chat: Long, val file: Int, val kind: UiMediaKind, val bytes: Long?,
-    val width: Int, val height: Int, val allowed: Boolean)
+    val width: Int, val height: Int, val allowed: Boolean, val message: Long? = null, val revision: Long = 0)
 data class UiChatMedia(val kind: UiMediaKind, val file: UiMediaRef?, val thumbnail: UiMediaRef?,
-    val title: String?, val durationSeconds: Int?)
+    val title: String?, val durationSeconds: Int?, val spoiler: Boolean = false)
 sealed interface UiMediaState {
     data object Unavailable : UiMediaState
     data object TooLarge : UiMediaState
@@ -69,11 +71,15 @@ val LocalChatMediaLoader = staticCompositionLocalOf<UiMediaLoader?> { null }
     val state = mediaState(media.file, if (isPhoto) 0 else request)
     val preview = if (isPhoto) (mediaState(media.thumbnail,1) as? UiMediaState.Cached)?.image else null
     val available = media.file?.allowed == true && LocalChatMediaLoader.current != null
-    if (preview != null) Image(preview, "Photo preview", Modifier.widthIn(max = 240.dp).heightIn(max = 150.dp)
-        .clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Fit)
+    if (preview != null) {
+        val click = if (available) Modifier.clickable(role = Role.Button, onClickLabel = "View photo") { viewer = true }
+            else Modifier
+        Image(preview, "Photo preview", Modifier.widthIn(max = 240.dp).heightIn(max = 150.dp)
+            .clip(RoundedCornerShape(12.dp)).then(click), contentScale = ContentScale.Fit)
+    }
     if (!isPhoto || preview == null) {
         val name = when (media.kind) {
-            UiMediaKind.Photo -> "Photo"
+            UiMediaKind.Photo -> if (media.spoiler) "Spoiler photo" else "Photo"
             UiMediaKind.Voice -> "Voice message"
             UiMediaKind.Audio -> "Audio"
             UiMediaKind.Document -> "Document"
@@ -84,8 +90,11 @@ val LocalChatMediaLoader = staticCompositionLocalOf<UiMediaLoader?> { null }
     media.title?.takeIf { it.isNotBlank() }?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     media.durationSeconds?.takeIf { it > 0 }?.let { Text(durationLabel(it), style = MaterialTheme.typography.bodySmall) }
     if (!available) Text("Not available here", style = MaterialTheme.typography.bodySmall)
-    else if (isPhoto) TextButton(onClick = { viewer = true }) { Text("View photo") }
-    else {
+    else if (isPhoto) {
+        if (preview == null) TextButton(onClick = { viewer = true }) {
+            Text(if (media.spoiler) "Reveal spoiler photo" else "View photo")
+        }
+    } else {
         state?.let { Text(transferLabel(it), style = MaterialTheme.typography.bodySmall) }
         when (state) {
             null, UiMediaState.Failed -> TextButton(onClick = { version++; request = version }) { Text(if (request == 0) "Download" else "Retry download") }

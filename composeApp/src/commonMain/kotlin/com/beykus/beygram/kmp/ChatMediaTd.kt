@@ -36,6 +36,7 @@ internal fun Message.mediaSummary(allowed: Boolean): ChatMediaSummary? {
                 full?.photo?.mediaRef(chatId, ChatMediaKind.Photo, verified && !native.isSecret, full.width, full.height),
                 small?.takeUnless { native.hasSpoiler || native.isSecret }
                     ?.let { it.photo.mediaRef(chatId, ChatMediaKind.Thumbnail, verified, it.width, it.height) },
+                spoiler = native.hasSpoiler,
             )
         }
         is MessageVoiceNote -> ChatMediaSummary(ChatMediaKind.Voice,
