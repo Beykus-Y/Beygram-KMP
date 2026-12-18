@@ -1,6 +1,18 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.folders.ChatFolderLoadState
+import com.beykus.beygram.kmp.folders.ChatFoldersGateway
+import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
+import com.beykus.beygram.kmp.folders.ChatListFilterTarget
+import com.beykus.beygram.kmp.folders.FolderChatItem
+import com.beykus.beygram.kmp.folders.TdChatFoldersController
 import com.beykus.beygram.kmp.ghost.*
+import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
+import com.beykus.beygram.kmp.search.GlobalSearchChatItem
+import com.beykus.beygram.kmp.search.GlobalSearchFilter
+import com.beykus.beygram.kmp.search.GlobalSearchGateway
+import com.beykus.beygram.kmp.search.GlobalSearchPage
+import com.beykus.beygram.kmp.search.TdGlobalSearchController
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -19,7 +31,7 @@ class TdGateway internal constructor(
     private val databaseDirectory: String,
     native: TdLib,
     private val ghostController: GhostModeController = GhostModeController(),
-) : Telegram, ChatMediaGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     constructor(databaseDirectory: String, ghostController: GhostModeController) : this(databaseDirectory, NativeTdLib, ghostController)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -44,6 +56,24 @@ class TdGateway internal constructor(
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage || ref.isVoice) },
     )
+    private val foldersController = TdChatFoldersController(td, lifetime, ::rememberChat) {
+        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
+    }
+    private val searchController = TdGlobalSearchController(td, ::rememberChat) {
+        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
+    }
+
+    private fun rememberChat(chat: Chat) {
+        if (chat.supportsAppMedia()) {
+            allowedChats.update { it + (chat.id to true) }
+        } else {
+            allowedChats.update { it + (chat.id to false) }
+            val rev = mediaRevision.updateAndGet { it + 1 }
+            chatMediaRevisions.update { it + (chat.id to rev) }
+            issuedMedia.update { refs -> refs.filterNot { it.chatId == chat.id }.toSet() }
+            downloads.disallow(chat.id)
+        }
+    }
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
         td.authorizationState.value is AuthorizationStateReady &&
@@ -172,6 +202,7 @@ class TdGateway internal constructor(
                     }
                     else -> Unit
                 }
+                foldersController.handleUpdate(update)
             }
         }
         // Chat Memory archive keeps nothing while both preservation switches are off.
@@ -398,6 +429,26 @@ class TdGateway internal constructor(
     override suspend fun setOnline(online: Boolean): GhostRequestResult = ghostGateway.setOnline(online)
     override suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult =
         ghostGateway.openContent(chat, messageId)
+
+    override val chatFolders: StateFlow<ChatFoldersSnapshot> get() = foldersController.chatFolders
+    override val activeChatList: StateFlow<ChatListFilterTarget> get() = foldersController.activeChatList
+    override val folderChats: StateFlow<Map<Int, List<FolderChatItem>>> get() = foldersController.folderChats
+    override val activeChats: StateFlow<List<FolderChatItem>> get() = foldersController.activeChats
+    override val folderLoadStates: StateFlow<Map<Int, ChatFolderLoadState>> get() = foldersController.folderLoadStates
+    override suspend fun selectChatList(target: ChatListFilterTarget) = foldersController.selectChatList(target)
+    override suspend fun loadMoreFolderChats(folderId: Int, limit: Int) = foldersController.loadMoreFolderChats(folderId, limit)
+    override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
+
+    override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
+        searchController.searchGlobalChats(query, limit)
+    override suspend fun searchGlobalPublicChats(query: String): Result<GlobalSearchPage<GlobalSearchChatItem>> =
+        searchController.searchGlobalPublicChats(query)
+    override suspend fun searchGlobalMessages(
+        query: String,
+        offset: String,
+        filter: GlobalSearchFilter,
+        limit: Int,
+    ): Result<GlobalMessageSearchPage> = searchController.searchGlobalMessages(query, offset, filter, limit)
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
