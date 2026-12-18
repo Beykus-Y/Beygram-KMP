@@ -30,10 +30,13 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     private var generation = 0L
     private var firstStart = false
     private var preparedFor = 0L
+    private var outputVolume = 1f
     fun visibility(visible:Boolean) { foreground=visible; if(!visible) { generation++; pause() } }
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val focus = AudioManager.OnAudioFocusChangeListener { change -> if(change < 0) pause() }
     override val supportsCatalogStreams = true
+    override val supportsSeek = true
+    override val supportsVolume = true
     override suspend fun load(media: MusicMedia) {
         clear()
         preparedFor=generation; firstStart=true
@@ -41,6 +44,7 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
         val player = MediaPlayer()
         mp = player
         try {
+            player.setVolume(outputVolume, outputVolume)
             player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             when(media) {
@@ -80,6 +84,21 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     }
     @Suppress("DEPRECATION") private fun abandonFocus() { audio.abandonAudioFocus(focus) }
     override fun pause() { if(ready && !failed) mp?.let { if(it.isPlaying) it.pause() }; abandonFocus() }
+    override suspend fun seekTo(positionMs: Long): Boolean {
+        if (!ready || failed) return false
+        val player = mp ?: return false
+        return try {
+            player.seekTo(positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+    override fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        outputVolume = clamped
+        mp?.setVolume(clamped, clamped)
+    }
     override fun snapshot(): DeckState {
         if(failed) error("Audio output unavailable")
         val p = mp ?: return DeckState(0,0,false)

@@ -138,8 +138,10 @@ JNA is no longer in the distribution.
 - **Host-specific native jar**: only the build host's OS/architecture decoder is bundled. Build each
   platform on its own runner (or change classifiers). A build without a matching native jar falls
   back to the WAV-only `JvmClipDeck` (`supportsCatalogStreams = false`).
-- **No seeking/scrubbing**: the UI has play/pause/resume/close only; resume after EOF restarts from
-  the beginning.
+- **Seeking and volume**: `MusicDeck.seekTo` restarts the decoder at the target timestamp (`-ss`
+  input option) and keeps the original duration; output gain is applied to PCM before the sink.
+  The mini-player and full-screen player expose interactive seek, Previous/Next, shuffle/repeat,
+  queue, like and desktop volume controls. Resume after EOF still restarts from the beginning.
 - **Pause holds the network/process**: long pauses on remote HLS/MP3 can outlive server timeouts;
   the next decoder error surfaces through `snapshot()` and stops playback.
 - Protected streams and non-HTTP(S) schemes are rejected. Custom HTTP headers/Referer for catalog

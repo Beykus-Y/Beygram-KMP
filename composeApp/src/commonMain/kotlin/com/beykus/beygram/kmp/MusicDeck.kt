@@ -17,11 +17,15 @@ internal sealed interface MusicMedia {
 internal data class DeckState(val positionMs: Long, val durationMs: Long, val playing: Boolean, val starting:Boolean = false)
 internal interface MusicDeck {
     val supportsCatalogStreams: Boolean
+    val supportsSeek: Boolean get() = false
+    val supportsVolume: Boolean get() = false
     suspend fun load(media: MusicMedia)
     fun resume()
     fun pause()
     fun snapshot(): DeckState
     fun clear()
+    suspend fun seekTo(positionMs: Long): Boolean = false
+    fun setVolume(volume: Float) {}
 }
 internal expect fun newMusicHttpEngine(): HttpClientEngine?
 @Composable internal expect fun rememberMusicDeck(): MusicDeck?

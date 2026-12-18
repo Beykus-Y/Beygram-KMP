@@ -690,23 +690,37 @@ internal fun YandexMusicPanel(
         return effective.seeds(YandexWave.MY_WAVE_SEED) + catalog?.seedsFor(waveServerChoice).orEmpty()
     }
 
-    fun playTrack(track: Track, report: (String) -> Unit) {
+    fun playTrack(track: Track, queueSource: List<Track> = listOf(track), report: (String) -> Unit) {
         if (resolving != null || session.busy) return
         resolving = track.id.id
         report("")
         scope.launch {
             try {
-                var res = withTimeout(25_000) { api.resolve(track.id) }
-                if (res is Lookup.Unauthorized) {
-                    val refreshed = refreshSession()
-                    if (refreshed) res = withTimeout(25_000) { api.resolve(track.id) }
-                    else report(if (tokensState.value == null) "Сессия истекла. Войдите снова." else "Не удалось обновить сессию. Войдите снова.")
-                }
+                val res = authorized { api.resolve(track.id) }
                 when (res) {
                     is Lookup.Found -> {
                         val stream = res.value
-                        val subtitle = track.artist + if (stream.previewOnly) " · preview" else ""
-                        session.play(track.title, subtitle, MusicMedia.Stream(stream.url, stream.isHls))
+                        val source = queueSource.ifEmpty { listOf(track) }
+                        val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        val queue = source.mapIndexed { index, item ->
+                            val isCurrent = item.id == track.id && index == start
+                            QueueTrack(
+                                key = "yandex:${item.id.id}:$index",
+                                title = item.title,
+                                artist = item.artist + if (isCurrent && stream.previewOnly) " · preview" else "",
+                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls) else null,
+                                artworkUrl = item.artworkUrl,
+                                durationMs = item.durationMs,
+                                bgMixEligible = false,
+                                resolve = if (isCurrent) null else {
+                                    {
+                                        val next = authorized { api.resolve(item.id) }
+                                        if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls) else null
+                                    }
+                                },
+                            )
+                        }
+                        session.playQueue(queue, start)
                     }
                     is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
                         if (res !is Lookup.Unauthorized) report(res.catalogDescription())
@@ -789,7 +803,7 @@ internal fun YandexMusicPanel(
                         waveStarted = true
                         waveNote = if (tracks.isEmpty()) "Волна пока не вернула треки." else ""
                         if (tracks.isNotEmpty() && session.error.isBlank()) {
-                            playTrack(tracks.first()) { waveNote = it }
+                            playTrack(tracks.first(), tracks) { waveNote = it }
                         }
                     }
                     is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> waveNote = res.catalogDescription()
@@ -938,7 +952,7 @@ internal fun YandexMusicPanel(
                         if (tracks.isNotEmpty() && session.streamSupported) {
                             Spacer(Modifier.height(4.dp))
                             Button(
-                                onClick = { playTrack(tracks.first()) { collectionNote = it } },
+                                onClick = { playTrack(tracks.first(), tracks) { collectionNote = it } },
                                 enabled = resolving == null && session.error.isBlank(),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
@@ -969,7 +983,7 @@ internal fun YandexMusicPanel(
                     busy = session.busy || collectionBusy,
                     resolvingId = resolving,
                     likingId = likingId,
-                    onPlay = { track -> playTrack(track) { collectionNote = it } },
+                    onPlay = { track -> playTrack(track, tracks) { collectionNote = it } },
                     onLike = { track -> toggleLike(track) },
                 )
             }
@@ -1046,7 +1060,7 @@ internal fun YandexMusicPanel(
                 busy = session.busy || waveBusy,
                 resolvingId = resolving,
                 likingId = likingId,
-                onPlay = { track -> playTrack(track) { waveNote = it } },
+                onPlay = { track -> playTrack(track, waveTracks) { waveNote = it } },
                 onLike = { track -> toggleLike(track) },
             )
         }
@@ -1134,7 +1148,7 @@ internal fun YandexMusicPanel(
                             if (likedTracks.isNotEmpty() && session.streamSupported) {
                                 TextButton(
                                     enabled = resolving == null && !session.busy,
-                                    onClick = { playTrack(likedTracks.first()) { libraryNote = it } },
+                                    onClick = { playTrack(likedTracks.first(), likedTracks) { libraryNote = it } },
                                 ) { Text(if (resolving == likedTracks.first().id.id) "…" else "▶", color = p.accentInk, fontWeight = FontWeight.Bold) }
                             }
                             Text("›", color = p.muted, fontSize = 22.sp, modifier = Modifier.padding(start = 4.dp))
@@ -1232,7 +1246,7 @@ internal fun YandexMusicPanel(
                 busy = session.busy || searchBusy,
                 resolvingId = resolving,
                 likingId = likingId,
-                onPlay = { track -> playTrack(track) { note = it } },
+                onPlay = { track -> playTrack(track, results) { note = it } },
                 onLike = { track -> toggleLike(track) },
             )
         }

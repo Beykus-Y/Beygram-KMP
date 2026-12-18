@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 private const val MAX_ARTWORK_BYTES = 4 * 1024 * 1024
 private const val MAX_ARTWORK_ENTRIES = 64
 
-/** Tiny bounded LRU shared by Yandex covers in the panel and the active track metadata. */
+/** Tiny bounded LRU shared by the mini-player, full player, catalog covers, and queue rows. */
 private object RemoteArtworkCache {
     private val lock = Mutex()
     private val entries = LinkedHashMap<String, ImageBitmap?>(80, 0.75f, true)

@@ -141,10 +141,14 @@ internal class DesktopAudioDeck internal constructor(
     private val prepareTimeoutMs: Long = 20_000L,
 ) : MusicDeck {
     override val supportsCatalogStreams: Boolean = true
+    override val supportsSeek: Boolean = true
+    override val supportsVolume: Boolean = true
 
     private val lock = Any()
     private var current: Session? = null
     private var source: PreparedSource? = null
+    private var sourceDurationMs: Long = 0L
+    private var outputVolume: Float = 1f
     private val ffmpegFile: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { locateBundledFfmpeg() }
 
     override suspend fun load(media: MusicMedia) {
@@ -155,7 +159,7 @@ internal class DesktopAudioDeck internal constructor(
             val src = withContext(Dispatchers.IO) { prepareSource(media) }
             pendingSource = src
             val executable = withContext(Dispatchers.IO) { ffmpegFile }
-            val created = Session(executable, src, tap, sinkProvider)
+            val created = Session(executable, src, tap, sinkProvider, initialVolume = synchronized(lock) { outputVolume })
             pendingSession = created
             synchronized(lock) {
                 source = src
@@ -164,6 +168,8 @@ internal class DesktopAudioDeck internal constructor(
             withContext(Dispatchers.IO) {
                 runInterruptible { created.awaitPrepared(prepareTimeoutMs) }
             }
+            val duration = runCatching { created.snapshot().durationMs }.getOrDefault(0L)
+            synchronized(lock) { if (current === created) sourceDurationMs = duration }
             pendingSource = null
             pendingSession = null
         } catch (t: Throwable) {
@@ -186,7 +192,7 @@ internal class DesktopAudioDeck internal constructor(
             val existing = current ?: return
             if (existing.isEnded()) {
                 val src = source ?: return
-                val fresh = Session(ffmpegFile, src, tap, sinkProvider)
+                val fresh = Session(ffmpegFile, src, tap, sinkProvider, initialVolume = outputVolume)
                 previous = existing
                 current = fresh
                 target = fresh
@@ -196,6 +202,71 @@ internal class DesktopAudioDeck internal constructor(
         }
         previous?.close()
         target.resume()
+    }
+
+    override suspend fun seekTo(positionMs: Long): Boolean {
+        val old: Session
+        val src: PreparedSource
+        val wasPlaying: Boolean
+        val duration: Long
+        val volume: Float
+        synchronized(lock) {
+            old = current ?: return false
+            src = source ?: return false
+            val previous = runCatching { old.snapshot() }.getOrNull() ?: return false
+            wasPlaying = previous.playing || previous.starting
+            duration = if (previous.durationMs > 0) previous.durationMs else sourceDurationMs
+            volume = outputVolume
+        }
+        val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
+        if (wasPlaying) old.pause()
+        val fresh = try {
+            val executable = withContext(Dispatchers.IO) { ffmpegFile }
+            val created = Session(
+                executable,
+                src,
+                tap,
+                sinkProvider,
+                startPositionMs = target,
+                knownDurationMs = duration,
+                initialVolume = volume,
+            )
+            try {
+                withContext(Dispatchers.IO) {
+                    runInterruptible { created.awaitPrepared(prepareTimeoutMs) }
+                }
+            } catch (t: Throwable) {
+                created.close()
+                throw t
+            }
+            created
+        } catch (t: Throwable) {
+            synchronized(lock) { if (current === old && wasPlaying) old.resume() }
+            throw t
+        }
+        old.close()
+        val adopted = synchronized(lock) {
+            if (source === src) {
+                current = fresh
+                true
+            } else {
+                false
+            }
+        }
+        if (!adopted) {
+            fresh.close()
+            return false
+        }
+        if (wasPlaying) fresh.resume()
+        return true
+    }
+
+    override fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        synchronized(lock) {
+            outputVolume = clamped
+            current?.setVolume(clamped)
+        }
     }
 
     override fun pause() {
@@ -216,6 +287,7 @@ internal class DesktopAudioDeck internal constructor(
             current = null
             src = source
             source = null
+            sourceDurationMs = 0L
         }
         session?.close()
         src?.tempFile?.let { quiet { it.delete() } }
@@ -263,6 +335,9 @@ internal class DesktopAudioDeck internal constructor(
         source: PreparedSource,
         private val tap: PcmTap?,
         sinkProvider: AudioSinkProvider,
+        private val startPositionMs: Long = 0L,
+        private val knownDurationMs: Long = 0L,
+        initialVolume: Float = 1f,
     ) {
         private val stateLock = ReentrantLock()
         private val stateChanged = stateLock.newCondition()
@@ -275,6 +350,7 @@ internal class DesktopAudioDeck internal constructor(
         private val workerThread: Thread
 
         @Volatile private var closed = false
+        @Volatile private var volume: Float = initialVolume.coerceIn(0f, 1f)
         private var wantPlay = false
         private var started = false
         private var ended = false
@@ -282,7 +358,7 @@ internal class DesktopAudioDeck internal constructor(
         private var probed = false
         private var pending: ByteArray? = null
         private var error: String? = null
-        private var durationMs = 0L
+        private var durationMs = if (knownDurationMs > 0L) knownDurationMs else 0L
 
         init {
             val command = buildList {
@@ -307,6 +383,11 @@ internal class DesktopAudioDeck internal constructor(
                         add("-headers")
                         add(extraHeaders.entries.joinToString("\r\n") { "${it.key}: ${it.value}" } + "\r\n")
                     }
+                }
+                if (startPositionMs > 0L) {
+                    // Input-side seek keeps remote streams from decoding everything before the target.
+                    add("-ss")
+                    add(formatSeconds(startPositionMs))
                 }
                 add("-i")
                 add(source.input)
@@ -386,11 +467,15 @@ internal class DesktopAudioDeck internal constructor(
             }
         }
 
+        fun setVolume(value: Float) {
+            volume = value.coerceIn(0f, 1f)
+        }
+
         fun snapshot(): DeckState = stateLock.withLock {
             if (closed) return DeckState(0, 0, false)
             error?.let { throw IllegalStateException(it) }
             val duration = durationMs
-            val rawPosition = sink.positionMs().coerceAtLeast(0L)
+            val rawPosition = (startPositionMs + sink.positionMs()).coerceAtLeast(0L)
             val position = if (duration > 0) rawPosition.coerceAtMost(duration) else rawPosition
             when {
                 ended -> DeckState(if (duration > 0) duration else position, duration, false, false)
@@ -448,7 +533,7 @@ internal class DesktopAudioDeck internal constructor(
                             stateLock.withLock {
                                 if (!closed) {
                                     probed = true
-                                    if (ms > 0) durationMs = ms
+                                    if (ms > 0 && durationMs <= 0L) durationMs = ms
                                     stateChanged.signalAll()
                                 }
                             }
@@ -513,7 +598,8 @@ internal class DesktopAudioDeck internal constructor(
                         started = true
                     }
                     deliverTap(chunk)
-                    sink.write(chunk, 0, chunk.size)
+                    val output = applyGain(chunk, volume)
+                    sink.write(output, 0, output.size)
                 }
             } catch (t: Throwable) {
                 if (t is InterruptedException) Thread.currentThread().interrupt()
@@ -734,6 +820,31 @@ internal class DesktopAudioDeck internal constructor(
     }
 
     companion object {
+        private fun formatSeconds(ms: Long): String {
+            val whole = ms / 1000L
+            val millis = ms % 1000L
+            val seconds = (whole % 60L).toString().padStart(2, '0')
+            val minutes = ((whole / 60L) % 60L).toString().padStart(2, '0')
+            val hours = (whole / 3600L).toString().padStart(2, '0')
+            return "$hours:$minutes:$seconds.${millis.toString().padStart(3, '0')}"
+        }
+
+        /** Applies the deck output gain to signed 16-bit little-endian stereo PCM without touching the tap. */
+        private fun applyGain(chunk: ByteArray, gain: Float): ByteArray {
+            if (gain >= 0.999f) return chunk
+            val clamped = gain.coerceIn(0f, 1f)
+            val out = ByteArray(chunk.size)
+            var i = 0
+            while (i + 1 < chunk.size) {
+                val sample = ((chunk[i].toInt() and 0xFF) or (chunk[i + 1].toInt() shl 8)).toShort().toInt()
+                val scaled = (sample * clamped).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                out[i] = (scaled and 0xFF).toByte()
+                out[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+                i += 2
+            }
+            return out
+        }
+
         /** Returns null when this build carries no native decoder for the host OS/architecture. */
         fun open(
             tap: PcmTap? = null,
