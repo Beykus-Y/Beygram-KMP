@@ -11,7 +11,8 @@ enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupport
 data class ChatRow(val id: Long, val title: String, val avatar: ChatMediaRef? = null)
 /** Sent means TDLib accepted the message on the server, not delivery or read by the recipient. */
 enum class TextStatus { Sent, Pending, Failed }
-data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent, val media: ChatMediaSummary? = null)
+data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent, val media: ChatMediaSummary? = null,
+    val sentAtEpochSeconds: Long = 0, val outboxReadThrough: Long? = null)
 
 /** The only contract application code needs. Wrapper-generated classes stay in TdGateway. */
 interface Telegram : AutoCloseable {
@@ -23,6 +24,8 @@ interface Telegram : AutoCloseable {
     suspend fun chats(): List<ChatRow>
     suspend fun open(chat: Long)
     suspend fun history(chat: Long): List<TextRow>
+    val supportsOlderHistory: Boolean get() = false
+    suspend fun olderHistory(chat: Long, before: Long): List<TextRow> = emptyList()
     suspend fun leave(chat: Long)
     /** Returns after the request is accepted by TDLib, not after server confirmation. */
     suspend fun send(chat: Long, text: String)

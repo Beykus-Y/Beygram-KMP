@@ -7,10 +7,13 @@ internal const val HISTORY_WINDOW_LIMIT = 250
 internal class ChatTimeline {
     var rows: List<TextRow> = emptyList()
         private set
+    var outboxReadThrough: Long? = null
+        private set
     var reachedStart = false
         private set
 
     fun refresh(latest: List<TextRow>) {
+        outboxReadThrough = latest.mapNotNull { it.outboxReadThrough }.maxOrNull()
         val floor = latest.minOfOrNull { it.id }
         rows = (rows.filter { floor != null && it.id < floor } + latest)
             .distinctBy { it.id }.sortedBy { it.id }.takeLast(HISTORY_WINDOW_LIMIT)

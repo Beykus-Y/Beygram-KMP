@@ -56,8 +56,7 @@ val LocalChatMediaLoader = staticCompositionLocalOf<UiMediaLoader?> { null }
         if (bitmap != null) {
             Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            val initials = title.trim().split(Regex("\\s+")).take(2)
-                .joinToString("") { it.firstOrNull()?.uppercase().orEmpty() }.ifBlank { "?" }
+            val initials = avatarInitials(title)
             Text(initials, color = p.accentInk, style = MaterialTheme.typography.labelLarge, maxLines = 1)
         }
     }
@@ -89,6 +88,7 @@ val LocalChatMediaLoader = staticCompositionLocalOf<UiMediaLoader?> { null }
     }
     media.title?.takeIf { it.isNotBlank() }?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     media.durationSeconds?.takeIf { it > 0 }?.let { Text(durationLabel(it), style = MaterialTheme.typography.bodySmall) }
+    if (media.kind == UiMediaKind.Voice && VoiceNoteActions(media.file, media.durationSeconds)) return
     if (!available) Text("Not available here", style = MaterialTheme.typography.bodySmall)
     else if (isPhoto) {
         if (preview == null) TextButton(onClick = { viewer = true }) {

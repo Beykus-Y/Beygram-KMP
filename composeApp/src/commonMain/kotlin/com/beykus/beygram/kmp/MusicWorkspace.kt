@@ -63,6 +63,13 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
             tick()
         } catch (_: Exception) { advancing=false; error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
     }
+    fun pauseForVoice() {
+        if (busy) { stop(); return }
+        if (title.isNotBlank() && error.isBlank()) {
+            try { deck?.pause(); tick() }
+            catch (_: Exception) { advancing=false; error="Audio output is unavailable." }
+        }
+    }
     fun stop() {
         ++generation
         val running = preparation
@@ -105,7 +112,8 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             Box(Modifier.fillMaxSize().layout { measurable,constraints ->
                 val child=measurable.measure(constraints)
                 layout(child.width,child.height) { if(!music) child.place(0,0) }
-            }) { content() }
+            }) { CompositionLocalProvider(LocalChatPlaybackActive provides !music,
+                LocalPauseMusicForVoice provides s::pauseForVoice, content = content) }
             if(music) MusicLibrary(s)
         }
         if(s.title.isNotBlank()) Surface(elevation=4.dp) {

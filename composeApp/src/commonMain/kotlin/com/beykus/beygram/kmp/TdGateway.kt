@@ -24,7 +24,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             priority = if (ref.kind == ChatMediaKind.Avatar || ref.kind == ChatMediaKind.Thumbnail) 4 else 16,
             limit = ref.byteLimit.toLong() + 1, synchronous = false)).mediaEvent() },
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
-        bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage) },
+        bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage || ref.isVoice) },
     )
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
@@ -131,6 +131,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             is UpdateChatLastMessage -> it.chatId
             is UpdateMessageContent -> it.chatId
             is UpdateMessageEdited -> it.chatId
+            is UpdateChatReadOutbox -> it.chatId
             is UpdateChatHasProtectedContent -> it.chatId
             // TDLib can drop an irrecoverably rejected send instead of emitting SendFailed.
             is UpdateDeleteMessages -> it.chatId
@@ -169,15 +170,23 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     }
     override suspend fun open(chat: Long) { td.send(OpenChat(chatId = chat)) }
     override suspend fun leave(chat: Long) { td.send(CloseChat(chatId = chat)) }
-    override suspend fun history(chat: Long): List<TextRow> {
+    override val supportsOlderHistory: Boolean get() = true
+    override suspend fun history(chat: Long): List<TextRow> = historyPage(chat,0)
+    override suspend fun olderHistory(chat: Long, before: Long): List<TextRow> {
+        require(before > 0)
+        return historyPage(chat,before).filter { it.id < before }
+    }
+
+    private suspend fun historyPage(chat: Long, before: Long): List<TextRow> {
         val requestedAt = mediaRevision.value
-        val messages = td.send(GetChatHistory(chatId = chat, limit = 50)).messages.filterNotNull()
-        if (messages.any { it.isChatMedia() }) {
-            // A trusted GetChat result is necessary before any chat media can transfer.
-            try { rememberChat(td.send(GetChat(chatId = chat))) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { allowedChats.update { it + (chat to false) }; downloads.disallow(chat) }
+        val messages = td.send(GetChatHistory(chatId = chat, fromMessageId = before,
+            limit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1)).messages.filterNotNull()
+        val nativeChat = try { td.send(GetChat(chatId = chat)).also(::rememberChat) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            allowedChats.update { it + (chat to false) }; downloads.disallow(chat); null
         }
+        val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
         return messages.map {
             val status = when (it.sendingState) {
@@ -191,7 +200,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                 fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = it.id, revision = revision))
                 summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
             }
-            TextRow(it.id, it.chatBody(), it.isOutgoing, status, media)
+            TextRow(it.id, it.chatBody(), it.isOutgoing, status, media, it.date.toLong(), readThrough)
         }.asReversed()
     }
     override suspend fun send(chat: Long, text: String) {
