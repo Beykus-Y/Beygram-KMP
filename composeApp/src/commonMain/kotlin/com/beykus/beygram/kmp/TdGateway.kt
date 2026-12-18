@@ -21,6 +21,10 @@ import com.beykus.beygram.kmp.storage.StorageAndSessionsGateway
 import com.beykus.beygram.kmp.voicerecorder.RecordedVoiceNote
 import com.beykus.beygram.kmp.voicerecorder.TdVoiceNoteSender
 import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
+import com.beykus.beygram.kmp.notifications.NotificationPresentation
+import com.beykus.beygram.kmp.notifications.NotificationsController
+import com.beykus.beygram.kmp.notifications.NotificationsState
+import com.beykus.beygram.kmp.notifications.TdNotificationsController
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -39,7 +43,7 @@ class TdGateway internal constructor(
     private val databaseDirectory: String,
     native: TdLib,
     private val ghostController: GhostModeController = GhostModeController(),
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     constructor(databaseDirectory: String, ghostController: GhostModeController) : this(databaseDirectory, NativeTdLib, ghostController)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -93,6 +97,9 @@ class TdGateway internal constructor(
             issuedMedia.update { refs -> refs.filterNot { it.chatId == chat.id }.toSet() }
             downloads.disallow(chat.id)
         }
+    }
+    private val notificationsController = TdNotificationsController(td, lifetime, ::rememberChat) {
+        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
     }
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
@@ -224,6 +231,7 @@ class TdGateway internal constructor(
                 }
                 foldersController.handleUpdate(update)
                 stickerAndVideoNoteController.handleUpdate(update)
+                notificationsController.handleUpdate(update)
             }
         }
         // Chat Memory archive keeps nothing while both preservation switches are off.
@@ -508,6 +516,17 @@ class TdGateway internal constructor(
     val storageAndSessions: StorageAndSessionsGateway by lazy {
         StorageAndSessionsGateway(databaseDirectory) { fn -> td.send(fn) }
     }
+
+    override val notificationsState: StateFlow<NotificationsState>
+        get() = notificationsController.notificationsState
+    override val notificationPresentation: StateFlow<NotificationPresentation>
+        get() = notificationsController.notificationPresentation
+    override fun updatePresentation(presentation: NotificationPresentation) =
+        notificationsController.updatePresentation(presentation)
+    override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int) =
+        notificationsController.dismissNotificationGroup(groupId, maxId)
+    override suspend fun replyFromNotification(chatId: Long, text: String, replyToMessageId: Long, topicId: Long) =
+        notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
