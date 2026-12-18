@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.beykus.beygram.kmp.DocumentChooser
+import com.beykus.beygram.kmp.DocumentError
+import com.beykus.beygram.kmp.DocumentSelectionException
 import com.beykus.beygram.kmp.LocalDocument
 import java.io.File
 import java.io.IOException
@@ -62,7 +64,7 @@ private suspend fun stageDocument(context: Context, uri: Uri): LocalDocument = w
         val root = File(context.cacheDir,"kmp-outbox")
         if (!root.isDirectory && !root.mkdir()) throw IOException("Could not create outbox")
         val allowed = (MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length)).coerceAtMost(MAX_DOCUMENT)
-        if (allowed < 1) throw IOException("No space in test-build outbox")
+        if (allowed < 1) throw DocumentSelectionException(DocumentError.OutboxFull)
         val folder = File(root,UUID.randomUUID().toString())
         if (!folder.mkdir()) throw IOException("Could not open staging directory")
         try {
@@ -77,12 +79,13 @@ private suspend fun stageDocument(context: Context, uri: Uri): LocalDocument = w
                         val n = read.read(buffer)
                         if (n < 0) break
                         total += n
-                        if (total > allowed) throw IOException("Document exceeds private outbox budget")
+                        if (total > allowed) throw DocumentSelectionException(
+                            if (allowed == MAX_DOCUMENT) DocumentError.TooLarge else DocumentError.OutboxFull)
                         write.write(buffer,0,n)
                     }
                 }
             }
-            if (total == 0L) throw IOException("Document is empty")
+            if (total == 0L) throw DocumentSelectionException(DocumentError.Empty)
             LocalDocument(target.absolutePath,name) { folder.deleteRecursively() }
         } catch (e: Exception) {
             folder.deleteRecursively()

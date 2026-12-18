@@ -41,6 +41,7 @@ compose.desktop.application {
         targetFormats(TargetFormat.Msi)
         packageName = "BeyGram-KMP"
         packageVersion = "0.1.0"
+        windows { console = true }
         // createDistributable makes the portable app image without building an MSI or requiring WiX.
         modules("java.desktop", "java.logging", "java.net.http", "java.naming", "java.management", "jdk.unsupported", "jdk.crypto.ec")
     }

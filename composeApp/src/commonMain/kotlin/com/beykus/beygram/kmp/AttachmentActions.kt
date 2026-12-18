@@ -16,6 +16,8 @@ class LocalDocument(internal val path: String, val displayName: String, private 
     override fun toString(): String = "LocalDocument(redacted)"
 }
 fun interface DocumentChooser { suspend fun choose(): LocalDocument? }
+enum class DocumentError { Empty, TooLarge, OutboxFull }
+class DocumentSelectionException(val reason: DocumentError) : Exception("Could not prepare attachment")
 
 @Composable
 internal fun AttachmentActions(
@@ -44,7 +46,14 @@ internal fun AttachmentActions(
                     scope.launch {
                         try { document = chooser.choose(); attempted = false }
                         catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { error = "Could not read the selected file. Try a readable file up to 32 MB." }
+                        catch (e: DocumentSelectionException) {
+                            error = when (e.reason) {
+                                DocumentError.Empty -> "The file is empty."
+                                DocumentError.TooLarge -> "This test build supports files up to 32 MB."
+                                DocumentError.OutboxFull -> "Android’s attachment cache is full. Check pending uploads before clearing it."
+                            }
+                        }
+                        catch (_: Exception) { error = "Could not read the selected file. Choose it again." }
                         finally { pending = false }
                     }
                 }

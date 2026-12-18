@@ -13,17 +13,20 @@ Expand-Archive -LiteralPath $zip -DestinationPath $extracted
 $launchers = @(Get-ChildItem $extracted -Recurse -File -Filter 'BeyGram-KMP.exe')
 if ($launchers.Count -ne 1) { throw "Expected exactly one launcher in the portable archive" }
 $report = Join-Path $extracted 'startup-proof.txt'
+$stdout = Join-Path $extracted 'launcher-out.txt'
+$stderr = Join-Path $extracted 'launcher-error.txt'
 # Do not let the launcher find the system (CI) JDK via PATH or JAVA_HOME.
 $git = (Get-Command git -CommandType Application).Source
 $env:JAVA_HOME = ''
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-$p = Start-Process -FilePath $launchers[0].FullName -WorkingDirectory $extracted -PassThru -ArgumentList @('--smoke', ('"--smoke-report=' + $report + '"'))
+$p = Start-Process -FilePath $launchers[0].FullName -WorkingDirectory $extracted -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @('--smoke', ('"--smoke-report=' + $report + '"'))
 if (!$p.WaitForExit(95000)) {
     Stop-Process -Id $p.Id
     throw "Portable smoke did not exit in time"
 }
 if ($p.ExitCode -ne 0 -or !(Test-Path $report) -or (Get-Content -Raw $report) -ne 'window-visible; TDLib=1.8.71') {
-    throw "Portable app-image did not confirm mounted UI and native TDLib 1.8.71"
+    Get-Content -LiteralPath $stdout,$stderr -ErrorAction SilentlyContinue
+    throw "Portable launcher exit=$($p.ExitCode); smoke-report-present=$(Test-Path $report)"
 }
 & $git rev-parse HEAD | Set-Content -Encoding ascii (Join-Path $out.FullName 'BUILD-COMMIT.txt')
 Copy-Item docs/portable-builds.md (Join-Path $out.FullName 'SETUP.md')
