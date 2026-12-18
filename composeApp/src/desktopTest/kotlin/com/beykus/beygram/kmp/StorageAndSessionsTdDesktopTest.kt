@@ -261,31 +261,30 @@ class StorageAndSessionsTdDesktopTest {
 
     companion object {
         private fun testTdSession(
-        id: Long,
-        current: Boolean,
-        unconfirmed: Boolean,
-        lastActive: Int,
-        type: io.xbot.tdlib.api.SessionDeviceType,
-    ) = Session(
-        id = id,
-        isCurrent = current,
-        isPasswordPending = false,
-        isUnconfirmed = unconfirmed,
-        canAcceptSecretChats = true,
-        canAcceptCalls = true,
-        deviceType = type,
-        apiId = 1,
-        applicationName = "BeyGram",
-        applicationVersion = "2.1",
-        isOfficialApplication = true,
-        deviceModel = "Device-$id",
-        platform = "OS",
-        systemVersion = "1.0",
-        logInDate = 1_700_000_000,
-        lastActiveDate = lastActive,
-        ipAddress = "198.51.100.1",
-        location = "Earth",
-    )
+            id: Long,
+            current: Boolean,
+            unconfirmed: Boolean,
+            lastActive: Int,
+            type: io.xbot.tdlib.api.SessionDeviceType,
+        ) = Session(
+            id = id,
+            isCurrent = current,
+            isPasswordPending = false,
+            isUnconfirmed = unconfirmed,
+            canAcceptSecretChats = true,
+            canAcceptCalls = true,
+            deviceType = type,
+            apiId = 1,
+            applicationName = "BeyGram",
+            applicationVersion = "2.1",
+            isOfficialApplication = true,
+            deviceModel = "Device-$id",
+            platform = "OS",
+            systemVersion = "1.0",
+            logInDate = 1_700_000_000,
+            lastActiveDate = lastActive,
+            ipAddress = "198.51.100.1",
+            location = "Earth",
+        )
     }
 }
-

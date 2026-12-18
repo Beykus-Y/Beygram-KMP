@@ -34,8 +34,7 @@ enum class RevocationState {
     TakingLonger,
     Verified,
     TargetUnavailable,
-    AwaitingVerification,
-    ;
+    AwaitingVerification;
 
     val inFlight: Boolean
         get() = this == CheckingTarget || this == Sent || this == TakingLonger

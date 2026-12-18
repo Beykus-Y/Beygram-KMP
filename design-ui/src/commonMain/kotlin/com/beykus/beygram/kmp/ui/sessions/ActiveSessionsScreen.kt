@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -213,6 +212,7 @@ fun ActiveSessionsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(target.title, fontWeight = FontWeight.SemiBold)
                     if (target.subtitle.isNotBlank()) Text(target.subtitle)
+                    if (target.activityText.isNotBlank()) Text(target.activityText, color = p.muted)
                     Text(labels.terminateWarning)
                 }
             },
