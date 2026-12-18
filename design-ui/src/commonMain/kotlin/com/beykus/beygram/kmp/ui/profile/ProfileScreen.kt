@@ -1,6 +1,5 @@
 package com.beykus.beygram.kmp.ui.profile
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,19 +14,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.beykus.beygram.kmp.ui.LocalChatMediaLoader
-import com.beykus.beygram.kmp.ui.UiChatMedia
 import com.beykus.beygram.kmp.ui.UiMediaRef
-import com.beykus.beygram.kmp.ui.UiMediaState
 import com.beykus.beygram.kmp.ui.WorkspaceAvatar
 import com.beykus.beygram.kmp.ui.workspacePalette
-import kotlinx.coroutines.flow.collect
 
 enum class UiProfileKind { Person, Bot, Group, Channel, Secret }
 
@@ -54,7 +48,6 @@ data class UiSharedMediaItem(
     val title: String,
     val subtitle: String = "",
     val text: String = "",
-    val media: UiChatMedia? = null,
     val url: String? = null,
     val isAudio: Boolean = false,
     val dateSeconds: Int = 0,
@@ -96,11 +89,30 @@ fun ProfileScreen(
     onBack: () -> Unit = {},
     onTabSelected: (UiSharedMediaTab) -> Unit = {},
     onLoadMore: () -> Unit = {},
-    onMemberClick: (UiProfileMember) -> Unit = {},
-    onItemClick: (UiSharedMediaItem) -> Unit = {},
+    onMemberClick: ((UiProfileMember) -> Unit)? = null,
+    onItemClick: ((UiSharedMediaItem) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onOpenHttpsLink: ((String) -> Unit)? = null,
 ) {
     val p = workspacePalette.current
+    var pendingLink by remember(profile.chatId, selectedTab) { mutableStateOf<String?>(null) }
+    val confirmLink = pendingLink?.takeIf { target ->
+        onOpenHttpsLink != null && tabState.items.any { verifiedProfileHttps(it.url) == target }
+    }
+    if (confirmLink != null) {
+        AlertDialog(
+            onDismissRequest = { pendingLink = null },
+            title = { Text("Open external website?") },
+            text = { Text(confirmLink.substringAfter("https://").substringBefore('/').substringBefore('?').substringBefore('#')) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingLink = null
+                    onOpenHttpsLink?.invoke(confirmLink)
+                }) { Text("Open website") }
+            },
+            dismissButton = { TextButton(onClick = { pendingLink = null }) { Text("Cancel") } },
+        )
+    }
     Column(modifier.fillMaxSize().background(p.background)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
@@ -125,31 +137,27 @@ fun ProfileScreen(
             }
             when (selectedTab) {
                 UiSharedMediaTab.Media -> {
-                    if (tabState.items.isNotEmpty()) {
-                        item(key = "media-grid") {
-                            Column(Modifier.padding(horizontal = 12.dp)) {
-                                val rows = tabState.items.chunked(3)
-                                rows.forEach { row ->
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        row.forEach { item ->
-                                            Box(Modifier.weight(1f)) {
-                                                SharedMediaPhotoCell(item, p.surface, onItemClick)
-                                            }
-                                        }
-                                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                                    }
+                    items(tabState.items.chunked(3), key = { "media-${it.first().messageId}" }) { row ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            row.forEach { item ->
+                                Box(Modifier.weight(1f)) {
+                                    SharedMediaPhotoCell(item, p.surface, onItemClick)
                                 }
                             }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
                 else -> items(tabState.items, key = { it.messageId }) { item ->
                     when (selectedTab) {
                         UiSharedMediaTab.Files, UiSharedMediaTab.Music, UiSharedMediaTab.Links ->
-                            SharedMediaListRow(item, selectedTab, onItemClick)
+                            SharedMediaListRow(
+                                item, selectedTab, onItemClick,
+                                if (onOpenHttpsLink != null) ({ target -> pendingLink = target }) else null,
+                            )
                         else -> Unit
                     }
                 }
@@ -162,7 +170,7 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun ProfileHeader(profile: UiProfile, onMemberClick: (UiProfileMember) -> Unit) {
+private fun ProfileHeader(profile: UiProfile, onMemberClick: ((UiProfileMember) -> Unit)?) {
     val p = workspacePalette.current
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -190,7 +198,6 @@ private fun ProfileHeader(profile: UiProfile, onMemberClick: (UiProfileMember) -
         }
         val stats = buildList {
             profile.memberCount?.let { add("$it members") }
-            profile.administratorCount?.takeIf { it > 0 }?.let { add("$it admins") }
         }
         if (stats.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
@@ -210,7 +217,7 @@ private fun ProfileHeader(profile: UiProfile, onMemberClick: (UiProfileMember) -
             )
         }
         val isGroup = profile.kind == UiProfileKind.Group || profile.kind == UiProfileKind.Channel
-        if (isGroup && profile.members.isNotEmpty()) {
+        if (isGroup && profile.canListMembers && profile.members.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
             Text(
                 "Members",
@@ -226,7 +233,9 @@ private fun ProfileHeader(profile: UiProfile, onMemberClick: (UiProfileMember) -
                 profile.members.forEach { member ->
                     Column(
                         Modifier.width(68.dp).clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Button) { onMemberClick(member) }
+                            .then(if (onMemberClick != null) Modifier.clickable(role = Role.Button) {
+                                onMemberClick(member)
+                            } else Modifier)
                             .padding(vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -301,37 +310,22 @@ private fun SharedMediaTabs(
 private fun SharedMediaPhotoCell(
     item: UiSharedMediaItem,
     surface: androidx.compose.ui.graphics.Color,
-    onItemClick: (UiSharedMediaItem) -> Unit,
+    onItemClick: ((UiSharedMediaItem) -> Unit)?,
 ) {
     val p = workspacePalette.current
-    val ref = item.media?.thumbnail ?: item.media?.file
-    val loader = LocalChatMediaLoader.current
-    val bitmap = key(ref, loader) {
-        produceState<UiMediaState?>(null) {
-            if (ref != null && ref.allowed && loader != null) {
-                loader.load(ref).collect { value = it }
-            }
-        }.value
-    }.let { (it as? UiMediaState.Cached)?.image }
+    val label = if (item.title == "Video") "Video in chat" else "Photo in chat"
     Box(
         Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .clip(RoundedCornerShape(10.dp))
             .background(surface)
-            .clickable(role = Role.Button) { onItemClick(item) },
+            .then(if (onItemClick != null) Modifier.clickable(role = Role.Button) {
+                onItemClick(item)
+            } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = item.title,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Text("Photo", color = p.muted, style = MaterialTheme.typography.labelSmall)
-        }
+        Text(label, color = p.muted, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -339,9 +333,16 @@ private fun SharedMediaPhotoCell(
 private fun SharedMediaListRow(
     item: UiSharedMediaItem,
     tab: UiSharedMediaTab,
-    onItemClick: (UiSharedMediaItem) -> Unit,
+    onItemClick: ((UiSharedMediaItem) -> Unit)?,
+    onReviewLink: ((String) -> Unit)?,
 ) {
     val p = workspacePalette.current
+    val url = verifiedProfileHttps(item.url)
+    val action: (() -> Unit)? = when {
+        tab == UiSharedMediaTab.Links && url != null && onReviewLink != null -> ({ onReviewLink(url) })
+        onItemClick != null -> ({ onItemClick(item) })
+        else -> null
+    }
     val lead = when (tab) {
         UiSharedMediaTab.Music -> "♫"
         UiSharedMediaTab.Links -> "🔗"
@@ -350,7 +351,7 @@ private fun SharedMediaListRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button) { onItemClick(item) }
+            .then(if (action != null) Modifier.clickable(role = Role.Button, onClick = action) else Modifier)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -401,12 +402,31 @@ private fun SharedMediaFooter(
             state.loading || state.loadingMore -> {
                 CircularProgressIndicator(Modifier.size(24.dp), color = p.accent)
             }
-            state.items.isEmpty() -> {
-                Text("Nothing here yet", color = p.muted, style = MaterialTheme.typography.bodyMedium)
-            }
             state.hasMore -> {
                 TextButton(onClick = onLoadMore) { Text("Load more", color = p.accent) }
+            }
+            state.items.isEmpty() -> {
+                Text("Nothing available to show", color = p.muted, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
 }
+
+/** Conservative cross-platform validator; the OS/browser resolves only after an explicit confirmation. */
+fun verifiedProfileHttps(raw: String?): String? {
+    val target = raw?.takeIf { it.length in 12..2048 } ?: return null
+    if (!target.startsWith("https://") || target.any { it !in '!'..'~' || it in "\\<>\"`" }) return null
+    val authority = target.substringAfter("https://").takeWhile { it != '/' && it != '?' && it != '#' }
+    if (authority.length > 253 || authority.any { it == ':' || it == '@' || it == '%' }) return null
+    val labels = authority.split('.')
+    if (labels.size < 2 || labels.any { !profileDnsLabel.matches(it) } ||
+        !labels.last().any { it in 'a'..'z' || it in 'A'..'Z' } ||
+        labels.last().lowercase() in setOf("local", "localhost", "internal", "onion")
+    ) return null
+    val encoded = profilePercentEscape.replace(target, "")
+    if ('%' in encoded) return null
+    return target
+}
+
+private val profileDnsLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+private val profilePercentEscape = Regex("%[0-9a-fA-F]{2}")

@@ -1,6 +1,12 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import com.beykus.beygram.kmp.profiles.ProfileGateway
 import com.beykus.beygram.kmp.profiles.ProfileInfo
+import com.beykus.beygram.kmp.ui.profile.ProfileScreen
+import com.beykus.beygram.kmp.ui.profile.verifiedProfileHttps
+import kotlinx.coroutines.CancellationException
 import com.beykus.beygram.kmp.profiles.ProfileKind
 import com.beykus.beygram.kmp.profiles.ProfileMember
 import com.beykus.beygram.kmp.profiles.ProfileMemberRole
@@ -95,7 +101,6 @@ fun SharedMediaItem.toUiItem(): UiSharedMediaItem = UiSharedMediaItem(
     title = title,
     subtitle = subtitle,
     text = text,
-    media = media?.workspaceMedia(),
     url = url,
     isAudio = kind == SharedMediaKind.Music,
     dateSeconds = dateSeconds,
@@ -106,9 +111,85 @@ fun SharedMediaItem.toUiItem(): UiSharedMediaItem = UiSharedMediaItem(
  * Put [nextFromMessageId] in your screen state to request the next page with [ProfileGateway.sharedMedia].
  */
 fun SharedMediaPage.appendTo(current: UiSharedMediaTabState): UiSharedMediaTabState = current.copy(
-    items = (current.items + items.map { it.toUiItem() }).distinctBy { it.messageId },
+    items = (current.items + items.map { it.toUiItem() }).distinctBy { it.messageId }.take(200),
     loading = false,
     loadingMore = false,
     hasMore = hasMore,
     error = null,
 )
+
+/** Mount only for the currently visible profile and dispose on Back/logout. */
+@Composable
+fun ScopedProfileWorkspace(
+    gateway: ProfileGateway,
+    chatId: Long,
+    onBack: () -> Unit,
+    onOpenOriginalMessage: ((Long, Long) -> Unit)? = null,
+    onOpenHttpsLink: ((String) -> Unit)? = null,
+) {
+    val versions = remember(gateway, chatId) { gateway.revision(chatId) }
+    val version by versions.collectAsState(remember(gateway, chatId) { gateway.currentRevision(chatId) })
+    key(gateway, chatId, version) {
+        var profile by remember { mutableStateOf<UiProfile?>(null) }
+        var unavailable by remember { mutableStateOf(false) }
+        var tab by remember { mutableStateOf(UiSharedMediaTab.Media) }
+        fun isCurrent() = gateway.currentRevision(chatId) == version
+        LaunchedEffect(gateway, chatId) {
+            profile = try {
+                gateway.chatProfile(chatId).toUiProfile().takeIf { isCurrent() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                unavailable = true
+                null
+            }
+        }
+        val visible = profile
+        if (visible == null) {
+            androidx.compose.foundation.layout.Column {
+                androidx.compose.material3.TextButton(onClick = onBack) { Text("Back") }
+                Text(if (unavailable) "Profile unavailable" else "Loading profile…")
+            }
+        } else key(tab) {
+            var page by remember { mutableStateOf(UiSharedMediaTabState(loading = true)) }
+            var cursor by remember { mutableStateOf(0L) }
+            var pages by remember { mutableIntStateOf(0) }
+            var request by remember { mutableIntStateOf(0) }
+            LaunchedEffect(request) {
+                page = page.copy(loading = pages == 0, loadingMore = pages > 0, error = null)
+                try {
+                    val response = gateway.sharedMedia(chatId, tab.toSharedMediaKind(), cursor)
+                    if (isCurrent()) {
+                        pages += 1
+                        cursor = response.nextFromMessageId
+                        page = response.appendTo(page).let {
+                            it.copy(hasMore = it.hasMore && pages < 8 && it.items.size < 200)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (isCurrent()) page = page.copy(
+                        loading = false, loadingMore = false,
+                        error = "Shared items are unavailable. Try again.",
+                    )
+                }
+            }
+            ProfileScreen(
+                visible, tab, page, onBack, { tab = it },
+                onLoadMore = {
+                    if (isCurrent() && !page.loading && !page.loadingMore) {
+                        page = page.copy(loadingMore = true, error = null)
+                        request += 1
+                    }
+                },
+                onItemClick = onOpenOriginalMessage?.let { open ->
+                    { item -> if (isCurrent() && page.items.any { it == item }) open(chatId, item.messageId) }
+                },
+                onOpenHttpsLink = onOpenHttpsLink?.let { open ->
+                    { target -> if (isCurrent() && page.items.any { verifiedProfileHttps(it.url) == target }) open(target) }
+                },
+            )
+        }
+    }
+}

@@ -1,55 +1,27 @@
-# Profiles and shared media
+# Chat profiles and shared items
 
-Isolated layer for the profile screen and chat shared media.
+This branch is the safety companion to #25, not an app-entry merge. Mount `ScopedProfileWorkspace`
+only for the visible profile. Back must dispose it, and account/chat revision changes discard the
+prior profile, pending external confirmation and all tab results. The staged integration may
+supply callbacks to open the **original message** and explicitly confirmed HTTPS URLs.
+With no callbacks the rows are informational, not dead link/play buttons. No local paths, new
+download grants, browser calls, or background file loads are issued by profile tabs.
 
-## Gateway (`composeApp`, commonMain)
+The gateway requires an authorized account and an exact TDLib chat match. Shared media and counts
+are withheld for unknown, secret, or protected chat scopes. Folder/group members require a fresh
+TDLib visibility decision, including `canGetMembers` and `hasHiddenMembers` for supergroups.
+No member photo download is granted through the profile path; only the chat's standard avatar
+may use its existing safe loader. Media results are clipped, bounded and omit foreign-chat,
+non-saveable, restricted, ephemeral, spoiler, edited/deleted and unspecified message kinds.
+Edited results stay withheld conservatively during their tracked revision; existing chat history
+and its ordinary viewer are unchanged. Raw TDLib counts may include unrendered entries, so the
+scoped live screen does not display them as counts of eligible previews.
 
-Package `com.beykus.beygram.kmp.profiles`:
+Links are only TDLib URL entities parsing as conservative HTTPS DNS names, with no userinfo,
+special scheme, custom port, numeric hosts or password-like URLs. The UI shows the verified
+host in a confirmation dialog before any external callback; it neither resolves nor opens a URL
+by itself. A Safe HTTPS decision is syntactic, not an endorsement of the destination.
 
-- `ProfileGateway` — public contract:
-  - `chatProfile(chatId)` — loads a private user with `GetUser` + `GetUserFullInfo`, a basic group with
-    `GetBasicGroup` + `GetBasicGroupFullInfo`, or a supergroup/channel with `GetSupergroup` +
-    `GetSupergroupFullInfo`. Groups also get a member preview.
-  - `loadMembers(chatId, offset, limit)` — basic group members or `GetSupergroupMembers` (recent filter).
-  - `sharedMediaCounts(chatId)` — `GetChatMessageCount` for Photos/Videos, Files, Music, Links.
-  - `sharedMedia(chatId, kind, fromMessageId, limit)` — `SearchChatMessages` with
-    `SearchMessagesFilterPhotoAndVideo`, `SearchMessagesFilterDocument`,
-    `SearchMessagesFilterAudio` and `SearchMessagesFilterUrl`.
-- `TdProfileGateway` — internal TDLib adapter. Raw TDLib objects stay inside it.
-
-Entry point on the wrapper (one added function, no interface change):
-
-```kotlin
-val profiles = (gateway as TdGateway).profiles()
-```
-
-## UI (`design-ui`, commonMain)
-
-Package `com.beykus.beygram.kmp.ui.profile`:
-
-- `ProfileScreen(profile, selectedTab, tabState, onBack, onTabSelected, onLoadMore, onMemberClick, onItemClick)`
-  shows the avatar, name, status / members / admins line, `@username`, bio, member preview for groups,
-  and tabs for Shared Media: photo grid (`Media`), files list (`Files`), audio list (`Music`), links list (`Links`).
-- UI models: `UiProfile`, `UiProfileMember`, `UiSharedMediaTab`, `UiSharedMediaItem`, `UiSharedMediaTabState`.
-
-## Bridge helpers (`composeApp`, commonMain)
-
-File `ProfileWorkspace.kt`:
-
-- `ProfileInfo.toUiProfile()`
-- `ProfileMember.toUiMember()`
-- `SharedMediaCounts.toUiCounts()`
-- `UiSharedMediaTab.toSharedMediaKind()` / `SharedMediaKind.toUiTab()`
-- `SharedMediaPage.appendTo(tabState)`
-
-## Integration points in the main UI
-
-1. Add an `onOpenProfile` callback to the chat header. On click, load `profiles.chatProfile(chatId)`,
-   map it with `toUiProfile()` and `sharedMediaCounts().toUiCounts()`, then show `ProfileScreen`.
-2. For tabs, call `profiles.sharedMedia(chatId, tab.toSharedMediaKind(), fromMessageId)`, map the
-   page with `appendTo(tabState)` and store `page.nextFromMessageId` to load the next page on
-   `onLoadMore`. Re-request the first page when the user switches tabs.
-3. `onMemberClick` can open the member's user profile via `profiles.chatProfile(memberChatId)` or the
-   existing navigation callback. `onItemClick` can jump to `messageId` in the chat feed.
-4. Avatars and photo previews use the existing `LocalChatMediaLoader`; the profile gateway issues
-   media refs through the same media allowlist as the chat feed.
+Verification here is credential-free, with typed TDLib fixture and existing Android/Desktop
+smoke. No user chats, real group membership, live device, desktop installer or external browser
+was accessed for this branch.

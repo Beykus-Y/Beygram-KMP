@@ -1,7 +1,7 @@
 package com.beykus.beygram.kmp.profiles
 
 import com.beykus.beygram.kmp.ChatMediaRef
-import com.beykus.beygram.kmp.ChatMediaSummary
+import kotlinx.coroutines.flow.Flow
 
 enum class ProfileKind { Person, Bot, Group, Channel, Secret }
 
@@ -66,7 +66,6 @@ data class SharedMediaItem(
     val text: String = "",
     val subtitle: String = "",
     val dateSeconds: Int = 0,
-    val media: ChatMediaSummary? = null,
     val url: String? = null,
 )
 
@@ -81,7 +80,15 @@ data class SharedMediaPage(
  * Profile and shared media data for the profile screen.
  * Everything here comes from TDLib; raw TDLib objects stay inside the adapter.
  */
+data class ProfileRevision(val session: Long, val chat: Long, val groups: Long)
+
+internal class ProfileUnavailable : IllegalStateException("Profile is no longer available")
+
 interface ProfileGateway {
+    /** Use as a screen-state key; no previous rows can outlive a permission/session change. */
+    fun revision(chatId: Long): Flow<ProfileRevision>
+    fun currentRevision(chatId: Long): ProfileRevision
+
     /** Loads user, basic group or supergroup profile with full info and a member preview for groups. */
     suspend fun chatProfile(chatId: Long): ProfileInfo
 

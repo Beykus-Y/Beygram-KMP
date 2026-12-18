@@ -19,6 +19,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     private val mediaRevisions = MutableStateFlow<Map<Pair<Long, Long>, Long>>(emptyMap())
     private val deletedMedia = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
     private val mediaRevision = MutableStateFlow(0L)
+    private val profileAccess = com.beykus.beygram.kmp.profiles.ProfileAccessWindow()
     private val downloads = ChatMediaDownloads(lifetime, ::mediaAllowed,
         request = { ref -> td.send(DownloadFile(fileId = ref.fileId,
             priority = if (ref.kind == ChatMediaKind.Avatar || ref.kind == ChatMediaKind.Thumbnail) 4 else 16,
@@ -48,6 +49,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         if (deleted) deletedMedia.update { (it + keys).toList().takeLast(4096).toSet() }
         fun affected(ref: ChatMediaRef) = ref.chatId == chat && ref.messageId?.let(ids::contains) == true
         issuedMedia.update { refs -> refs.filterNot(::affected).toSet() }
+        profileAccess.invalidateChat(chat)
         downloads.invalidate(::affected)
     }
 
@@ -67,13 +69,19 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             td.updates.collect { update ->
                 when (update) {
                     is UpdateFile -> downloads.update(update.file.mediaEvent())
+                    is UpdateSupergroupFullInfo -> profileAccess.updateGroup(
+                        update.supergroupId,
+                        update.supergroupFullInfo.canGetMembers && !update.supergroupFullInfo.hasHiddenMembers,
+                    )
                     is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) {
                         revokedMediaChats.update { it + update.chatId }
+                        profileAccess.invalidateChat(update.chatId)
                         allowedChats.update { it + (update.chatId to false) }
                         issuedMedia.update { items -> items.filterNot { it.chatId == update.chatId }.toSet() }
                         downloads.disallow(update.chatId)
                     }
                     is UpdateAuthorizationState -> if (update.authorizationState !is AuthorizationStateReady) {
+                        profileAccess.reset()
                         revokedMediaChats.value = emptySet()
                         allowedChats.value = emptyMap()
                         issuedMedia.value = emptySet()
@@ -225,26 +233,21 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     /** Profiles and shared media for the profile screen. */
     fun profiles(): com.beykus.beygram.kmp.profiles.ProfileGateway = com.beykus.beygram.kmp.profiles.TdProfileGateway(
         td = td,
-        onChatSeen = ::rememberChat,
-        avatarRef = ::profileAvatarRef,
-        scopeMedia = ::profileMediaSummary,
+        access = profileAccess,
+        allowChatMedia = { it !in revokedMediaChats.value },
+        canExposeMessage = { chat, message ->
+            val key = chat to message
+            key !in deletedMedia.value && key !in mediaRevisions.value
+        },
+        avatarRef = { chat ->
+            if (td.authorizationState.value is AuthorizationStateReady &&
+                chat.supportsAppMedia() && chat.id !in revokedMediaChats.value
+            ) {
+                rememberChat(chat)
+                issued(chat.avatarRef())
+            } else null
+        },
     )
-
-    private fun profileAvatarRef(chatId: Long, file: File?): ChatMediaRef? {
-        if (file == null || file.id <= 0) return null
-        val size = maxOf(file.size, file.expectedSize).takeIf { it > 0 }
-        val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
-        val permitted = allowed && canReadChatMediaFiles &&
-            (file.local.canBeDownloaded || file.local.isDownloadingCompleted)
-        return issued(ChatMediaRef(chatId, file.id, ChatMediaKind.Avatar, size, canDownload = permitted))
-    }
-
-    private fun profileMediaSummary(chatId: Long, message: Message): ChatMediaSummary? {
-        val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
-        val summary = message.mediaSummary(allowed) ?: return null
-        fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id))
-        return summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
-    }
 
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
