@@ -1,0 +1,102 @@
+name: iOS unsigned IPA and host checks
+on:
+  pull_request:
+    paths:
+      - 'iosApp/**'
+      - '**/src/iosMain/**'
+      - '**/src/commonMain/**'
+      - '**/build.gradle.kts'
+      - '.github/workflows/ios-ipa.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'iosApp/**'
+      - '**/src/iosMain/**'
+      - '**/src/commonMain/**'
+      - '**/build.gradle.kts'
+      - '.github/workflows/ios-ipa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-ipa-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  apple:
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {job: unsigned-device-ipa, target: IosArm64, targetDir: iosArm64, sdk: iphoneos, config: Release}
+          - {job: offline-simulator, target: IosSimulatorArm64, targetDir: iosSimulatorArm64, sdk: iphonesimulator, config: Debug}
+    runs-on: macos-latest
+    timeout-minutes: 55
+    env:
+      BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
+    steps:
+      # No pull_request_target, signing identity, credential store or release publication.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {cache-read-only: true}
+      - name: Record input revision and build environment
+        run: |
+          git rev-parse HEAD
+          xcodebuild -version
+          xcrun --sdk ${{ matrix.sdk }} --show-sdk-version
+      - name: Link Compose and TDLib for this platform
+        run: |
+          bash gradlew :composeApp:link${{ matrix.config }}Framework${{ matrix.target }} --stacktrace
+          folder="$PWD/composeApp/build/bin/${{ matrix.targetDir }}/$(echo '${{ matrix.config }}' | tr '[:upper:]' '[:lower:]')Framework"
+          test -s "$folder/BeyGramKmp.framework/BeyGramKmp"
+          printf 'KMP_FRAMEWORK_DIR=%s\n' "$folder" >> "$GITHUB_ENV"
+      - name: Build unsigned device host
+        if: matrix.sdk == 'iphoneos'
+        run: |
+          xcodebuild -project iosApp/BeyGram.xcodeproj -scheme BeyGram -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-build" \
+            "KMP_FRAMEWORK_DIR=$KMP_FRAMEWORK_DIR" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          bash iosApp/scripts/package-device.sh "$RUNNER_TEMP/ios-build/Build/Products/Release-iphoneos/BeyGram.app" "$RUNNER_TEMP/output"
+          git rev-parse HEAD > "$RUNNER_TEMP/output/REVISION"
+      - name: Upload unsigned IPA and integrity evidence
+        if: matrix.sdk == 'iphoneos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeyGram-unsigned-iphoneos-arm64
+          path: ${{ runner.temp }}/output/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Run real host and synthetic audio on a disposable simulator
+        if: matrix.sdk == 'iphonesimulator'
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; v=json.load(sys.stdin)["devices"]; candidates=[d for rt,ds in v.items() if ".iOS-" in rt for d in ds if d.get("isAvailable") and d["name"].startswith("iPhone")]; print(candidates[-1]["udid"])')"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcodebuild -project iosApp/BeyGram.xcodeproj -scheme BeyGram -configuration Debug \
+            -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/sim-build" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/BeyGramOffline.xcresult" "KMP_FRAMEWORK_DIR=$KMP_FRAMEWORK_DIR" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO test
+      - name: Preserve simulator test summary and full-screen evidence
+        if: always() && matrix.sdk == 'iphonesimulator'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/BeyGramOffline.xcresult"
+          test -d "$bundle" || exit 0
+          mkdir -p "$RUNNER_TEMP/sim-evidence"
+          xcrun xcresulttool get test-results summary --path "$bundle" > "$RUNNER_TEMP/sim-evidence/tests.json"
+          xcrun xcresulttool export attachments --path "$bundle" --output-path "$RUNNER_TEMP/sim-evidence/attachments"
+          git rev-parse HEAD > "$RUNNER_TEMP/sim-evidence/REVISION"
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'iphonesimulator'
+        with:
+          name: BeyGram-offline-simulator-evidence
+          path: ${{ runner.temp }}/sim-evidence/
+          if-no-files-found: ignore
+          retention-days: 7

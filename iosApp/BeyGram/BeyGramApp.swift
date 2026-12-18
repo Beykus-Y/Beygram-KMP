@@ -5,7 +5,9 @@ import BeyGramKmp
 @MainActor
 final class AppSession: ObservableObject {
     let gateway: Telegram?
+    private let audio = AppleAudioHostBridge()
     init(fileManager: FileManager = .default) {
+        AppleAudioKt.installAppleAudio(host: audio)
         do {
             let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                               appropriateFor: nil, create: true)
@@ -43,10 +45,10 @@ struct BeyGramApp: App {
     var body: some Scene {
         WindowGroup {
             if let gateway = session.gateway {
-                // Compose already applies safeDrawing/IME. Edge-to-edge host passes UIKit safe-area
-                // information through rather than adding a second navigation-bar or keyboard inset.
+                // SwiftUI lays the view out in its safe container; Compose handles keyboard avoidance.
+                // Do not resize from both SwiftUI and Compose when the software keyboard appears.
                 WorkspaceController(gateway: gateway)
-                    .ignoresSafeArea(.all)
+                    .ignoresSafeArea(.keyboard)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "folder.badge.questionmark")
