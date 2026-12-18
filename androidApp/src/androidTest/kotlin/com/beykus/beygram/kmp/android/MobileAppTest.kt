@@ -22,6 +22,14 @@ class MobileAppTest {
         onNodeWithText("Play Afterglow").performClick()
         waitUntil(18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
         val instrument = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val clockBottom=onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().boundsInWindow.bottom
+            runOnIdle {
+                val decor=activity.window.decorView
+                val inset=decor.rootWindowInsets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                check(clockBottom <= decor.height-inset+1) { "The system navigation bar overlaps the music clock" }
+            }
+        }
         val shot = instrument.uiAutomation.takeScreenshot()
         requireNotNull(shot)
         java.io.File(instrument.targetContext.filesDir, "music-android.png").outputStream().use {

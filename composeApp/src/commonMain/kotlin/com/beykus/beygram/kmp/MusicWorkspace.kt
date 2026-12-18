@@ -95,7 +95,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
             TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music") }
             if(music) Text("MUSIC  /  BEYGRAM",Modifier.padding(12.dp),style=MaterialTheme.typography.caption)
@@ -110,12 +110,20 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         }
         if(s.title.isNotBlank()) Surface(elevation=4.dp) {
             Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton(onClick={ showMusic(true) },modifier=Modifier.weight(1f)) { Column {
-                    Text(s.title,maxLines=1,overflow=TextOverflow.Ellipsis)
-                    Text(if(s.error.isNotBlank()) "Playback unavailable" else s.artist,style=MaterialTheme.typography.caption,maxLines=1)
-                    Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),
-                        modifier=Modifier.testTag("musicClock"),style=MaterialTheme.typography.caption,maxLines=1)
-                } }
+                TextButton(onClick={ showMusic(true) },modifier=Modifier.weight(1f)) {
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Surface(shape=RoundedCornerShape(10.dp),color=MaterialTheme.colors.primary.copy(alpha=0.12f)) {
+                            Box(Modifier.size(36.dp),contentAlignment=androidx.compose.ui.Alignment.Center) { Text("♪",color=MaterialTheme.colors.primary) }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(s.title,color=MaterialTheme.colors.onSurface,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(if(s.error.isNotBlank()) "Playback unavailable" else s.artist,color=MaterialTheme.colors.onSurface.copy(alpha=0.75f),
+                                style=MaterialTheme.typography.caption,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),color=MaterialTheme.colors.onSurface.copy(alpha=0.75f),
+                                modifier=Modifier.testTag("musicClock"),style=MaterialTheme.typography.caption,maxLines=1)
+                        }
+                    }
+                }
                 if(s.error.isBlank()) TextButton(onClick=s::toggle,enabled=!s.busy&&!s.status.starting) { Text(if(s.busy||s.status.starting) "Loading…" else if(s.status.playing) "Pause" else "Resume") }
                 TextButton(onClick=s::stop) { Text("Close") }
             }
