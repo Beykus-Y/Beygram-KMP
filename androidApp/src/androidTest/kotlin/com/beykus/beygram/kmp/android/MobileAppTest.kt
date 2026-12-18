@@ -21,6 +21,13 @@ class MobileAppTest {
         onNodeWithText("Music").performClick()
         onNodeWithText("Play Afterglow").performClick()
         waitUntil(18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
+        val instrument = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val shot = instrument.uiAutomation.takeScreenshot()
+        requireNotNull(shot)
+        java.io.File(instrument.targetContext.filesDir, "music-android.png").outputStream().use {
+            check(shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+        }
+        shot.recycle()
         onNodeWithText("Back to BeyGram").performClick()
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
         onNodeWithText("Pause").performClick()
