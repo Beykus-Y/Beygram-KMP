@@ -1,0 +1,131 @@
+package com.beykus.beygram.kmp.music
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import io.ktor.utils.io.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.*
+
+sealed interface Lookup<out T> {
+    data class Found<T>(val value: T) : Lookup<T>
+    data object Missing : Lookup<Nothing>
+    data object Unauthorized : Lookup<Nothing>
+    data class Retry(val status: Int?, val retryAfter: String? = null) : Lookup<Nothing>
+    data class Invalid(val status: Int?) : Lookup<Nothing>
+}
+
+private inline fun <T> Lookup<JsonElement>.convert(parse: (JsonElement) -> T): Lookup<T> = when (this) {
+    is Lookup.Found -> try { Lookup.Found(parse(value)) } catch (_: IllegalArgumentException) { Lookup.Invalid(null) }
+    is Lookup.Missing -> this
+    is Lookup.Unauthorized -> this
+    is Lookup.Retry -> this
+    is Lookup.Invalid -> this
+}
+
+private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+private fun JsonElement.obj() = this as? JsonObject ?: throw IllegalArgumentException("Expected object")
+private fun JsonElement.array() = this as? JsonArray ?: throw IllegalArgumentException("Expected array")
+
+/** Supply a dedicated HTTP engine without logging credentials or default auth interceptors.
+ * Requests have fixed origins, disable redirects and never persist credentials or negative results.
+ * Returned strings are data, not resolved network destinations. Close the transport after use.
+ */
+class MusicTransport(client: HttpClient) {
+    private val http = client.config { followRedirects = false; expectSuccess = false }
+    fun close() = http.close()
+    internal suspend fun read(url: String, params: Map<String, String>, token: String? = null): Lookup<JsonElement> {
+        if (token != null && (token.isBlank() || token.any { it == '\n' || it == '\r' })) return Lookup.Unauthorized
+        return try {
+            http.prepareGet(url) {
+                accept(ContentType.Application.Json)
+                params.forEach { (k, v) -> parameter(k, v) }
+                if (token != null) header(HttpHeaders.Authorization, "OAuth $token")
+            }.execute { r ->
+                val status = r.status.value
+                when {
+                    status == 404 -> Lookup.Missing
+                    status == 401 || status == 403 -> Lookup.Unauthorized
+                    status == 408 || status == 429 || status in 500..599 -> Lookup.Retry(status, r.headers[HttpHeaders.RetryAfter])
+                    status !in 200..299 -> Lookup.Invalid(status)
+                    else -> {
+                        val max = 1_048_576
+                        if ((r.contentLength() ?: 0) > max) return@execute Lookup.Invalid(status)
+                        val data = ByteArray(max + 1)
+                        val ch = r.bodyAsChannel()
+                        var count = 0
+                        while (count < data.size) {
+                            val read = ch.readAvailable(data, count, minOf(8192, data.size - count))
+                            if (read < 0) break
+                            count += read
+                        }
+                        if (count > max) Lookup.Invalid(status)
+                        else try { Lookup.Found(Json.parseToJsonElement(data.decodeToString(0, count, throwOnInvalidSequence = true))) }
+                        catch (_: SerializationException) { Lookup.Invalid(status) }
+                        catch (_: IllegalArgumentException) { Lookup.Invalid(status) }
+                    }
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: io.ktor.utils.io.errors.IOException) { Lookup.Retry(null) }
+    }
+}
+
+fun interface MusicCatalog { suspend fun search(query: String): Lookup<List<Track>> }
+
+/** Token belongs to the host account. No client-secret extraction, scraping or discovery. */
+class YandexMusic(private val net: MusicTransport, private val token: suspend () -> String?) : MusicCatalog {
+    override suspend fun search(query: String): Lookup<List<Track>> {
+        val q = query.trim()
+        if (q.isEmpty()) return Lookup.Found(emptyList())
+        val auth = token() ?: return Lookup.Unauthorized
+        return net.read("https://api.music.yandex.net/search", mapOf("text" to q, "type" to "track", "page" to "0"), auth).convert { json ->
+            val result = json.obj()["result"] as? JsonObject ?: throw IllegalArgumentException("Missing result")
+            val tracks = result["tracks"] as? JsonObject
+            (tracks?.get("results")?.array() ?: JsonArray(emptyList())).mapNotNull { row ->
+                val o = row as? JsonObject ?: return@mapNotNull null
+                val id = o.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = o.str("title") ?: return@mapNotNull null
+                val artists = (o["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("name") }
+                Track(TrackId(Provider.YANDEX, id), title, artists.joinToString(", "), o.str("durationMs")?.toLongOrNull())
+            }
+        }
+    }
+}
+
+class SoundCloud(private val net: MusicTransport, private val token: suspend () -> String?) : MusicCatalog {
+    override suspend fun search(query: String): Lookup<List<Track>> {
+        val q = query.trim()
+        if (q.isEmpty()) return Lookup.Found(emptyList())
+        val auth = token() ?: return Lookup.Unauthorized
+        return net.read("https://api.soundcloud.com/tracks", mapOf("q" to q, "linked_partitioning" to "true", "limit" to "30"), auth).convert { json ->
+            val rows = if (json is JsonArray) json else (json.obj()["collection"] ?: throw IllegalArgumentException("Missing collection")).array()
+            rows.mapNotNull { row ->
+                val o = row as? JsonObject ?: return@mapNotNull null
+                val id = (o.str("urn") ?: o.str("id"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Track(TrackId(Provider.SOUNDCLOUD, id), o.str("title") ?: return@mapNotNull null,
+                    (o["user"] as? JsonObject)?.str("username").orEmpty(), o.str("duration")?.toLongOrNull())
+            }
+        }
+    }
+}
+
+/** Already-sanitized metadata admitted by the *host's existing* external metadata policy.
+ * Null means no HTTP request. The core neither changes toggles nor performs local recognition. */
+data class LyricsQuery(val track: String, val artist: String, val album: String?, val durationSeconds: Int?)
+data class Lyrics(val plain: String?, val synced: String?, val instrumental: Boolean)
+class LrcLib(private val net: MusicTransport) {
+    suspend fun lookup(permittedQuery: LyricsQuery?): Lookup<Lyrics> {
+        val q = permittedQuery ?: return Lookup.Unauthorized
+        if (q.track.isBlank() || q.artist.isBlank()) return Lookup.Invalid(null)
+        val params = mutableMapOf("track_name" to q.track, "artist_name" to q.artist)
+        q.album?.takeIf { it.isNotBlank() }?.let { params["album_name"] = it }
+        q.durationSeconds?.takeIf { it > 0 }?.let { params["duration"] = it.toString() }
+        return net.read("https://lrclib.net/api/get", params).convert {
+            val o = it.obj()
+            Lyrics(o.str("plainLyrics"), o.str("syncedLyrics"), o.str("instrumental") == "true")
+        }
+    }
+}
