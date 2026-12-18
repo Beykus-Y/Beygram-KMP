@@ -1,5 +1,9 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.stickers.RawMediaTransfer
+import com.beykus.beygram.kmp.stickers.RichMediaMessage
+import com.beykus.beygram.kmp.stickers.StickerAndVideoNoteGateway
+import com.beykus.beygram.kmp.stickers.TdStickerAndVideoNoteController
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -8,7 +12,8 @@ import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram, ChatMediaGateway {
+class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) :
+    Telegram, ChatMediaGateway, StickerAndVideoNoteGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val td = TdClient.create(native, lifetime)
@@ -25,6 +30,13 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             limit = ref.byteLimit.toLong() + 1, synchronous = false)).mediaEvent() },
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage) },
+    )
+    private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
+        databaseDirectory = databaseDirectory,
+        td = td,
+        scope = lifetime,
+        onChatRemembered = ::rememberChat,
+        onThumbnailIssued = ::issued,
     )
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
@@ -92,6 +104,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                     }
                     else -> Unit
                 }
+                stickerAndVideoNoteController.handleUpdate(update)
             }
         }
     }
@@ -222,6 +235,12 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             }
         }
     }
+    override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> =
+        stickerAndVideoNoteController.richMediaHistory(chatId, limit)
+
+    override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> =
+        stickerAndVideoNoteController.transferRawMedia(ref)
+
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
