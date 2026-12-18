@@ -13,7 +13,7 @@ private fun voiceFixture(): ByteArray = ChatVoiceNativeTest::class.java.getResou
 
 @OptIn(ExperimentalTestApi::class)
 class ChatVoiceNativeTest {
-    @Test fun packetDecodeProducesOriginalToneAndExactTrimmedLength() = runBlocking {
+    @Test fun packetDecodeProducesOriginalToneAndExactTrimmedLength(): Unit = runBlocking {
         val audio = decodeOggVoice(voiceFixture())
         assertEquals(1,audio.channels)
         assertEquals(5 * 48_000 * 2 + 19_200,audio.pcm.size)
