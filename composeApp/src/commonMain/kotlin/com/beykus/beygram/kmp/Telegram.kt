@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.ghost.GhostModeController
+import com.beykus.beygram.kmp.ghost.GhostRequestResult
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -12,8 +14,22 @@ enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupport
 data class ChatRow(val id: Long, val title: String, val avatar: ChatMediaRef? = null)
 /** Sent means TDLib accepted the message on the server, not delivery or read by the recipient. */
 enum class TextStatus { Sent, Pending, Failed }
-data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent, val media: ChatMediaSummary? = null,
-    val sentAtEpochSeconds: Long = 0, val outboxReadThrough: Long? = null, val contentRevision: Long = 0)
+data class TextRow(
+    val id: Long,
+    val body: String,
+    val outgoing: Boolean,
+    val status: TextStatus = TextStatus.Sent,
+    val media: ChatMediaSummary? = null,
+    val sentAtEpochSeconds: Long = 0,
+    val outboxReadThrough: Long? = null,
+    val contentRevision: Long = 0,
+    /** Ghost Mode archive: the other side deleted this message and the local archive keeps it on screen. */
+    val deleted: Boolean = false,
+    /** Ghost Mode archive: the message was edited; [body] is the current text. */
+    val edited: Boolean = false,
+    /** Ghost Mode archive: the first remembered text before edits, when edited versions are preserved. */
+    val originalBody: String? = null,
+)
 
 data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id),
     val nativeRowCount: Int = nativeIds.size)
@@ -40,6 +56,26 @@ interface Telegram : AutoCloseable {
     suspend fun send(chat: Long, text: String)
     /** Sends a user-selected document only after a distinct explicit send action. */
     suspend fun sendDocument(chat: Long, document: LocalDocument): Unit = throw UnsupportedOperationException("Documents unavailable")
+    /**
+     * Ghost Mode settings hook: the live controller backed by the TDLib gateway, or null for fixtures/gateways
+     * without privacy controls. Settings UI can collect [GhostModeController.state] and mutate it here.
+     */
+    val ghost: GhostModeController? get() = null
+    /**
+     * Privacy-safe typing signal: sends `SendChatAction` (or `ChatActionCancel` when [typing] is false) unless
+     * Ghost Mode hides typing for [chat]. Returns [GhostRequestResult.Suppressed] without contacting TDLib when blocked.
+     */
+    suspend fun sendTyping(chat: Long, typing: Boolean = true): GhostRequestResult = GhostRequestResult.Suppressed
+    /**
+     * Privacy-safe read receipt: sends `ViewMessages` for [ids] unless Ghost Mode hides read receipts for [chat].
+     * [forceRead] `true` is an explicit mark-as-read, `false` a passive history view. Returns [GhostRequestResult.Suppressed]
+     * when blocked.
+     */
+    suspend fun markRead(chat: Long, ids: List<Long>, forceRead: Boolean = true): GhostRequestResult = GhostRequestResult.Suppressed
+    /** Privacy-safe presence switch; `online=true` is refused while Ghost Mode hides online. */
+    suspend fun setOnline(online: Boolean): GhostRequestResult = GhostRequestResult.Suppressed
+    /** Privacy-safe content-open signal (`OpenMessageContent`), refused when Ghost Mode hides content opens. */
+    suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult = GhostRequestResult.Suppressed
     suspend fun shutdown()
 }
 
