@@ -4,8 +4,5 @@
     <receiver
         android:name="com.beykus.beygram.kmp.notifications.NotificationDismissReceiver"
         android:exported="false" />
-    <receiver
-        android:name="com.beykus.beygram.kmp.notifications.NotificationReplyReceiver"
-        android:exported="false" />
   </application>
 </manifest>

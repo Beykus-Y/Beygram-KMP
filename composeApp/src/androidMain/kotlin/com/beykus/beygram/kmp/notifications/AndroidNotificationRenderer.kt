@@ -6,43 +6,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
-import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
-import java.util.concurrent.ConcurrentHashMap
 
-internal fun accountNotificationTag(accountId: String, groupId: Int): String {
-    require(isValidNotificationAccountId(accountId))
-    return if (accountId == "legacy") "beygram_message_$groupId"
-    else "beygram_message_${accountId}_$groupId"
-}
-
-internal class AndroidNotificationRenderer(
-    private val context: Context,
-    private val preferences: AndroidNotificationPreferencesStore,
-    private val accountId: String = "legacy",
-) {
-    @Volatile
-    private var accountDisplayName: String = ""
-
-    fun updateAccountDisplayName(name: String) {
-        accountDisplayName = name.trim().take(80)
-    }
-
-    private val ownTagPrefix = if (accountId == "legacy") "beygram_message_"
-    else "beygram_message_${accountId}_"
-
-    private fun tag(id: Int) = accountNotificationTag(accountId, id)
-
+internal class AndroidNotificationRenderer(private val context: Context) {
+    private val prefix = "beygram_message_"
+    private fun tag(id: Int) = "$prefix$id"
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val compat = NotificationManagerCompat.from(context)
-    private val failedReplies = ConcurrentHashMap<Int, Int>()
-    private val postedTags = ConcurrentHashMap.newKeySet<String>()
+    private val handled = mutableMapOf<Int, Int>()
+    private val dismissed = mutableMapOf<Int, Int>()
+    private val postedTags = mutableSetOf<String>()
 
     init {
         channels(context)
@@ -52,36 +29,33 @@ internal class AndroidNotificationRenderer(
         state: NotificationsState,
         config: NotificationPreferences,
         presentation: NotificationPresentation,
-        authorized: Boolean,
+        sessionToken: String,
     ) {
-        if (!state.initialized && authorized) return
+        if (!state.initialized || state.session == null || !config.enabled) return
         val shown = mutableSetOf<String>()
         val smallIcon = resolveSmallIcon(context)
 
         for (group in state.groups) {
             val tag = tag(group.groupId)
             val maxId = group.notices.maxOfOrNull { it.id } ?: 0
-            val fresh = group.alertId > preferences.handled(group.groupId)
-            val failedAt = failedReplies[group.groupId]
-            if (failedAt != null && maxId > failedAt) failedReplies.remove(group.groupId)
-            val notices = group.notices.filter { it.id > preferences.dismissed(group.groupId) }
-            if (!authorized || !config.enabled || !canNotify(context) || notices.isEmpty() ||
+            if (group.groupId <= 0 || maxId <= 0) continue
+            val fresh = group.alertId > (handled[group.groupId] ?: 0)
+            val notices = group.notices.filter { it.id > (dismissed[group.groupId] ?: 0) }
+            if (!canNotify(context) || notices.isEmpty() ||
                 (presentation.foreground && group.chatId in presentation.openedChats)
             ) {
-                if (authorized) preferences.handled(group.groupId, maxId)
+                handled[group.groupId] = maxOf(handled[group.groupId] ?: 0, maxId)
                 continue
             }
 
-            val hideContent = NotificationPreviewPolicy.hideTitle(group.isSecret, group.metadataReady)
-            val hideSender = NotificationPreviewPolicy.hideSender(
-                group.isSecret, group.metadataReady, group.hasProtectedContent,
-            )
+            val hideContent = !config.previews || group.hasProtectedContent ||
+                NotificationPreviewPolicy.hideTitle(group.isSecret, group.metadataReady)
             val title = if (hideContent) "BeyGram" else group.title
             val style = NotificationCompat.MessagingStyle(
                 Person.Builder().setName("You").build()
             )
                 .setConversationTitle(title)
-                .setGroupConversation(group.isGroup)
+                .setGroupConversation(!hideContent && group.isGroup)
 
             notices.forEach { notice ->
                 val preview = !NotificationPreviewPolicy.hideText(
@@ -91,7 +65,7 @@ internal class AndroidNotificationRenderer(
                 style.addMessage(
                     if (preview) notice.text else "New message",
                     notice.dateSeconds * 1000L,
-                    Person.Builder().setName(if (hideSender) "Telegram" else notice.sender.ifBlank { title }).build(),
+                    Person.Builder().setName(if (!preview || hideContent) "Telegram" else notice.sender.ifBlank { "Telegram" }).build(),
                 )
             }
 
@@ -118,40 +92,20 @@ internal class AndroidNotificationRenderer(
                 .setShowWhen(true)
                 .setNumber(group.totalCount)
                 .setAutoCancel(true)
-                .setContentIntent(
-                    AndroidNotificationIntents.chat(
-                        context, group.chatId, group.groupId, maxId, latest.topicId, accountId,
-                    )
-                )
-                .setDeleteIntent(
-                    AndroidNotificationIntents.dismiss(context, group.groupId, maxId, accountId)
-                )
+                .setDeleteIntent(AndroidNotificationIntents.dismiss(context, sessionToken, group.groupId, maxId))
                 .setSilent(!fresh || group.isMuted || (group.archived && !config.archiveSound))
                 .setOnlyAlertOnce(!fresh)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
 
-            if (!hideContent) {
-                decodeAvatarBitmap(group.avatarBytes)?.let { bmp ->
-                    builder.setLargeIcon(bmp)
-                }
+            state.openTarget(state.session, group.groupId, maxId, group.chatId, latest.topicId)?.let { target ->
+                AndroidNotificationIntents.chat(context, sessionToken, target.chatId, group.groupId, maxId, target.topicId)
+                    ?.let(builder::setContentIntent)
             }
-
-            if (!hideContent && group.replyable) {
-                builder.addAction(
-                    replyAction(group.chatId, group.groupId, maxId, latest.messageId, latest.topicId)
-                )
-            }
-
-            val accountSubtitle = if (accountId == "legacy") null else accountDisplayName.ifBlank { accountId }
-            val replyFailed = if (failedReplies.containsKey(group.groupId)) "Reply failed" else null
-            val subtitle = listOfNotNull(accountSubtitle, replyFailed).joinToString(" · ")
-            if (subtitle.isNotBlank()) builder.setSubText(subtitle)
-
             val notification = builder.build()
             try {
                 compat.notify(tag, 0, notification)
                 postedTags.add(tag)
-                preferences.handled(group.groupId, maxId)
+                handled[group.groupId] = maxOf(handled[group.groupId] ?: 0, maxId)
             } catch (_: SecurityException) {
             } catch (_: RuntimeException) {
             }
@@ -168,57 +122,28 @@ internal class AndroidNotificationRenderer(
             postedTags.retainAll(shown)
             manager.activeNotifications
                 .filter {
-                    it.tag?.startsWith(ownTagPrefix) == true &&
-                        (accountId != "legacy" || it.tag?.removePrefix(ownTagPrefix)?.toIntOrNull() != null) &&
+                    owns(it.tag) &&
                         it.tag !in shown
                 }
                 .forEach { manager.cancel(it.tag, it.id) }
-            failedReplies.keys.filter { id -> state.groups.none { it.groupId == id } }.forEach { failedReplies.remove(it) }
+
         }
     }
 
-    fun cancelGroup(id: Int) {
+    private fun owns(value: String?): Boolean =
+        value?.startsWith(prefix) == true && value.removePrefix(prefix).toIntOrNull() != null
+
+    fun dismissLocal(id: Int, maxId: Int) {
+        dismissed[id] = maxOf(dismissed[id] ?: 0, maxId)
         manager.cancel(tag(id), 0)
-        failedReplies.remove(id)
+        postedTags.remove(tag(id))
     }
 
     fun cancelAllOwned() {
-        manager.activeNotifications
-            .filter {
-                it.tag?.startsWith(ownTagPrefix) == true &&
-                    (accountId != "legacy" || it.tag?.removePrefix(ownTagPrefix)?.toIntOrNull() != null)
-            }
-            .forEach { manager.cancel(it.tag, it.id) }
+        manager.activeNotifications.filter { owns(it.tag) }.forEach { manager.cancel(it.tag, it.id) }
         postedTags.clear()
-        failedReplies.clear()
-    }
-
-    fun markReplyFailed(id: Int, maxId: Int) {
-        failedReplies[id] = maxId
-    }
-
-    private fun replyAction(
-        chatId: Long,
-        groupId: Int,
-        maxId: Int,
-        replyToMessageId: Long,
-        topicId: Long,
-    ): NotificationCompat.Action = NotificationCompat.Action.Builder(
-        0,
-        "Reply",
-        AndroidNotificationIntents.reply(context, chatId, groupId, maxId, replyToMessageId, topicId, accountId),
-    )
-        .addRemoteInput(
-            RemoteInput.Builder(AndroidNotificationIntents.REPLY_TEXT)
-                .setLabel("Message")
-                .build()
-        )
-        .setAllowGeneratedReplies(false)
-        .build()
-
-    private fun decodeAvatarBitmap(bytes: ByteArray?): Bitmap? {
-        if (bytes == null || bytes.isEmpty()) return null
-        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        dismissed.clear()
+        handled.clear()
     }
 
     private fun resolveSmallIcon(context: Context): Int =

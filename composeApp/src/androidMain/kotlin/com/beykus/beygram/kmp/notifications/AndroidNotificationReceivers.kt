@@ -3,91 +3,68 @@ package com.beykus.beygram.kmp.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.RemoteInput
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 
-class AndroidNotificationRuntime private constructor(private val context: Context) {
+/** One process-bound publisher for the current single-account app. No persisted auth is trusted. */
+class AndroidNotificationRuntime private constructor(context: Context) {
     val preferences = AndroidNotificationPreferencesStore(context)
-    private val renderer = AndroidNotificationRenderer(context, preferences)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val secondaryPreferences = ConcurrentHashMap<String, AndroidNotificationPreferencesStore>()
-    private val invalidations = MutableStateFlow(0L)
+    private val renderer = AndroidNotificationRenderer(context)
 
-    @Volatile
-    private var controller: NotificationsController? = null
+    private data class Binding(
+        val owner: Any,
+        val controller: NotificationsController,
+        val session: NotificationSession,
+        val token: String = UUID.randomUUID().toString(),
+    )
 
-    fun preferencesForAccount(accountId: String): AndroidNotificationPreferencesStore =
-        if (accountId == "legacy") preferences
-        else secondaryPreferences.computeIfAbsent(accountId) {
-            AndroidNotificationPreferencesStore(context, it)
+    private var active: Binding? = null
+
+    @Synchronized
+    internal fun attach(owner: Any, controller: NotificationsController, session: NotificationSession) {
+        if (controller.notificationsState.value.session != session || session.generation <= 0 || session.userId <= 0) return
+        val binding = active
+        if (binding?.owner !== owner || binding.session != session || binding.controller !== controller) {
+            active = null
+            renderer.cancelAllOwned()
+            active = Binding(owner, controller, session)
         }
-
-    fun attachController(controller: NotificationsController) {
-        this.controller = controller
     }
 
-    fun render(
+    @Synchronized
+    internal fun detach(owner: Any) {
+        if (active?.owner !== owner) return
+        active = null
+        renderer.cancelAllOwned()
+    }
+
+    @Synchronized
+    internal fun render(
+        owner: Any,
+        controller: NotificationsController,
         state: NotificationsState,
         config: NotificationPreferences,
         presentation: NotificationPresentation,
-        authorized: Boolean,
     ) {
-        preferences.authorized = authorized
-        renderer.render(state, config, presentation, authorized)
+        val binding = active ?: return
+        if (!config.enabled || binding.owner !== owner || binding.controller !== controller ||
+            state.session != binding.session || controller.notificationsState.value.session != binding.session) return
+        renderer.render(state, config, presentation, binding.token)
     }
 
-    fun dismiss(accountId: String, groupId: Int, maxId: Int) {
-        if (!isValidNotificationAccountId(accountId) || groupId <= 0 || maxId <= 0) return
-        val prefs = preferencesForAccount(accountId)
-        prefs.dismiss(groupId, maxId)
-        renderer.cancelGroup(groupId)
-        invalidations.update { it + 1 }
-        val active = controller ?: return
-        scope.launch {
-            if (active.dismissNotificationGroup(groupId, maxId).isSuccess) {
-                prefs.acknowledge(groupId, maxId)
-            }
-        }
+    @Synchronized
+    internal fun open(token: String, chatId: Long, groupId: Int, maxId: Int, topicId: Long): NotificationOpenTarget? {
+        val binding = active?.takeIf { it.token == token } ?: return null
+        return binding.controller.notificationsState.value.openTarget(binding.session, groupId, maxId, chatId, topicId)
     }
 
-    fun reply(
-        accountId: String,
-        chatId: Long,
-        groupId: Int,
-        maxId: Int,
-        replyToMessageId: Long,
-        topicId: Long,
-        text: String,
-        session: String,
-        finished: () -> Unit,
-    ) {
-        scope.launch {
-            try {
-                if (chatId == 0L || groupId <= 0 || maxId <= 0 || text.isBlank()) return@launch
-                val prefs = preferencesForAccount(accountId)
-                if (!prefs.authorized || prefs.replyToken() != session) return@launch
-                val active = controller ?: return@launch
-                val res = active.replyFromNotification(chatId, text, replyToMessageId, topicId)
-                if (res.isSuccess) {
-                    dismiss(accountId, groupId, maxId)
-                } else {
-                    renderer.markReplyFailed(groupId, maxId)
-                    invalidations.update { it + 1 }
-                }
-            } finally {
-                finished()
-            }
-        }
-    }
-
-    fun cancelAll() {
-        renderer.cancelAllOwned()
+    @Synchronized
+    internal fun dismissLocal(token: String, groupId: Int, maxId: Int) {
+        val binding = active?.takeIf { it.token == token } ?: return
+        val current = binding.controller.notificationsState.value
+        if (current.session != binding.session) return
+        val valid = current.groups.singleOrNull { it.groupId == groupId }?.notices?.maxOfOrNull { it.id }
+        if (valid != maxId) return
+        renderer.dismissLocal(groupId, maxId)
     }
 
     companion object {
@@ -101,36 +78,9 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     }
 }
 
+/** Handles an immutable app-issued swipe token in this process only. Does not call TDLib. */
 class NotificationDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != AndroidNotificationIntents.DISMISS) return
-        val accountId = AndroidNotificationIntents.accountForDismissIntent(intent) ?: return
-        val group = intent.getIntExtra(AndroidNotificationIntents.GROUP_ID, 0)
-        val newest = intent.getIntExtra(AndroidNotificationIntents.MAX_ID, 0)
-        AndroidNotificationRuntime.get(context).dismiss(accountId, group, newest)
-    }
-}
-
-class NotificationReplyReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != AndroidNotificationIntents.REPLY) return
-        val accountId = AndroidNotificationIntents.replyAccount(intent) ?: return
-        val session = AndroidNotificationIntents.replySession(context, intent, accountId) ?: return
-        val text = RemoteInput.getResultsFromIntent(intent)
-            ?.getCharSequence(AndroidNotificationIntents.REPLY_TEXT)
-            ?.toString()
-            ?: ""
-        val pending = goAsync()
-        AndroidNotificationRuntime.get(context).reply(
-            accountId = accountId,
-            chatId = intent.getLongExtra(AndroidNotificationIntents.CHAT_ID, 0L),
-            groupId = intent.getIntExtra(AndroidNotificationIntents.GROUP_ID, 0),
-            maxId = intent.getIntExtra(AndroidNotificationIntents.MAX_ID, 0),
-            replyToMessageId = intent.getLongExtra(AndroidNotificationIntents.REPLY_TO, 0L),
-            topicId = intent.getLongExtra(AndroidNotificationIntents.TOPIC, 0L),
-            text = text,
-            session = session,
-            finished = { pending.finish() },
-        )
+        AndroidNotificationIntents.handleDismiss(context, intent)
     }
 }

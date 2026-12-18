@@ -34,6 +34,7 @@ class DesktopSystemTrayController(
     private var trayIcon: TrayIcon? = null
     private var installed = false
     private var lastUnread = -1
+    private var session: NotificationSession? = null
     private val isLinux = System.getProperty("os.name", "")
         .lowercase(Locale.ROOT)
         .contains("linux")
@@ -72,15 +73,20 @@ class DesktopSystemTrayController(
         }
     }
 
+    @Synchronized
     fun render(
         state: NotificationsState,
         preferences: NotificationPreferences,
         presentation: NotificationPresentation,
         authorized: Boolean,
     ) {
-        val unread = if (authorized) state.totalUnreadChats else 0
-        updateUnreadCount(unread)
-        if (!state.initialized && authorized) return
+        val current = state.session?.takeIf { authorized && preferences.enabled }
+        if (session != current) {
+            handledByGroup.clear()
+            session = current
+        }
+        updateUnreadCount(if (current != null) state.totalUnreadChats else 0)
+        if (current == null || !state.initialized) return
 
         for (group in state.groups) {
             val maxId = group.notices.maxOfOrNull { it.id } ?: 0
@@ -101,7 +107,8 @@ class DesktopSystemTrayController(
             if (!fresh) continue
 
             val latest = group.notices.last()
-            val hideTitle = NotificationPreviewPolicy.hideTitle(group.isSecret, group.metadataReady)
+            val hideTitle = !preferences.previews || group.hasProtectedContent ||
+                NotificationPreviewPolicy.hideTitle(group.isSecret, group.metadataReady)
             val hideSender = NotificationPreviewPolicy.hideSender(
                 group.isSecret, group.metadataReady, group.hasProtectedContent,
             )
@@ -133,8 +140,9 @@ class DesktopSystemTrayController(
         }
         if (isLinux) {
             val sent = runCatching {
-                ProcessBuilder("notify-send", "-a", labels.appName, title, body)
-                    .redirectErrorStream(true)
+                ProcessBuilder(notificationCommand(labels.appName, title, body))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
                 true
             }.getOrDefault(false)
@@ -151,9 +159,12 @@ class DesktopSystemTrayController(
 
     @Synchronized
     fun dispose() {
-        val icon = trayIcon ?: return
+        val icon = trayIcon
         trayIcon = null
         installed = false
+        session = null
+        handledByGroup.clear()
+        if (icon == null) return
         runCatching {
             if (SystemTray.isSupported()) SystemTray.getSystemTray().remove(icon)
         }
@@ -199,3 +210,11 @@ class DesktopSystemTrayController(
         }
     }
 }
+
+/** Fixed executable, no shell; text does not become an option, template or command. */
+internal fun notificationCommand(app: String, title: String, body: String): List<String> =
+    listOf("notify-send", "-a", app.take(80), "--", plainNotificationText(title, 160), plainNotificationText(body, 1024))
+
+private fun plainNotificationText(value: String, limit: Int): String =
+    value.take(limit).filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

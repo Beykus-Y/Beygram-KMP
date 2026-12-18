@@ -181,10 +181,10 @@ internal class TdNotificationsController(
     }
 
     private data class Lookups(val epoch: Long, val chats: List<Long>, val senders: List<Long>)
-    private fun resolveLocked(): Lookups {
+    private fun resolveLocked(includeChats: Boolean = true): Lookups {
         if (session == null) return Lookups(generation, emptyList(), emptyList())
-        val chatIds = groups.values.filterNot { it.isSecret }.map { it.chatId }.distinct()
-            .filter { it !in chats && resolvingChats.add(it) }
+        val chatIds = if (includeChats) groups.values.filterNot { it.isSecret }.map { it.chatId }.distinct()
+            .filter { it !in chats && resolvingChats.add(it) } else emptyList()
         val senderIds = groups.values.filter { hasKnownSafeChat(it) }.flatMap { it.notices }
             .mapNotNull { it.senderUserId?.takeIf { _ -> it.previewAllowed } }.distinct()
             .filter { it !in senderNames && resolvingSenders.add(it) }
@@ -202,7 +202,7 @@ internal class TdNotificationsController(
                     chats[id] = chat
                     onChatLoaded(chat)
                     publishLocked()
-                    val senders = resolveLocked().senders
+                    val senders = resolveLocked(includeChats = false).senders
                     Lookups(todo.epoch, emptyList(), senders)
                 }
                 launchLookups(next)

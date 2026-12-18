@@ -17,7 +17,7 @@ actual fun NotificationsWorkspaceHost(
     onOpenWindow: () -> Unit,
     onExitApplication: () -> Unit,
 ) {
-    val trayController = remember(onOpenWindow, onExitApplication) {
+    val trayController = remember(controller, onOpenWindow, onExitApplication) {
         DesktopSystemTrayController(
             onOpenWindow = onOpenWindow,
             onExitApplication = onExitApplication,
@@ -32,7 +32,7 @@ actual fun NotificationsWorkspaceHost(
     val state by controller.notificationsState.collectAsState()
     val presentation by controller.notificationPresentation.collectAsState()
 
-    LaunchedEffect(state, preferences, presentation, authorized) {
+    LaunchedEffect(controller, trayController, state, preferences, presentation, authorized) {
         trayController.render(
             state = state,
             preferences = preferences,
