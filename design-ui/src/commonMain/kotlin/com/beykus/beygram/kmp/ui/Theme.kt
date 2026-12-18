@@ -37,7 +37,7 @@ internal val workspaceStyle = staticCompositionLocalOf { BeyGramStyle.Material }
 @Composable
 fun BeyGramTheme(
     mode: BeyGramThemeMode = BeyGramThemeMode.System,
-    style: BeyGramStyle = BeyGramStyle.Material,
+    style: BeyGramStyle = BeyGramStyle.LiquidGlass,
     content: @Composable () -> Unit,
 ) {
     val dark = when (mode) {

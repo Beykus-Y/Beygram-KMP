@@ -1,0 +1,95 @@
+name: Hosted iOS framework
+on:
+  pull_request:
+    paths:
+      - 'composeApp/**'
+      - 'design-ui/**'
+      - '*.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/kmp-ios-framework.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'composeApp/**'
+      - 'design-ui/**'
+      - '*.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/kmp-ios-framework.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ios-framework-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Record Apple build environment
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - name: Link arm64 frameworks for Apple device and Simulator, including TDLib
+        run: bash gradlew :composeApp:linkDebugFrameworkIosArm64 :composeApp:linkDebugFrameworkIosSimulatorArm64 --stacktrace
+      - name: Verify framework architectures, ABI and linked TDLib symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in iosArm64 iosSimulatorArm64; do
+            framework="composeApp/build/bin/$target/debugFramework/BeyGramKmp.framework"
+            binary="$framework/BeyGramKmp"
+            test -s "$binary"
+            test -s "$framework/Headers/BeyGramKmp.h"
+            lipo "$binary" -verify_arch arm64
+            symbols="$(mktemp)"
+            xcrun nm "$binary" > "$symbols"
+            for sym in td_create_client_id td_receive td_send; do
+              grep -E "[[:space:]][TtSs][[:space:]]_${sym}$" "$symbols"
+            done
+            if grep -E '[[:space:]]U[[:space:]]+_td_' "$symbols"; then
+              echo "Unresolved TDLib symbol in $target" >&2
+              exit 1
+            fi
+            build="$(xcrun vtool -show-build "$binary")"
+            printf '%s\n' "$build"
+            expected=IOS
+            [[ "$target" != iosSimulatorArm64 ]] || expected=IOSSIMULATOR
+            grep -E "^[[:space:]]+platform[[:space:]]+${expected}[[:space:]]*$" <<< "$build"
+            shasum -a 256 "$binary"
+          done
+      - name: Keep build evidence (no signing or application install)
+        uses: actions/upload-artifact@v4
+        with:
+          name: beygram-kmp-debug-ios-frameworks
+          path: composeApp/build/bin/ios*/debugFramework/BeyGramKmp.framework
+          if-no-files-found: error
+          retention-days: 5
+  glass-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      SKIKO_RENDER_API: SOFTWARE
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run shared workspace and pixel regressions and compile Android fallback
+        run: xvfb-run -a bash gradlew :design-ui:desktopTest :design-ui:compileAndroidMain --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: liquid-glass-actual-render-proof
+          path: |
+            design-ui/build/reports/workspace-frames/*.png
+            design-ui/build/test-results/desktopTest/*.xml
+          retention-days: 7
+          if-no-files-found: error
