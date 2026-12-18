@@ -91,7 +91,11 @@ internal class TdMessageInteractions(private val td: TdClient) : MessageInteract
         val target = td.send(GetChat(chatId = toChatId))
         if (target.id != toChatId) fail(MessageActionError.NotFound)
         // The destination picker accepts chats, not thread IDs. Do not silently use the wrong topic.
-        permit(target.type.knownNonSecret() && !target.isForum)
+        permit(target.type.knownNonSecret())
+        (target.type as? ChatTypeSupergroup)?.let { type ->
+            val group = td.send(GetSupergroup(supergroupId = type.supergroupId))
+            permit(group.id == type.supergroupId && !group.isForum && !group.isDirectMessagesGroup)
+        }
         val source = load(fromChatId, messageId)
         permit(source.canExport() && source.properties.canBeForwarded && (!asCopy || source.properties.canBeCopied))
         active()
@@ -188,6 +192,7 @@ internal class TdMessageInteractions(private val td: TdClient) : MessageInteract
     private data class Scope(val message: Message, val chat: Chat, val properties: MessageProperties) {
         fun canExport(): Boolean = chat.type.knownNonSecret() && !chat.hasProtectedContent &&
             message.canBeSaved && properties.canBeSaved &&
+            !properties.hasProtectedContentByCurrentUser && !properties.hasProtectedContentByOtherUser &&
             message.selfDestructType == null && message.selfDestructIn <= 0.0 &&
             message.ephemeralContent == null && message.ephemeralMessageId == 0 &&
             message.restrictionInfo == null

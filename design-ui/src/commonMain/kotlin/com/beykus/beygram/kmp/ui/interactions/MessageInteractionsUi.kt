@@ -3,6 +3,11 @@ package com.beykus.beygram.kmp.ui.interactions
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,10 +20,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,12 +45,25 @@ import com.beykus.beygram.kmp.ui.LocalChatMediaLoader
 import com.beykus.beygram.kmp.ui.workspacePalette
 import kotlinx.coroutines.flow.collect
 
-val DefaultQuickReactions: List<String> = listOf("👍", "❤️", "🔥", "😂", "😮", "😢", "🙏")
-
 enum class UiMessageAction { Reply, Copy, Edit, Forward, Delete }
 
+enum class UiReactionKind { Ordinary, Custom, Paid }
+enum class UiDeleteScope { LocalOnly, Everyone }
+
+/** A navigation/auth generation with the message identity. Never persist an old action between sessions. */
+data class UiMessageActionScope(val sessionEpoch: Long, val chatId: Long, val messageId: Long)
+
+data class UiForwardConfirmation(val source: UiMessageActionScope, val destinationId: Long)
+data class UiDeleteConfirmation(val source: UiMessageActionScope, val deleteScope: UiDeleteScope)
+
 /** One reaction chip under a message bubble. */
-data class UiReaction(val emoji: String, val count: Int, val chosen: Boolean = false, val customEmojiId: Long = 0L)
+data class UiReaction(
+    val emoji: String,
+    val count: Int,
+    val chosen: Boolean = false,
+    val customEmojiId: Long = 0L,
+    val kind: UiReactionKind = UiReactionKind.Ordinary,
+)
 
 /** Content of the reply/edit bar above the message composer. */
 data class UiReplyPreview(val title: String, val text: String, val isEdit: Boolean = false)
@@ -55,42 +83,69 @@ data class UiForwardTarget(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MessageContextMenuAnchor(
+    scope: UiMessageActionScope,
     onAction: (UiMessageAction) -> Unit,
     onReaction: (String) -> Unit,
     modifier: Modifier = Modifier,
-    quickReactions: List<String> = DefaultQuickReactions,
-    canReply: Boolean = true,
-    canCopy: Boolean = true,
+    quickReactions: List<String> = emptyList(),
+    canReply: Boolean = false,
+    canCopy: Boolean = false,
     canEdit: Boolean = false,
-    canForward: Boolean = true,
-    canDelete: Boolean = true,
+    canForward: Boolean = false,
+    canDelete: Boolean = false,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box(
-        modifier
-            .combinedClickable(
-                onClick = { onClick?.invoke() },
-                onLongClick = { if (enabled) open = true },
-            )
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                            event.changes.forEach { it.consume() }
-                            open = true
-                        }
+    var open by remember(scope) { mutableStateOf(false) }
+    val menuEnabled = enabled && (quickReactions.isNotEmpty() || canReply || canCopy || canEdit || canForward || canDelete)
+    LaunchedEffect(menuEnabled) { if (!menuEnabled) open = false }
+    val primaryClick = when {
+        onClick != null && menuEnabled -> Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClickLabel = "Message actions",
+            onLongClick = { open = true },
+        )
+        onClick != null -> Modifier.clickable(onClick = onClick)
+        menuEnabled -> Modifier.pointerInput(scope) {
+            // Observe without claiming primary clicks: nested media controls own their taps.
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = true)
+                val held = awaitLongPressOrCancellation(down.id)
+                if (held != null) {
+                    held.consume()
+                    open = true
+                }
+            }
+        }
+        else -> Modifier
+    }
+    val menuInput = if (!menuEnabled) Modifier else Modifier
+        .onPreviewKeyEvent { event ->
+            val activate = event.type == KeyEventType.KeyDown && event.isShiftPressed && event.key == Key.F10
+            if (activate) open = true
+            activate
+        }
+        .then(if (onClick == null) Modifier.focusable() else Modifier)
+        .semantics {
+            customActions = listOf(CustomAccessibilityAction("Message actions") { open = true; true })
+        }
+        .pointerInput(scope) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed &&
+                        event.changes.any { !it.isConsumed }) {
+                        event.changes.forEach { it.consume() }
+                        open = true
                     }
                 }
-            },
-    ) {
+            }
+        }
+    Box(modifier.then(menuInput).then(primaryClick)) {
         content()
         MessageContextMenu(
-            expanded = open,
+            expanded = open && menuEnabled,
             onDismissRequest = { open = false },
             quickReactions = quickReactions,
             canReply = canReply,
@@ -112,12 +167,12 @@ fun MessageContextMenu(
     onAction: (UiMessageAction) -> Unit,
     onReaction: (String) -> Unit,
     modifier: Modifier = Modifier,
-    quickReactions: List<String> = DefaultQuickReactions,
-    canReply: Boolean = true,
-    canCopy: Boolean = true,
+    quickReactions: List<String> = emptyList(),
+    canReply: Boolean = false,
+    canCopy: Boolean = false,
     canEdit: Boolean = false,
-    canForward: Boolean = true,
-    canDelete: Boolean = true,
+    canForward: Boolean = false,
+    canDelete: Boolean = false,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest, modifier = modifier) {
         if (quickReactions.isNotEmpty()) {
@@ -162,6 +217,7 @@ fun MessageReactionBar(
     reactions: List<UiReaction>,
     onReactionClick: (UiReaction) -> Unit,
     modifier: Modifier = Modifier,
+    canToggleOrdinary: Boolean = false,
 ) {
     if (reactions.isEmpty()) return
     val p = workspacePalette.current
@@ -171,18 +227,25 @@ fun MessageReactionBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         reactions.forEach { reaction ->
+            val actionable = canToggleOrdinary && reaction.kind == UiReactionKind.Ordinary &&
+                reaction.customEmojiId == 0L && reaction.emoji.isNotBlank()
             val background = if (reaction.chosen) p.selection else p.soft
             val tint = if (reaction.chosen) p.accentInk else p.text
             Row(
                 Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(background)
-                    .clickable(role = Role.Button) { onReactionClick(reaction) }
+                    .then(if (actionable) Modifier.clickable(role = Role.Button) { onReactionClick(reaction) } else Modifier)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(if (reaction.emoji.isEmpty()) "☺" else reaction.emoji, color = tint, style = MaterialTheme.typography.labelLarge)
+                val label = when (reaction.kind) {
+                    UiReactionKind.Paid -> "⭐"
+                    UiReactionKind.Custom -> "☺"
+                    UiReactionKind.Ordinary -> reaction.emoji
+                }
+                Text(label, color = tint, style = MaterialTheme.typography.labelLarge)
                 if (reaction.count > 0) {
                     Text(reaction.count.toString(), color = tint, style = MaterialTheme.typography.labelSmall)
                 }
@@ -241,20 +304,29 @@ fun MessageReplyEditBar(
     }
 }
 
-/** Dialog to pick a chat destination for forwarding a message. */
+/** Choosing a row is local state only; the user must separately confirm that destination. */
 @Composable
 fun ForwardChatDialog(
+    scope: UiMessageActionScope,
     targets: List<UiForwardTarget>,
-    onForward: (Long) -> Unit,
+    onForward: (UiForwardConfirmation) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     title: String = "Forward to",
 ) {
     val p = workspacePalette.current
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(targets, query) {
+    var query by remember(scope) { mutableStateOf("") }
+    var selected by remember(scope) { mutableStateOf<UiForwardTarget?>(null) }
+    val valid = remember(targets) {
+        targets.groupBy(UiForwardTarget::chatId).values.mapNotNull { rows -> rows.singleOrNull()?.takeIf { it.chatId != 0L } }
+    }
+    val confirmedTarget = valid.singleOrNull {
+        it.chatId == selected?.chatId && it.title == selected?.title
+    }
+    LaunchedEffect(valid) { if (confirmedTarget == null) selected = null }
+    val filtered = remember(valid, query) {
         val needle = query.trim()
-        if (needle.isEmpty()) targets else targets.filter {
+        if (needle.isEmpty()) valid else valid.filter {
             it.title.contains(needle, ignoreCase = true) || it.subtitle.contains(needle, ignoreCase = true)
         }
     }
@@ -292,7 +364,11 @@ fun ForwardChatDialog(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .clickable(role = Role.Button) { onForward(target.chatId) }
+                                    .selectable(
+                                        selected = target.chatId == confirmedTarget?.chatId,
+                                        role = Role.RadioButton,
+                                        onClick = { selected = target },
+                                    )
                                     .padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -308,12 +384,68 @@ fun ForwardChatDialog(
                         }
                     }
                 }
+                confirmedTarget?.let { target ->
+                    Text("To: ${target.title}", color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel", color = p.accent) }
+                    TextButton(enabled = confirmedTarget != null, onClick = {
+                        confirmedTarget?.let { target ->
+                            selected = null
+                            onForward(UiForwardConfirmation(scope, target.chatId))
+                        }
+                    }) { Text("Forward") }
                 }
             }
         }
     }
+}
+
+/** Never preselect the stronger scope. Dismissing or choosing a radio row has no side effect. */
+@Composable
+fun DeleteMessageDialog(
+    scope: UiMessageActionScope,
+    allowed: Set<UiDeleteScope>,
+    onConfirm: (UiDeleteConfirmation) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selected by remember(scope) { mutableStateOf<UiDeleteScope?>(null) }
+    val confirmedScope = selected?.takeIf { it in allowed }
+    LaunchedEffect(allowed) { if (confirmedScope == null) selected = null }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete message?") },
+        text = {
+            Column {
+                UiDeleteScope.entries.filter { it in allowed }.forEach { option ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .selectable(
+                                selected = option == confirmedScope,
+                                role = Role.RadioButton,
+                                onClick = { selected = option },
+                            )
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = option == confirmedScope, onClick = null)
+                        Spacer(Modifier.width(10.dp))
+                        Text(if (option == UiDeleteScope.LocalOnly) "Only for me" else "For everyone")
+                    }
+                }
+                if (allowed.isEmpty()) Text("This message cannot be deleted.")
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = confirmedScope != null, onClick = {
+                confirmedScope?.let { choice ->
+                    selected = null
+                    onConfirm(UiDeleteConfirmation(scope, choice))
+                }
+            }) { Text("Delete") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
