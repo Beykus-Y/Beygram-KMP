@@ -30,19 +30,41 @@ private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.content
 private fun JsonElement.obj() = this as? JsonObject ?: throw IllegalArgumentException("Expected object")
 private fun JsonElement.array() = this as? JsonArray ?: throw IllegalArgumentException("Expected array")
 
-/** Transfer ownership of a dedicated engine. We construct a fresh client: external auth,
+internal sealed interface MusicHttpOutcome {
+    data class Response(
+        val status: Int,
+        val body: String,
+        val retryAfter: String? = null,
+        val truncated: Boolean = false,
+    ) : MusicHttpOutcome
+    data object RejectedToken : MusicHttpOutcome
+    data object NetworkError : MusicHttpOutcome
+}
+
+/**
+ * Transfer ownership of a dedicated engine. We construct a fresh client: external auth,
  * logging, default headers and redirect plugins cannot be inherited from a host client.
  * Close after the last operation; it closes both this client and the supplied engine.
  */
 class MusicTransport(private val engine: HttpClientEngine) {
     private val http = HttpClient(engine) { followRedirects = false; expectSuccess = false }
     fun close() { http.close(); engine.close() }
-    internal suspend fun read(url: String, params: Map<String, String>, token: String? = null): Lookup<JsonElement> {
-        if (token != null && (token.isBlank() || token.any { it == '\n' || it == '\r' })) return Lookup.Unauthorized
+
+    private fun validToken(token: String?): Boolean =
+        token == null || (token.isNotBlank() && token.none { it == '\n' || it == '\r' })
+
+    internal suspend fun read(
+        url: String,
+        params: Map<String, String>,
+        token: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): Lookup<JsonElement> {
+        if (!validToken(token)) return Lookup.Unauthorized
         return try {
             http.prepareGet(url) {
                 accept(ContentType.Application.Json)
                 params.forEach { (k, v) -> parameter(k, v) }
+                headers.forEach { (k, v) -> header(k, v) }
                 if (token != null) header(HttpHeaders.Authorization, "OAuth $token")
             }.execute { r ->
                 val status = r.status.value
@@ -54,17 +76,9 @@ class MusicTransport(private val engine: HttpClientEngine) {
                     else -> {
                         val max = 512 * 1024
                         if ((r.contentLength() ?: 0) > max) return@execute Lookup.Invalid(status)
-                        var data = ByteArray(((r.contentLength() ?: 8192L) + 1L).coerceIn(256L, (max + 1).toLong()).toInt())
-                        val ch = r.bodyAsChannel()
-                        var count = 0
-                        while (count <= max) {
-                            if (count == data.size) data = data.copyOf(minOf(data.size * 2, max + 1))
-                            val read = ch.readAvailable(data, count, minOf(8192, data.size - count))
-                            if (read < 0) break
-                            count += read
-                        }
-                        if (count > max) Lookup.Invalid(status)
-                        else try { Lookup.Found(Json.parseToJsonElement(data.decodeToString(0, count, throwOnInvalidSequence = true))) }
+                        val data = readLimited(r, max)
+                        if (data == null) Lookup.Invalid(status)
+                        else try { Lookup.Found(Json.parseToJsonElement(data.decodeToString(0, data.size, throwOnInvalidSequence = true))) }
                         catch (_: SerializationException) { Lookup.Invalid(status) }
                         catch (_: IllegalArgumentException) { Lookup.Invalid(status) }
                     }
@@ -73,17 +87,84 @@ class MusicTransport(private val engine: HttpClientEngine) {
         } catch (e: CancellationException) { throw e }
         catch (_: io.ktor.utils.io.errors.IOException) { Lookup.Retry(null) }
     }
+
+    /** Low-level request used by OAuth (form POST), radio (JSON POST) and plain-text XML fetches. */
+    internal suspend fun request(
+        method: HttpMethod,
+        url: String,
+        token: String? = null,
+        params: Map<String, String> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
+        body: String? = null,
+        contentType: ContentType? = null,
+        maxBytes: Int = 1024 * 1024,
+    ): MusicHttpOutcome {
+        if (!validToken(token)) return MusicHttpOutcome.RejectedToken
+        return try {
+            val response = http.request(url) {
+                this.method = method
+                params.forEach { (k, v) -> parameter(k, v) }
+                headers.forEach { (k, v) -> header(k, v) }
+                if (token != null) header(HttpHeaders.Authorization, "OAuth $token")
+                if (body != null) {
+                    contentType(contentType ?: ContentType.Text.Plain)
+                    setBody(body)
+                }
+            }
+            val status = response.status.value
+            val retryAfter = response.headers[HttpHeaders.RetryAfter]
+            val bytes = readLimited(response, maxBytes)
+            if (bytes == null) MusicHttpOutcome.Response(status, "", retryAfter, truncated = true)
+            else MusicHttpOutcome.Response(
+                status = status,
+                body = bytes.decodeToString(0, bytes.size, throwOnInvalidSequence = false),
+                retryAfter = retryAfter,
+            )
+        } catch (e: CancellationException) { throw e }
+        catch (_: io.ktor.utils.io.errors.IOException) { MusicHttpOutcome.NetworkError }
+    }
+
+    private suspend fun readLimited(r: HttpResponse, max: Int): ByteArray? {
+        val ch = r.bodyAsChannel()
+        var data = ByteArray(minOf(8192, max + 1).coerceAtLeast(1))
+        var count = 0
+        while (true) {
+            if (count == data.size) {
+                if (count > max) return null
+                val nextSize = minOf(data.size * 2, max + 1)
+                if (nextSize <= data.size) return null
+                data = data.copyOf(nextSize)
+            }
+            val read = ch.readAvailable(data, count, data.size - count)
+            if (read < 0) break
+            count += read
+        }
+        return if (count > max) null else data.copyOf(count)
+    }
 }
 
 fun interface MusicCatalog { suspend fun search(query: String): Lookup<List<Track>> }
 
 /** Token belongs to the host account. No client-secret extraction, scraping or discovery. */
 class YandexMusic(private val net: MusicTransport, private val token: suspend () -> String?) : MusicCatalog {
+    /** Download-info salt and `/get-file-info` signing key. No secrets are baked into the class by default. */
+    var config: YandexMusicConfig = YandexMusicConfig()
+        private set
+
+    constructor(net: MusicTransport, config: YandexMusicConfig, token: suspend () -> String?) : this(net, token) {
+        this.config = config
+    }
+
     override suspend fun search(query: String): Lookup<List<Track>> {
         val q = query.trim()
         if (q.isEmpty()) return Lookup.Found(emptyList())
         val auth = token() ?: return Lookup.Unauthorized
-        return net.read("https://api.music.yandex.net/search", mapOf("text" to q, "type" to "track", "page" to "0"), auth).convert { json ->
+        return net.read(
+            "$YANDEX_API_BASE/search",
+            mapOf("text" to q, "type" to "track", "page" to "0"),
+            auth,
+            YANDEX_API_HEADERS,
+        ).convert { json ->
             val result = json.obj()["result"] as? JsonObject ?: throw IllegalArgumentException("Missing result")
             val tracks = result["tracks"] as? JsonObject
             (tracks?.get("results")?.array() ?: JsonArray(emptyList())).mapNotNull { row ->
@@ -91,8 +172,24 @@ class YandexMusic(private val net: MusicTransport, private val token: suspend ()
                 val id = o.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val title = o.str("title") ?: return@mapNotNull null
                 val artists = (o["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("name") }
-                Track(TrackId(Provider.YANDEX, id), title, artists.joinToString(", "), o.str("durationMs")?.toLongOrNull())
+                val albums = o["albums"] as? JsonArray
+                val albumId = (albums?.firstOrNull() as? JsonObject)?.str("id")
+                Track(
+                    TrackId(Provider.YANDEX, id), title, artists.joinToString(", "),
+                    o.str("durationMs")?.toLongOrNull(), albumId = albumId,
+                )
             }
+        }
+    }
+
+    /** Resolves a Yandex track into a full MP3 stream (download-info XML, with signed `/get-file-info` fallback). */
+    suspend fun resolve(id: TrackId): Lookup<PlaybackStream> = resolveYandexTrack(net, token, config, id)
+
+    /** Reads the authenticated account status (`/account/status`). */
+    suspend fun accountStatus(): Lookup<YandexAccountStatus> {
+        val auth = token() ?: return Lookup.Unauthorized
+        return net.read("$YANDEX_API_BASE/account/status", emptyMap(), auth, YANDEX_API_HEADERS).parseJson { json ->
+            parseYandexAccountStatus(json)
         }
     }
 }
