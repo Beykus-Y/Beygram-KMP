@@ -23,7 +23,7 @@ class AndroidNotificationRuntime private constructor(context: Context) {
     internal fun attach(owner: Any, controller: NotificationsController, session: NotificationSession) {
         if (controller.notificationsState.value.session != session || session.generation <= 0 || session.userId <= 0) return
         val binding = active
-        if (binding?.owner !== owner || binding.session != session || binding.controller !== controller) {
+        if (binding == null || binding.owner !== owner || binding.session != session || binding.controller !== controller) {
             active = null
             renderer.cancelAllOwned()
             active = Binding(owner, controller, session)

@@ -1,9 +1,6 @@
 package com.beykus.beygram.kmp
 
-import com.beykus.beygram.kmp.notifications.DesktopSystemTrayController
-import com.beykus.beygram.kmp.notifications.NotificationPreferences
-import com.beykus.beygram.kmp.notifications.NotificationPresentation
-import com.beykus.beygram.kmp.notifications.NotificationPreviewPolicy
+import com.beykus.beygram.kmp.notifications.*
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.TdLibUnavailableException
 import io.xbot.tdlib.TdLogMessageHandler
@@ -13,6 +10,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -25,13 +24,19 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 
 private class NotificationsTdFixture : TdLib {
-    val requests = mutableListOf<JsonObject>()
+    val requests = CopyOnWriteArrayList<JsonObject>()
     private val events = Channel<String>(Channel.UNLIMITED)
-    var chatMuted = false
+    val deferred = Channel<String>(Channel.UNLIMITED)
+    @Volatile var account = 99L
+    @Volatile var holdUser: Long? = null
+    @Volatile var holdChat: Long? = null
+    @Volatile var rejectIdentity = false
 
     fun emitAuth(type: String) {
         events.trySend(
@@ -54,16 +59,24 @@ private class NotificationsTdFixture : TdLib {
         )
     }
 
-    fun emitNotificationGroup(groupId: Int, chatId: Long, noticeId: Int, text: String, soundId: Long = 1L) {
+    fun emitNotificationGroup(
+        groupId: Int,
+        chatId: Long,
+        noticeId: Int,
+        text: String,
+        sender: Long = 7L,
+        ephemeral: Boolean = false,
+        secret: Boolean = false,
+    ) {
         events.trySend(
             buildJsonObject {
                 put("@client_id", 1)
                 put("@type", "updateNotificationGroup")
                 put("notification_group_id", groupId)
-                put("type", buildJsonObject { put("@type", "notificationGroupTypeMessages") })
+                put("type", buildJsonObject { put("@type", if (secret) "notificationGroupTypeSecretChat" else "notificationGroupTypeMessages") })
                 put("chat_id", chatId)
                 put("notification_settings_chat_id", chatId)
-                put("notification_sound_id", soundId)
+                put("notification_sound_id", 1L)
                 put("total_count", 1)
                 put(
                     "added_notifications",
@@ -83,10 +96,11 @@ private class NotificationsTdFixture : TdLib {
                                             "message",
                                             buildJsonObject {
                                                 put("@type", "message")
-                                                put("id", 901L)
+                                                put("id", noticeId.toLong() + 801L)
                                                 put("chat_id", chatId)
                                                 put("can_be_saved", true)
-                                                put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
+                                                if (ephemeral) put("ephemeral_message_id", 5)
+                                                put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", sender) })
                                                 put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
                                                 put(
                                                     "content",
@@ -106,6 +120,14 @@ private class NotificationsTdFixture : TdLib {
                 put("removed_notification_ids", buildJsonArray {})
             }.toString()
         )
+    }
+
+    fun emitProtection(chatId: Long) {
+        events.trySend("""{"@type":"updateChatHasProtectedContent","@client_id":1,"chat_id":$chatId,"has_protected_content":true}""")
+    }
+
+    fun resume(result: String) {
+        events.trySend(result)
     }
 
     fun emitChatMute(chatId: Long, muteFor: Int) {
@@ -164,7 +186,7 @@ private class NotificationsTdFixture : TdLib {
                         buildJsonObject {
                             put("@type", "chatNotificationSettings")
                             put("use_default_mute_for", false)
-                            put("mute_for", if (chatMuted) 3600 else 0)
+                            put("mute_for", 0)
                         }
                     )
                     for ((k, t) in listOf(
@@ -172,32 +194,31 @@ private class NotificationsTdFixture : TdLib {
                         "video_chat" to "videoChat",
                     )) put(k, buildJsonObject { put("@type", t) })
                 }
-                "getUser" -> {
-                    put("@type", "user")
-                    put("id", 7L)
-                    put("first_name", "Bob")
-                    put("last_name", "Builder")
-                    put("status", buildJsonObject { put("@type", "userStatusEmpty") })
-                    put("type", buildJsonObject { put("@type", "userTypeRegular") })
-                }
-                "sendMessage" -> {
-                    put("@type", "message")
-                    put("id", 999L)
-                    put("chat_id", json.getValue("chat_id"))
-                    put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 1L) })
-                    put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
-                    put(
-                        "content",
-                        buildJsonObject {
-                            put("@type", "messageText")
-                            put("text", buildJsonObject { put("@type", "formattedText"); put("text", "Got it") })
-                        }
-                    )
+                "getUser", "getMe" -> {
+                    if (kind == "getMe" && rejectIdentity) {
+                        put("@type", "error"); put("code", 403); put("message", "Fixture identity unavailable")
+                    } else {
+                        val id = if (kind == "getMe") account else json.getValue("user_id").jsonPrimitive.content.toLong()
+                        put("@type", "user")
+                        put("id", id)
+                        put("first_name", when (id) { 7L -> "Bob"; 8L -> "Alice"; else -> "Fixture" })
+                        put("last_name", when (id) { 7L -> "Builder"; 8L -> "Designer"; else -> "Account" })
+                        put("status", buildJsonObject { put("@type", "userStatusEmpty") })
+                        put("type", buildJsonObject { put("@type", "userTypeRegular") })
+                    }
                 }
                 else -> put("@type", "ok")
             }
         }
-        events.trySend(answer.toString())
+        val requestedUser = json["user_id"]?.jsonPrimitive?.content?.toLongOrNull()
+        val requestedChat = json["chat_id"]?.jsonPrimitive?.content?.toLongOrNull()
+        if (kind == "getUser" && requestedUser != null && requestedUser == holdUser) {
+            holdUser = null
+            deferred.trySend(answer.toString())
+        } else if (kind == "getChat" && requestedChat != null && requestedChat == holdChat) {
+            holdChat = null
+            deferred.trySend(answer.toString())
+        } else events.trySend(answer.toString())
         if (kind == "getOption") emitAuth("authorizationStateReady")
         if (kind == "close") {
             emitAuth("authorizationStateClosed")
@@ -241,55 +262,117 @@ class NotificationsAndTrayTdDesktopTest {
     }
 
     @Test
-    fun tdGatewayConsumesNotificationsRespectsMuteDismissesAndReplies(): Unit = runBlocking {
+    fun senderLookupCompletionOrderCannotRenameAnotherNotice(): Unit = runBlocking {
+        withFixture { f, gateway ->
+            f.holdUser = 7
+            f.emitNotificationGroup(1, 42, 100, "Bob text")
+            val old = f.deferred.receive()
+            f.emitNotificationGroup(1, 42, 101, "Alice text", sender = 8)
+            val state = gateway.notificationsState.first { st ->
+                st.groups.singleOrNull()?.notices?.lastOrNull()?.sender == "Alice Designer"
+            }
+            assertEquals(listOf("", "Alice Designer"), state.groups.single().notices.map { it.sender })
+            f.resume(old)
+            val messages = gateway.notificationsState.first { st ->
+                st.groups.singleOrNull()?.notices?.firstOrNull()?.sender == "Bob Builder"
+            }.groups.single().notices
+            assertEquals(listOf("Bob Builder", "Alice Designer"), messages.map { it.sender })
+            assertEquals(listOf("Bob text", "Alice text"), messages.map { it.text })
+            assertTrue(messages.all { it.senderUserId == null })
+            f.emitChatMute(42L, 3_600)
+            assertTrue(gateway.notificationsState.first { it.groups.singleOrNull()?.isMuted == true }.groups.single().isMuted)
+            assertTrue(gateway.replyFromNotification(42, "Draft", 901).isFailure)
+            assertTrue(gateway.dismissNotificationGroup(1, 101).isFailure)
+            assertTrue(f.requests.none { it["@type"]?.jsonPrimitive?.content in setOf("sendMessage", "removeNotificationGroup") })
+        }
+    }
+
+    @Test
+    fun metadataNotReadyProtectedAndEphemeralNoticesStayNeutral(): Unit = runBlocking {
+        withFixture { f, gateway ->
+            f.holdChat = 42
+            f.emitNotificationGroup(1, 42, 100, "Private fixture")
+            val staleMetadata = f.deferred.receive()
+            val unknown = gateway.notificationsState.first { it.groups.size == 1 }.groups.single()
+            assertFalse(unknown.metadataReady)
+            assertEquals("BeyGram", unknown.title)
+            assertEquals("New message", unknown.notices.single().text)
+            assertEquals("", unknown.notices.single().sender)
+            f.emitProtection(42)
+            gateway.notificationsState.first { it.groups.single().hasProtectedContent }
+            f.resume(staleMetadata)
+            f.emitNotificationGroup(2, 43, 101, "Safe fixture")
+            gateway.notificationsState.first { it.groups.any { g -> g.groupId == 2 && g.metadataReady } }
+            f.emitNotificationGroup(2, 43, 102, "Disappearing fixture", ephemeral = true)
+            f.emitNotificationGroup(3, 44, 103, "Secret fixture", secret = true)
+            val groups = gateway.notificationsState.first { it.groups.size == 3 }.groups
+            assertFalse(groups[0].metadataReady)
+            assertEquals("New message", groups[0].notices.single().text)
+            assertEquals("BeyGram", groups[1].title)
+            assertEquals("New message", groups[1].notices.last().text)
+            assertEquals("", groups[1].notices.last().sender)
+            assertFalse(groups[1].notices.last().previewAllowed)
+            assertTrue(groups[2].isSecret)
+            assertEquals("New message", groups[2].notices.single().text)
+        }
+    }
+
+    @Test
+    fun oldLookupAndRoutesCannotCrossAuthResetEvenWithReusedIds(): Unit = runBlocking {
+        withFixture { f, gateway ->
+            val initial = assertNotNull(gateway.notificationsState.value.session)
+            f.holdChat = 42
+            f.emitNotificationGroup(1, 42, 100, "Old session")
+            val oldChat = f.deferred.receive()
+            f.emitAuth("authorizationStateLoggingOut")
+            gateway.notificationsState.first { it.session == null }
+            f.account = 199
+            f.emitAuth("authorizationStateReady")
+            val next = gateway.notificationsState.first { it.session?.userId == 199L }
+            assertNotEquals(initial, next.session)
+            f.emitNotificationGroup(1, 42, 100, "New session", sender = 8)
+            val ready = gateway.notificationsState.first { it.groups.singleOrNull()?.metadataReady == true }
+            val session = assertNotNull(ready.session)
+            assertNull(ready.openTarget(initial, 1, 100, 42, 0))
+            assertNull(ready.openTarget(session, 1, 100, 41, 0))
+            assertNull(ready.openTarget(session, 1, 99, 42, 0))
+            assertNull(ready.openTarget(session, 1, 100, 42, Int.MAX_VALUE.toLong() + 1))
+            assertEquals(42L, assertNotNull(ready.openTarget(session, 1, 100, 42, 0)).chatId)
+            f.resume(oldChat)
+            f.emitUnreadCount(4)
+            val afterward = gateway.notificationsState.first { it.totalUnreadChats == 4 }
+            assertEquals(session, afterward.session)
+            assertEquals("New session", afterward.groups.single().notices.single().text)
+        }
+    }
+
+    @Test
+    fun notificationsAreOptInAndDesktopUsesAPlainBoundedArgumentList() {
+        val defaults = NotificationPreferences()
+        assertFalse(defaults.enabled)
+        assertFalse(defaults.background)
+        assertFalse(defaults.previews)
+        val command = notificationCommand("BeyGram", "Room & title", "A <b> tag")
+        assertEquals(listOf("notify-send", "-a", "BeyGram", "--", "Room &amp; title", "A &lt;b&gt; tag"), command)
+        assertTrue(notificationCommand("BeyGram", "x".repeat(200), "y".repeat(1500)).last().length <= 1024)
+    }
+
+    private suspend fun withFixture(block: suspend (NotificationsTdFixture, TdGateway) -> Unit) {
+        val root = Files.createTempDirectory("td-notification-fixture")
         val fixture = NotificationsTdFixture()
-        val gateway = TdGateway("fixture-notifications", fixture)
+        val gateway = TdGateway(root.toString(), fixture)
         try {
             withContext(Dispatchers.Default) {
                 withTimeout(12_000) {
                     gateway.start()
                     gateway.login.first { it == LoginStep.Ready }
-
-                    fixture.emitUnreadCount(3)
-                    val unreadState = gateway.notificationsState.first { it.totalUnreadChats == 3 }
-                    assertEquals(3, unreadState.totalUnreadChats)
-
-                    fixture.emitNotificationGroup(groupId = 1, chatId = 42L, noticeId = 100, text = "Ping from Bob")
-                    val populated = gateway.notificationsState.first { state ->
-                        val g = state.groups.firstOrNull()
-                        g != null && g.metadataReady && g.notices.firstOrNull()?.sender == "Bob Builder"
-                    }
-                    val group = populated.groups.single()
-                    assertEquals("Design Chat", group.title)
-                    assertEquals("Ping from Bob", group.notices.single().text)
-                    assertFalse(group.isMuted)
-                    assertTrue(group.replyable)
-
-                    // Muting updates isMuted on the notification group
-                    fixture.emitChatMute(42L, 3600)
-                    val mutedState = gateway.notificationsState.first { it.groups.firstOrNull()?.isMuted == true }
-                    assertTrue(mutedState.groups.single().isMuted)
-
-                    // Reply sends SendMessage
-                    gateway.replyFromNotification(42L, "Got it", replyToMessageId = 901L).getOrThrow()
-                    val sendReq = fixture.requests.last { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
-                    assertEquals(42, sendReq.getValue("chat_id").jsonPrimitive.int)
-
-                    // Dismiss sends RemoveNotificationGroup and removes local notice
-                    gateway.dismissNotificationGroup(1, 100).getOrThrow()
-                    val dismissedState = gateway.notificationsState.first { it.groups.isEmpty() }
-                    assertTrue(dismissedState.groups.isEmpty())
-                    val removeReq = fixture.requests.last { it["@type"]?.jsonPrimitive?.content == "removeNotificationGroup" }
-                    assertEquals(1, removeReq.getValue("notification_group_id").jsonPrimitive.int)
-
-                    // Tray controller renders cleanly without throwing even in headless test environment
-                    val tray = DesktopSystemTrayController()
-                    tray.render(mutedState, NotificationPreferences(), NotificationPresentation(foreground = false), authorized = true)
-                    tray.dispose()
+                    gateway.notificationsState.first { it.session?.userId == 99L }
+                    block(fixture, gateway)
                 }
             }
         } finally {
             gateway.shutdown()
+            root.toFile().deleteRecursively()
         }
     }
 }
