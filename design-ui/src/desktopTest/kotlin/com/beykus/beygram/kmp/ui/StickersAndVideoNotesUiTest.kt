@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -219,7 +222,7 @@ class StickersAndVideoNotesUiTest {
         mainClock.advanceTimeByFrame()
         onNodeWithText("0:12").assertIsDisplayed()
         onNodeWithText("Unavailable").assertIsDisplayed()
-        onNodeWithContentDescription("Video message, 0:12").assertHasNoClickAction()
+        onNodeWithContentDescription("Video message, 0:12").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
         repeat(5) { mainClock.advanceTimeBy(40) }
         assertEquals(0, downloadRequests)
         assertEquals(0, playedCount)

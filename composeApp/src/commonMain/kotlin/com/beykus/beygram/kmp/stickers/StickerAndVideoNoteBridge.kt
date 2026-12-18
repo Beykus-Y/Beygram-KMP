@@ -121,30 +121,30 @@ fun RichChatMediaSlot(
     key(gateway, message.chatId, message.id, ref.revision) {
         val permission = remember(gateway, ref) { gateway.observeRichMediaPermission(ref) }
         val allowed by permission.collectAsState(initial = false)
-        if (!allowed) {
+        if (!allowed || !gateway.isRichMediaPermissionCurrent(ref)) {
             Text(videoNoteLabels.unavailable, modifier)
-            return@key
-        }
-        val sticker = message.sticker
-        val videoNote = message.videoNote
-        when {
-        sticker != null -> StickerMessageBubble(
-            sticker = sticker.toUiStickerData(),
-            modifier = modifier,
-            maxSize = stickerSize,
-            labels = stickerLabels,
-            onClick = onStickerClick,
-            onLongPress = onLongPress,
-        )
-        videoNote != null -> VideoNoteMessageBubble(
-            videoNote = videoNote.toUiVideoNoteData(),
-            modifier = modifier,
-            circleSize = videoNoteSize,
-            outgoing = message.outgoing,
-            labels = videoNoteLabels,
-            onPlayed = { if (gateway.isRichMediaPermissionCurrent(ref)) onVideoNotePlayed() },
-            onLongPress = onLongPress,
-        )
+        } else {
+            val sticker = message.sticker
+            val videoNote = message.videoNote
+            when {
+                sticker != null -> StickerMessageBubble(
+                sticker = sticker.toUiStickerData(),
+                modifier = modifier,
+                maxSize = stickerSize,
+                labels = stickerLabels,
+                onClick = onStickerClick,
+                onLongPress = onLongPress,
+                )
+                videoNote != null -> VideoNoteMessageBubble(
+                videoNote = videoNote.toUiVideoNoteData(),
+                modifier = modifier,
+                circleSize = videoNoteSize,
+                outgoing = message.outgoing,
+                labels = videoNoteLabels,
+                onPlayed = { if (gateway.isRichMediaPermissionCurrent(ref)) onVideoNotePlayed() },
+                onLongPress = onLongPress,
+                )
+            }
         }
     }
 }
