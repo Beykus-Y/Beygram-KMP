@@ -34,6 +34,8 @@ data class NotificationNoticeItem(
     val previewAllowed: Boolean,
     val messageId: Long = 0L,
     val topicId: Long = 0L,
+    /** TDLib user id of the message sender, when the sender is a user. Used to resolve names per notice. */
+    val senderUserId: Long? = null,
 )
 
 data class NotificationPayload(
@@ -132,12 +134,12 @@ interface NotificationsController {
     fun updatePresentation(presentation: NotificationPresentation) {}
 
     suspend fun dismissNotificationGroup(groupId: Int, maxId: Int): Result<Unit> =
-        Result.failure(UnsupportedOperationException("Notifications unavailable"))
+        Result.failure(UnsupportedOperationException("Уведомления недоступны"))
 
     suspend fun replyFromNotification(
         chatId: Long,
         text: String,
         replyToMessageId: Long = 0L,
         topicId: Long = 0L,
-    ): Result<Unit> = Result.failure(UnsupportedOperationException("Notifications unavailable"))
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Уведомления недоступны"))
 }

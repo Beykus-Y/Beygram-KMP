@@ -22,24 +22,45 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+private sealed interface RecorderStartResult {
+    class Started(val recorder: MediaRecorder) : RecorderStartResult
+    data object LowStorage : RecorderStartResult
+    data object Failed : RecorderStartResult
+}
+
+private sealed interface RecorderStopResult {
+    data class Saved(val amplitudes: List<Int>, val durationSeconds: Int) : RecorderStopResult
+    data class Failed(val message: String) : RecorderStopResult
+}
+
 /**
- * Ported 1-to-1 from BeyGram's `AudioNoteRecorder`:
- * OGG/Opus mono recording (48 kHz, 96 kbps), StatFs 32 MiB guard, 1s minimum length check,
- * MediaMetadataRetriever duration verification, and 5-bit TDLib waveform packing.
+ * Android voice recorder: OGG/Opus on API 29+ and MPEG_4/AAC fallback on API 24-28,
+ * storage guard, minimum duration check, MediaMetadataRetriever verification and TDLib waveform packing.
+ * All recorder and filesystem I/O runs off the main thread.
  */
 actual class PlatformAudioNoteRecorder internal constructor(
-    private val context: Context,
-    private val scope: CoroutineScope,
+    context: Context,
+    @Suppress("unused") scope: CoroutineScope,
     private val onFinished: (RecordedVoiceNote) -> Unit,
     private val onError: (String) -> Unit,
 ) {
+    private val context: Context = context.applicationContext
+    private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     private var _active by mutableStateOf(false)
     actual val active: Boolean get() = _active
     private var _locked by mutableStateOf(false)
@@ -55,57 +76,112 @@ actual class PlatformAudioNoteRecorder internal constructor(
     private var file: File? = null
     private var startedAt = 0L
     private var timer: Job? = null
+    private var startJob: Job? = null
+    private var startError: String? = null
+    private var starting = false
+    private var disposed = false
+    private var sessionGeneration = 0
     private val amplitudes = mutableListOf<Int>()
+    private val amplitudesLock = Any()
 
     actual fun press() {
-        if (active || file != null) return
-        if (StatFs(context.filesDir.absolutePath).availableBytes < 32L * 1024L * 1024L) {
-            onError("Not enough storage space to record voice message")
+        if (_active || starting || file != null) return
+        if (!hasRecordAudioPermission(context)) {
+            onError("Нет разрешения на запись с микрофона")
             return
         }
-        val directory = File(context.filesDir, "uploads").resolve(UUID.randomUUID().toString()).apply { mkdirs() }
-        val target = directory.resolve("voice-note.ogg")
-        Log.i(TAG, "voice_start_requested")
-        try {
-            @Suppress("DEPRECATION")
-            val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
-            recorder = created
+        val useOpus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val fileName = if (useOpus) "voice-note.ogg" else "voice-note.m4a"
+        val directory = File(context.filesDir, "uploads").resolve(UUID.randomUUID().toString())
+        val target = directory.resolve(fileName)
+        val generation = ++sessionGeneration
+        _active = true
+        _locked = false
+        _canceling = false
+        _elapsedMs = 0L
+        _liveAmplitudes = emptyList()
+        startedAt = SystemClock.elapsedRealtime()
+        file = target
+        starting = true
+        startError = null
+        synchronized(amplitudesLock) { amplitudes.clear() }
+        Log.i(TAG, "voice_start_requested codec=${if (useOpus) "opus" else "aac"}")
+
+        timer = workerScope.launch {
+            while (_active && sessionGeneration == generation) {
+                _elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                synchronized(amplitudesLock) { amplitudes.add(amp) }
+                _liveAmplitudes = (_liveAmplitudes + (amp / 32767f).coerceIn(0.05f, 1f)).takeLast(24)
+                delay(100)
+            }
+        }
+        startJob = workerScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                startRecorder(target = target, directory = directory, useOpus = useOpus)
+            }
+            when (result) {
+                is RecorderStartResult.Started -> {
+                    recorder = result.recorder
+                    starting = false
+                }
+                RecorderStartResult.LowStorage -> failStart(generation, target, "Недостаточно свободного места для записи голосового сообщения")
+                RecorderStartResult.Failed -> failStart(generation, target, "Не удалось начать запись голосового сообщения")
+            }
+        }
+    }
+
+    private fun startRecorder(target: File, directory: File, useOpus: Boolean): RecorderStartResult {
+        if (StatFs(context.filesDir.absolutePath).availableBytes < 32L * 1024L * 1024L) {
+            return RecorderStartResult.LowStorage
+        }
+        if (!directory.mkdirs() && !directory.isDirectory) {
+            return RecorderStartResult.Failed
+        }
+        @Suppress("DEPRECATION")
+        val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+        return try {
             created.apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.OGG)
-                setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-                setAudioChannels(1)
-                setAudioSamplingRate(48_000)
-                setAudioEncodingBitRate(96_000)
+                if (useOpus) {
+                    setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                    setAudioChannels(1)
+                    setAudioSamplingRate(48_000)
+                    setAudioEncodingBitRate(96_000)
+                } else {
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioChannels(1)
+                    setAudioSamplingRate(44_100)
+                    setAudioEncodingBitRate(96_000)
+                }
                 setOutputFile(target.absolutePath)
                 prepare()
                 start()
             }
-            file = target
-            amplitudes.clear()
-            _liveAmplitudes = emptyList()
-            startedAt = SystemClock.elapsedRealtime()
-            _elapsedMs = 0L
-            _locked = false
-            _canceling = false
-            _active = true
-            Log.i(TAG, "voice_recording_started")
-            timer = scope.launch {
-                while (_active) {
-                    _elapsedMs = SystemClock.elapsedRealtime() - startedAt
-                    val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-                    amplitudes.add(amp)
-                    _liveAmplitudes = (_liveAmplitudes + (amp / 32767f).coerceIn(0.05f, 1f)).takeLast(24)
-                    delay(100)
-                }
-            }
+            RecorderStartResult.Started(created)
         } catch (failure: Exception) {
             Log.e(TAG, "voice_recording_start_failed", failure)
-            runCatching { recorder?.release() }
-            recorder = null
-            target.delete()
-            directory.delete()
-            onError("Could not start voice recording")
+            runCatching { created.release() }
+            runCatching { directory.deleteRecursively() }
+            RecorderStartResult.Failed
+        }
+    }
+
+    private suspend fun failStart(generation: Int, target: File, message: String) {
+        withContext(Dispatchers.Main.immediate) {
+            startError = message
+            starting = false
+            if (sessionGeneration != generation || !_active) return@withContext
+            _active = false
+            _locked = false
+            timer?.cancel()
+            timer = null
+            file = null
+            withContext(Dispatchers.IO) { runCatching { target.parentFile?.deleteRecursively() } }
+            onError(message)
+            if (disposed) workerScope.cancel()
         }
     }
 
@@ -114,7 +190,7 @@ actual class PlatformAudioNoteRecorder internal constructor(
     }
 
     actual fun lock() {
-        if (active) {
+        if (_active || starting) {
             _locked = true
             _canceling = false
             Log.i(TAG, "voice_recording_locked")
@@ -122,21 +198,26 @@ actual class PlatformAudioNoteRecorder internal constructor(
     }
 
     actual fun release(cancel: Boolean) {
-        if (!active || locked) return
+        if (!_active || _locked) return
         Log.i(TAG, "voice_recording_released cancel=$cancel elapsedMs=$elapsedMs")
         if (cancel) discard() else finish()
     }
 
     actual fun finishLocked() {
-        if (active && locked) finish()
+        if (_active && _locked) finish()
     }
 
     actual fun discardLocked() {
-        if (active && locked) discard()
+        if (_active && _locked) discard()
     }
 
     actual fun dispose() {
-        if (active) discard()
+        disposed = true
+        if (_active) {
+            discard()
+        } else if (!starting && file == null) {
+            workerScope.cancel()
+        }
     }
 
     private fun finish() {
@@ -147,33 +228,65 @@ actual class PlatformAudioNoteRecorder internal constructor(
         timer?.cancel()
         timer = null
         val durationMs = SystemClock.elapsedRealtime() - startedAt
+        val pendingStart = startJob
+        startJob = null
+        val mimeType = if (target.name.endsWith(".m4a")) "audio/mp4" else "audio/ogg"
         Log.i(TAG, "voice_recording_stopping durationMs=$durationMs")
+        workerScope.launch {
+            pendingStart?.join()
+            val result = withContext(Dispatchers.IO) {
+                stopAndFinalize(target, durationMs, mimeType)
+            }
+            file = null
+            starting = false
+            when (result) {
+                is RecorderStopResult.Saved -> {
+                    if (disposed) {
+                        target.parentFile?.deleteRecursively()
+                    } else {
+                        onFinished(
+                            RecordedVoiceNote(
+                                path = target.absolutePath,
+                                fileName = target.name,
+                                mimeType = mimeType,
+                                durationSeconds = result.durationSeconds,
+                                waveform = packTdLibWaveform(result.amplitudes),
+                            )
+                        )
+                        Log.i(TAG, "voice_recording_saved durationSeconds=${result.durationSeconds} bytes=${target.length()}")
+                    }
+                }
+                is RecorderStopResult.Failed -> if (!disposed) onError(result.message)
+            }
+            if (disposed) workerScope.cancel()
+        }
+    }
+
+    private fun stopAndFinalize(target: File, durationMs: Long, mimeType: String): RecorderStopResult {
         val current = recorder
         recorder = null
         if (durationMs < 1_000L) {
             runCatching { current?.release() }
-            target.parentFile?.deleteRecursively()
-            file = null
+            runCatching { target.parentFile?.deleteRecursively() }
             Log.i(TAG, "voice_recording_too_short durationMs=$durationMs")
-            onError("Hold longer to record a voice message")
-            return
+            return RecorderStopResult.Failed(startError ?: "Удерживайте дольше, чтобы записать голосовое сообщение")
+        }
+        if (current == null) {
+            runCatching { target.parentFile?.deleteRecursively() }
+            return RecorderStopResult.Failed(startError ?: "Не удалось сохранить голосовое сообщение")
         }
         try {
-            current?.stop()
+            current.stop()
         } catch (failure: Exception) {
             Log.w(TAG, "voice_recording_stop_failed durationMs=$durationMs", failure)
-            current?.release()
-            target.parentFile?.deleteRecursively()
-            file = null
-            onError("Could not save voice recording")
-            return
+            runCatching { current.release() }
+            runCatching { target.parentFile?.deleteRecursively() }
+            return RecorderStopResult.Failed("Не удалось сохранить голосовое сообщение")
         }
-        current?.release()
-        file = null
-        if (durationMs < 1_000L || !target.isFile || target.length() == 0L) {
-            target.parentFile?.deleteRecursively()
-            onError("Hold longer to record a voice message")
-            return
+        runCatching { current.release() }
+        if (!target.isFile || target.length() == 0L) {
+            runCatching { target.parentFile?.deleteRecursively() }
+            return RecorderStopResult.Failed("Удерживайте дольше, чтобы записать голосовое сообщение")
         }
         val actualDuration = runCatching {
             MediaMetadataRetriever().run {
@@ -185,17 +298,9 @@ actual class PlatformAudioNoteRecorder internal constructor(
                 }
             }
         }.getOrNull()?.let { ((it + 999L) / 1000L).toInt() } ?: ((durationMs + 999L) / 1000L).toInt()
-
-        onFinished(
-            RecordedVoiceNote(
-                path = target.absolutePath,
-                fileName = "voice-note.ogg",
-                mimeType = "audio/ogg",
-                durationSeconds = actualDuration.coerceAtLeast(1),
-                waveform = packTdLibWaveform(amplitudes),
-            )
-        )
-        Log.i(TAG, "voice_recording_saved durationSeconds=$actualDuration bytes=${target.length()}")
+        val snapshot = synchronized(amplitudesLock) { amplitudes.toList() }
+        Log.i(TAG, "voice_recording_encoded mime=$mimeType durationSeconds=$actualDuration")
+        return RecorderStopResult.Saved(snapshot, actualDuration.coerceAtLeast(1))
     }
 
     private fun discard() {
@@ -205,14 +310,26 @@ actual class PlatformAudioNoteRecorder internal constructor(
         _canceling = false
         timer?.cancel()
         timer = null
-        val current = recorder
-        recorder = null
-        if (SystemClock.elapsedRealtime() - startedAt >= 1_000L) {
-            runCatching { current?.stop() }
+        val target = file
+        val pendingStart = startJob
+        startJob = null
+        workerScope.launch {
+            pendingStart?.join()
+            withContext(Dispatchers.IO) {
+                val current = recorder
+                recorder = null
+                if (current != null) {
+                    if (SystemClock.elapsedRealtime() - startedAt >= 1_000L) {
+                        runCatching { current.stop() }
+                    }
+                    runCatching { current.release() }
+                }
+                runCatching { target?.parentFile?.deleteRecursively() }
+            }
+            file = null
+            starting = false
+            if (disposed) workerScope.cancel()
         }
-        current?.release()
-        file?.parentFile?.deleteRecursively()
-        file = null
     }
 
     private companion object {
@@ -220,18 +337,22 @@ actual class PlatformAudioNoteRecorder internal constructor(
     }
 }
 
+internal fun hasRecordAudioPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
 @Composable
 actual fun rememberPlatformVoiceRecorder(
     onFinished: (RecordedVoiceNote) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioNoteRecorder {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val scope = rememberCoroutineScope()
     val currentOnFinished by rememberUpdatedState(onFinished)
     val currentOnError by rememberUpdatedState(onError)
-    val recorder = remember(context) {
+    val recorder = remember(appContext) {
         PlatformAudioNoteRecorder(
-            context = context,
+            context = appContext,
             scope = scope,
             onFinished = { currentOnFinished(it) },
             onError = { currentOnError(it) },
@@ -246,15 +367,21 @@ actual fun rememberPlatformVoiceRecorder(
 @Composable
 actual fun rememberMicrophonePermissionState(): Pair<Boolean, () -> Unit> {
     val context = LocalContext.current
-    var granted by remember(context) {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
+    val appContext = remember(context) { context.applicationContext }
+    var granted by remember(appContext) { mutableStateOf(hasRecordAudioPermission(appContext)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, appContext) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = hasRecordAudioPermission(appContext)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = { ok -> granted = ok },
+        onResult = { ok -> granted = ok || hasRecordAudioPermission(appContext) },
     )
     return granted to { launcher.launch(Manifest.permission.RECORD_AUDIO) }
 }

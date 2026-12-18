@@ -45,7 +45,7 @@ internal class AndroidNotificationRenderer(
     private val postedTags = ConcurrentHashMap.newKeySet<String>()
 
     init {
-        channels(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) channels(context)
     }
 
     fun render(
@@ -78,7 +78,7 @@ internal class AndroidNotificationRenderer(
             )
             val title = if (hideContent) "BeyGram" else group.title
             val style = NotificationCompat.MessagingStyle(
-                Person.Builder().setName("You").build()
+                Person.Builder().setName("Вы").build()
             )
                 .setConversationTitle(title)
                 .setGroupConversation(group.isGroup)
@@ -89,7 +89,7 @@ internal class AndroidNotificationRenderer(
                     group.metadataReady, group.hasProtectedContent,
                 )
                 style.addMessage(
-                    if (preview) notice.text else "New message",
+                    if (preview) notice.text else "Новое сообщение",
                     notice.dateSeconds * 1000L,
                     Person.Builder().setName(if (hideSender) "Telegram" else notice.sender.ifBlank { title }).build(),
                 )
@@ -103,13 +103,13 @@ internal class AndroidNotificationRenderer(
             val publicVersion = NotificationCompat.Builder(context, MESSAGES)
                 .setSmallIcon(smallIcon)
                 .setContentTitle("BeyGram")
-                .setContentText("New message")
+                .setContentText("Новое сообщение")
                 .build()
 
             val builder = NotificationCompat.Builder(context, MESSAGES)
                 .setSmallIcon(smallIcon)
                 .setContentTitle(title)
-                .setContentText(if (latestPreview) latest.text else "New message")
+                .setContentText(if (latestPreview) latest.text else "Новое сообщение")
                 .setStyle(style)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -143,7 +143,7 @@ internal class AndroidNotificationRenderer(
             }
 
             val accountSubtitle = if (accountId == "legacy") null else accountDisplayName.ifBlank { accountId }
-            val replyFailed = if (failedReplies.containsKey(group.groupId)) "Reply failed" else null
+            val replyFailed = if (failedReplies.containsKey(group.groupId)) "Не удалось отправить ответ" else null
             val subtitle = listOfNotNull(accountSubtitle, replyFailed).joinToString(" · ")
             if (subtitle.isNotBlank()) builder.setSubText(subtitle)
 
@@ -205,12 +205,12 @@ internal class AndroidNotificationRenderer(
         topicId: Long,
     ): NotificationCompat.Action = NotificationCompat.Action.Builder(
         0,
-        "Reply",
+        "Ответить",
         AndroidNotificationIntents.reply(context, chatId, groupId, maxId, replyToMessageId, topicId, accountId),
     )
         .addRemoteInput(
             RemoteInput.Builder(AndroidNotificationIntents.REPLY_TEXT)
-                .setLabel("Message")
+                .setLabel("Сообщение")
                 .build()
         )
         .setAllowGeneratedReplies(false)
@@ -218,7 +218,21 @@ internal class AndroidNotificationRenderer(
 
     private fun decodeAvatarBitmap(bytes: ByteArray?): Bitmap? {
         if (bytes == null || bytes.isEmpty()) return null
-        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var sampleSize = 1
+            val maxSide = 256
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= maxSide) {
+                sampleSize *= 2
+            }
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }.getOrNull()
     }
 
     private fun resolveSmallIcon(context: Context): Int =
@@ -234,29 +248,32 @@ internal class AndroidNotificationRenderer(
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED) && NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-        fun channelBlocked(context: Context, channelId: String): Boolean =
-            context.getSystemService(NotificationManager::class.java)
+        fun channelBlocked(context: Context, channelId: String): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+            return context.getSystemService(NotificationManager::class.java)
                 .getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE
+        }
 
         fun messagesChannelBlocked(context: Context): Boolean = channelBlocked(context, MESSAGES)
 
         fun channels(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             context.getSystemService(NotificationManager::class.java).createNotificationChannels(
                 listOf(
                     NotificationChannel(
                         MESSAGES,
-                        "Messages",
+                        "Сообщения",
                         NotificationManager.IMPORTANCE_HIGH,
                     ).apply {
-                        description = "Incoming message notifications"
+                        description = "Уведомления о входящих сообщениях"
                         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                     },
                     NotificationChannel(
                         CONNECTION,
-                        "Background connection",
+                        "Фоновое подключение",
                         NotificationManager.IMPORTANCE_LOW,
                     ).apply {
-                        description = "Keeps Telegram connection active"
+                        description = "Поддерживает соединение с Telegram активным"
                         setSound(null, null)
                         enableVibration(false)
                         setShowBadge(false)

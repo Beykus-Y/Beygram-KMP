@@ -62,6 +62,10 @@ import io.xbot.tdlib.api.UpdateUnreadChatCount
 import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -98,6 +102,7 @@ internal class TdNotificationsController(
     private val senderNames = mutableMapOf<Long, String>()
     private val resolvingChats = mutableSetOf<Long>()
     private val resolvingSenders = mutableSetOf<Long>()
+    private val resolutionJobs = mutableSetOf<Job>()
     private var configuredOptions = false
 
     override fun updatePresentation(presentation: NotificationPresentation) {
@@ -331,11 +336,12 @@ internal class TdNotificationsController(
             (msg.senderId as? MessageSenderUser)?.userId
         }.distinct().filter { it !in senderNames && resolvingSenders.add(it) }
 
-    private fun resolveChatsAsync(chatIds: List<Long>) {
+    private suspend fun resolveChatsAsync(chatIds: List<Long>) {
         chatIds.forEach { id ->
-            scope.launch {
+            launchResolution {
                 try {
                     val chat = td.send(GetChat(chatId = id))
+                    currentCoroutineContext().ensureActive()
                     onChatLoaded(chat)
                     lock.withLock {
                         chats[chat.id] = chat
@@ -353,19 +359,25 @@ internal class TdNotificationsController(
         }
     }
 
-    private fun resolveSendersAsync(userIds: List<Long>) {
+    private suspend fun resolveSendersAsync(userIds: List<Long>) {
         userIds.forEach { uid ->
-            scope.launch {
+            launchResolution {
                 try {
                     val user = td.send(GetUser(userId = uid))
+                    currentCoroutineContext().ensureActive()
                     val name = listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
                     if (name.isNotBlank()) {
                         lock.withLock {
                             senderNames[uid] = name
-                            groups.replaceAll { _, group ->
-                                group.copy(notices = group.notices.map { n ->
-                                    if (n.sender.isBlank()) n.copy(sender = name) else n
-                                })
+                            for (key in groups.keys.toList()) {
+                                val group = groups[key] ?: continue
+                                if (group.isSecret || chats[group.chatId]?.type is ChatTypeSecret) continue
+                                val updatedNotices = group.notices.map { n ->
+                                    if (n.senderUserId == uid && n.sender.isBlank()) n.copy(sender = name) else n
+                                }
+                                if (updatedNotices != group.notices) {
+                                    groups[key] = group.copy(notices = updatedNotices)
+                                }
                             }
                             publishLocked()
                         }
@@ -380,13 +392,32 @@ internal class TdNotificationsController(
         }
     }
 
+    private suspend fun launchResolution(block: suspend () -> Unit) {
+        lateinit var job: Job
+        lock.withLock {
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    block()
+                } finally {
+                    lock.withLock { resolutionJobs.remove(job) }
+                }
+            }
+            resolutionJobs += job
+        }
+        job.start()
+    }
+
     private fun refreshAllGroupMetadataLocked() {
-        groups.replaceAll { _, group -> enrichWithMetadataLocked(group) }
+        for (key in groups.keys.toList()) {
+            val group = groups[key] ?: continue
+            groups[key] = enrichWithMetadataLocked(group)
+        }
     }
 
     private fun refreshChatGroupMetadataLocked(chatId: Long) {
-        groups.replaceAll { _, group ->
-            if (group.chatId == chatId) enrichWithMetadataLocked(group) else group
+        for (key in groups.keys.toList()) {
+            val group = groups[key] ?: continue
+            if (group.chatId == chatId) groups[key] = enrichWithMetadataLocked(group)
         }
     }
 
@@ -423,23 +454,25 @@ internal class TdNotificationsController(
     private fun toNoticeItem(notification: Notification): NotificationNoticeItem? = when (val type = notification.type) {
         is NotificationTypeNewMessage -> {
             val msg = type.message
-            val previewAllowed = type.showPreview && msg.canBeSaved && msg.selfDestructType == null && msg.ephemeralContent == null
+            val previewAllowed = type.showPreview && msg.canBeSaved && msg.selfDestructType == null &&
+                msg.ephemeralContent == null && msg.restrictionInfo == null
             val topicId = (msg.topicId as? MessageTopicForum)?.forumTopicId?.toLong() ?: 0L
             NotificationNoticeItem(
                 id = notification.id,
                 dateSeconds = notification.date.toLong(),
                 sender = resolveSenderNameLocked(msg.senderId),
-                text = if (previewAllowed) formatNotificationPreview(msg) else "New message",
+                text = if (previewAllowed) formatNotificationPreview(msg) else "Новое сообщение",
                 previewAllowed = previewAllowed,
                 messageId = msg.id,
                 topicId = topicId,
+                senderUserId = (msg.senderId as? MessageSenderUser)?.userId,
             )
         }
         is NotificationTypeNewSecretChat -> NotificationNoticeItem(
             id = notification.id,
             dateSeconds = notification.date.toLong(),
             sender = "",
-            text = "New secret chat",
+            text = "Новый секретный чат",
             previewAllowed = false,
         )
         else -> null
@@ -455,7 +488,7 @@ internal class TdNotificationsController(
     }
 
     private suspend fun reset() {
-        lock.withLock {
+        val pendingJobs = lock.withLock {
             groups.clear()
             chats.clear()
             chatMutes.clear()
@@ -463,7 +496,11 @@ internal class TdNotificationsController(
             senderNames.clear()
             resolvingChats.clear()
             resolvingSenders.clear()
+            val jobs = resolutionJobs.toList()
+            resolutionJobs.clear()
+            jobs
         }
+        pendingJobs.forEach { it.cancel() }
         _notificationsState.value = NotificationsState()
     }
 }
@@ -482,13 +519,13 @@ private fun scopeKeyOf(chat: Chat): ScopeKey = when (val t = chat.type) {
 
 private fun formatNotificationPreview(message: Message): String = when (val content = message.content) {
     is MessageText -> content.text.text.take(1000)
-    is MessagePhoto -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Photo: ${it.take(1000)}" } ?: "Photo"
-    is MessageVideo -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Video: ${it.take(1000)}" } ?: "Video"
+    is MessagePhoto -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Фото: ${it.take(1000)}" } ?: "Фото"
+    is MessageVideo -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Видео: ${it.take(1000)}" } ?: "Видео"
     is MessageAnimation -> "GIF"
-    is MessageVoiceNote -> "Voice message"
-    is MessageVideoNote -> "Video message"
-    is MessageAudio -> "Audio"
-    is MessageDocument -> "File: ${content.document.fileName.take(1000)}"
-    is MessageSticker -> "Sticker ${content.sticker.emoji}".trim()
-    else -> message.chatBody().takeIf { it.isNotBlank() } ?: "New message"
+    is MessageVoiceNote -> "Голосовое сообщение"
+    is MessageVideoNote -> "Видеосообщение"
+    is MessageAudio -> "Аудио"
+    is MessageDocument -> "Файл: ${content.document.fileName.take(1000)}"
+    is MessageSticker -> "Стикер ${content.sticker.emoji}".trim()
+    else -> message.chatBody().takeIf { it.isNotBlank() } ?: "Новое сообщение"
 }

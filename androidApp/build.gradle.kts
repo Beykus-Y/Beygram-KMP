@@ -2,29 +2,77 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val beygramApplicationId = providers.gradleProperty("beygram.applicationId")
+    .getOrElse("com.beykus.beygram.kmp.sandbox")
+val releaseKeystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH")
+    .orElse(providers.environmentVariable("BEYGRAM_ANDROID_KEYSTORE_PATH"))
+    .orNull
+val releaseKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD")
+    .orElse(providers.environmentVariable("BEYGRAM_ANDROID_KEYSTORE_PASSWORD"))
+    .orNull
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS")
+    .orElse(providers.environmentVariable("BEYGRAM_ANDROID_KEY_ALIAS"))
+    .orNull
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD")
+    .orElse(providers.environmentVariable("BEYGRAM_ANDROID_KEY_PASSWORD"))
+    .orNull
+val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+    !releaseKeystorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.beykus.beygram.kmp.android"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
-        applicationId = "com.beykus.beygram.kmp.sandbox"
+        applicationId = beygramApplicationId
         minSdk = 24; targetSdk = 37; versionCode = 1; versionName = "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        resValue("string", "shortcut_target_package", beygramApplicationId)
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+                project(":composeApp").file("proguard-rules.pro"),
+            )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        resValues = true
+    }
 }
 dependencies {
     implementation(project(":composeApp"))
     implementation(project(":design-ui"))
-    implementation("androidx.activity:activity-compose:1.12.4")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-    debugImplementation("androidx.compose.ui:ui-test-manifest:1.13.0")
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.13.0")
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.test:runner:1.7.0")
+    implementation(project(":update-core"))
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core)
+    implementation(libs.kotlinx.coroutines.core)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }
-
-dependencies { implementation(project(":update-core")); implementation("androidx.core:core:1.16.0") }
