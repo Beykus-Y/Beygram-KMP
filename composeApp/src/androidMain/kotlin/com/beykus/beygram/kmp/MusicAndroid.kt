@@ -1,6 +1,10 @@
 package com.beykus.beygram.kmp
 
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
 import android.content.Context
+import android.content.ContextWrapper
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -42,7 +46,7 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
                     player.setDataSource(generated!!.absolutePath)
                 }
                 is MusicMedia.Local -> player.setDataSource(app, Uri.parse(media.ref))
-                is MusicMedia.Stream -> player.setDataSource(media.url)
+                is MusicMedia.Stream -> player.setDataSource(app, Uri.parse(media.url), mapOf("android-allow-cross-domain-redirect" to "0"))
             }
             suspendCancellableCoroutine { continuation ->
                 player.setOnPreparedListener { if(continuation.isActive) continuation.resume(Unit) }
@@ -53,6 +57,7 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
                 }
                 player.prepareAsync()
             }
+            player.setOnCompletionListener { abandonFocus() }
             ready = true
         } catch(t: Throwable) { if(mp===player) clear(); throw t }
         finally { generated?.delete() }
@@ -63,7 +68,8 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
         check(audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC,AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         p.start()
     }
-    override fun pause() { if(ready && !failed) mp?.let { if(it.isPlaying) it.pause() } }
+    @Suppress("DEPRECATION") private fun abandonFocus() { audio.abandonAudioFocus(focus) }
+    override fun pause() { if(ready && !failed) mp?.let { if(it.isPlaying) it.pause() }; abandonFocus() }
     override fun snapshot(): DeckState {
         if(failed) error("Audio output unavailable")
         val p = mp ?: return DeckState(0,0,false)
@@ -73,8 +79,25 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     override fun clear() { ready=false; failed=false; mp?.release(); mp=null; audio.abandonAudioFocus(focus) }
 }
 @Composable internal actual fun rememberMusicDeck(): MusicDeck? {
-    val app = LocalContext.current.applicationContext
-    return remember(app) { AndroidMusicDeck(app) }
+    val context = LocalContext.current
+    val app = context.applicationContext as Application
+    val deck = remember(app) { AndroidMusicDeck(app) }
+    DisposableEffect(context,deck) {
+        var owner: Context? = context
+        while(owner is ContextWrapper && owner !is Activity) owner = owner.baseContext
+        val listener = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStopped(a:Activity) { if(a===owner) deck.pause() }
+            override fun onActivityCreated(a:Activity,b:Bundle?) {}
+            override fun onActivityStarted(a:Activity) {}
+            override fun onActivityResumed(a:Activity) {}
+            override fun onActivityPaused(a:Activity) {}
+            override fun onActivitySaveInstanceState(a:Activity,b:Bundle) {}
+            override fun onActivityDestroyed(a:Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(listener)
+        onDispose { app.unregisterActivityLifecycleCallbacks(listener) }
+    }
+    return deck
 }
 @Composable internal actual fun rememberAudioPicker(onAudio: (String, MusicMedia.Local) -> Unit): (() -> Unit)? {
     val app = LocalContext.current.applicationContext

@@ -26,10 +26,12 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
     val available get() = deck != null
     val streamSupported get() = deck?.supportsCatalogStreams == true
     private var preparation: Job? = null
+    private var generation = 0L
 
     fun play(label: String, subtitle: String, media: MusicMedia) {
         val output = deck ?: return
         if (busy) return
+        val active = ++generation
         busy = true; error = ""; title = label; artist = subtitle; status = DeckState(0,0,false)
         preparation = scope.launch {
             try {
@@ -39,7 +41,7 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
                 output.clear(); error = "Audio preparation timed out. Try again."
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { output.clear(); error = "Could not play this audio. Check the output device or choose a supported file." }
-            finally { busy = false }
+            finally { if(generation == active) busy = false }
         }
     }
     fun tick() {
@@ -55,7 +57,7 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
             tick()
         } catch (_: Exception) { error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
     }
-    fun stop() { preparation?.cancel(); deck?.clear(); title=""; artist=""; status=DeckState(0,0,false); error=""; busy=false }
+    fun stop() { ++generation; preparation?.cancel(); deck?.clear(); title=""; artist=""; status=DeckState(0,0,false); error=""; busy=false }
 }
 private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (sec/60).toString()+":"+(sec%60).toString().padStart(2,'0') }
 
