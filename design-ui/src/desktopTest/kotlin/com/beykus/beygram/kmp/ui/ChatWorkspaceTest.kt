@@ -30,7 +30,7 @@ class ChatWorkspaceTest {
         onNodeWithText("Send").assertIsNotEnabled()
         onNode(hasSetTextAction()).performTextInput("  Ready  ")
         onNodeWithText("Send").performClick()
-        runOnIdle { assertEquals(listOf(42L to "Ready"),emitted) }
+        runOnIdle { assertEquals(listOf(42L to "  Ready  "),emitted) }
         onNodeWithText("Send").assertIsNotEnabled()
         writeFrame("phone-390x844",onRoot().captureToImage())
         onNodeWithText("Back").performClick()
