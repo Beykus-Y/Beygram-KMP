@@ -105,11 +105,25 @@ interface ChatFoldersGateway {
     val folderLoadStates: StateFlow<Map<Int, ChatFolderLoadState>>
         get() = MutableStateFlow(emptyMap())
 
+    /** Pagination state of the Main ("All") chat list; folders use [folderLoadStates]. */
+    val mainLoadState: StateFlow<ChatFolderLoadState>
+        get() = MutableStateFlow(ChatFolderLoadState(hasMore = false))
+
     suspend fun selectChatList(target: ChatListFilterTarget): Result<Unit> =
         Result.failure(UnsupportedOperationException("Chat folders unavailable"))
 
     suspend fun loadMoreFolderChats(folderId: Int, limit: Int = 100): Result<Unit> =
         Result.failure(UnsupportedOperationException("Chat folders unavailable"))
+
+    /** Loads the next server-backed page of the Main chat list through TDLib `LoadChats`. */
+    suspend fun loadMoreMainChats(limit: Int = 50): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Chat folders unavailable"))
+
+    /** Loads the next page for whichever chat list is active right now. */
+    suspend fun loadMoreActiveChats(limit: Int = 50): Result<Unit> = when (val target = activeChatList.value) {
+        ChatListFilterTarget.Main -> loadMoreMainChats(limit)
+        is ChatListFilterTarget.Folder -> loadMoreFolderChats(target.folderId, limit)
+    }
 
     suspend fun chatsInList(target: ChatListFilterTarget, limit: Int = 50): List<FolderChatItem> =
         emptyList()

@@ -338,7 +338,7 @@ class TdGateway internal constructor(
         }
     }
     override suspend fun chats(): List<ChatRow> {
-        // A 404 on loadChats means the server has no more chats to load.
+        // One TDLib load step for the legacy one-shot contract; a 404 means there are no more chats.
         try { td.send(LoadChats(chatList = ChatListMain, limit = 50)) }
         catch (e: TdException) { if (e.code != 404) throw e }
         return td.send(GetChats(chatList = ChatListMain, limit = 50)).chatIds.map { id ->
@@ -464,8 +464,10 @@ class TdGateway internal constructor(
     override val folderChats: StateFlow<Map<Int, List<FolderChatItem>>> get() = foldersController.folderChats
     override val activeChats: StateFlow<List<FolderChatItem>> get() = foldersController.activeChats
     override val folderLoadStates: StateFlow<Map<Int, ChatFolderLoadState>> get() = foldersController.folderLoadStates
+    override val mainLoadState: StateFlow<ChatFolderLoadState> get() = foldersController.mainLoadState
     override suspend fun selectChatList(target: ChatListFilterTarget) = foldersController.selectChatList(target)
     override suspend fun loadMoreFolderChats(folderId: Int, limit: Int) = foldersController.loadMoreFolderChats(folderId, limit)
+    override suspend fun loadMoreMainChats(limit: Int) = foldersController.loadMoreMainChats(limit)
     override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =

@@ -57,6 +57,8 @@ internal fun Message.mediaSummary(allowed: Boolean): ChatMediaSummary? {
 internal fun MessageContent.chatBody(): String = when (this) {
     is MessageText -> text.text
     is MessagePhoto -> caption.text
+    is MessageVideo -> caption.text
+    is MessageAnimation -> caption.text
     is MessageAudio -> caption.text
     is MessageVoiceNote -> caption.text
     is MessageDocument -> caption.text
@@ -64,3 +66,30 @@ internal fun MessageContent.chatBody(): String = when (this) {
 }
 
 internal fun Message.chatBody(): String = content.chatBody()
+
+/**
+ * Human-readable chat-list preview. Captions win when present; otherwise the preview names
+ * the content kind instead of showing the unhelpful "[Media]" placeholder.
+ */
+internal fun MessageContent.previewText(): String = when (this) {
+    is MessageText -> text.text
+    is MessagePhoto -> caption.text.ifBlank { "Фото" }
+    is MessageVideo -> caption.text.ifBlank { "Видео" }
+    is MessageAnimation -> caption.text.ifBlank { "GIF" }
+    is MessageVideoNote -> "Кружочек"
+    is MessageVoiceNote -> caption.text.ifBlank { "Голосовое" }
+    is MessageSticker -> "Стикер"
+    is MessageDocument -> caption.text.ifBlank { "Файл" }
+    is MessageAudio -> caption.text.ifBlank { "Аудио" }
+    is MessageLocation -> "Геопозиция"
+    is MessageContact -> "Контакт"
+    is MessagePoll -> "Опрос"
+    is MessageDice -> "Кубик"
+    is MessageCall -> "Звонок"
+    is MessageGame -> "Игра"
+    is MessageInvoice -> "Счёт"
+    is MessageStory -> "История"
+    else -> chatBody().takeUnless { it == "[Media]" } ?: "Сообщение"
+}
+
+internal fun Message.previewText(): String = content.previewText()
