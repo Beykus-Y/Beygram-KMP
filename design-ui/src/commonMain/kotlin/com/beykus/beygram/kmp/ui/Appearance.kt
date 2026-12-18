@@ -55,8 +55,10 @@ fun AppearanceHost(
         if (open) AppearanceSettings(
             value = appearance,
             change = {
-                appearance = it
-                notSaved = store?.let { disk -> runCatching { disk.write(it.encode()) }.isFailure } ?: false
+                if (appearance != it || notSaved) {
+                    appearance = it
+                    notSaved = store?.let { disk -> runCatching { disk.write(it.encode()) }.isFailure } ?: false
+                }
             },
             dismiss = { open = false },
             notSaved = notSaved,

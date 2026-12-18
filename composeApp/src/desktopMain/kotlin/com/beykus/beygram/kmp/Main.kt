@@ -5,7 +5,8 @@ import androidx.compose.ui.window.*
 import kotlinx.coroutines.*
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.prefs.Preferences
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.StandardCopyOption
 import com.beykus.beygram.kmp.ui.AppearanceStore
 
 fun main(args: Array<String>) {
@@ -16,7 +17,7 @@ fun main(args: Array<String>) {
     val dir = if (smoke) Files.createTempDirectory("beygram-kmp-smoke") else
         Path.of(System.getProperty("user.home"), ".beygram-kmp", "tdlib")
     val gateway = TdGateway(dir.toString())
-    val appearance = if (smoke) null else DesktopAppearance
+    val appearance = if (smoke) null else DesktopAppearance(dir.resolveSibling("appearance.txt"))
     try {
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
@@ -38,8 +39,17 @@ fun main(args: Array<String>) {
     if (report != null) Files.writeString(Path.of(report), "window-visible; TDLib=" + checkNotNull(verifiedVersion))
 }
 
-private object DesktopAppearance : AppearanceStore {
-    private val preferences by lazy { Preferences.userRoot().node("/com/beykus/beygram-kmp/appearance") }
-    override fun read(): String? = preferences.get("workspace", null)
-    override fun write(record: String) { preferences.put("workspace", record); preferences.flush() }
+internal class DesktopAppearance(private val path: Path) : AppearanceStore {
+    override fun read(): String? = if (Files.isRegularFile(path) && Files.size(path) <= 64) Files.readString(path) else null
+    override fun write(record: String) {
+        require(record.length <= 64)
+        val parent = path.toAbsolutePath().parent
+        Files.createDirectories(parent)
+        val temp = Files.createTempFile(parent, ".appearance-", ".tmp")
+        try {
+            Files.writeString(temp, record)
+            try { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
+            catch (_: AtomicMoveNotSupportedException) { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING) }
+        } finally { Files.deleteIfExists(temp) }
+    }
 }
