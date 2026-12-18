@@ -1,0 +1,147 @@
+package com.beykus.beygram.kmp.android
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import com.beykus.beygram.kmp.DocumentChooser
+import com.beykus.beygram.kmp.DocumentError
+import com.beykus.beygram.kmp.DocumentSelectionException
+import com.beykus.beygram.kmp.LocalDocument
+import com.beykus.beygram.kmp.TdGateway
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+private class Choice { var current: CompletableDeferred<Uri?>? = null }
+
+@Composable
+internal fun rememberDocuments(context: Context): DocumentChooser {
+    val choice = remember { Choice() }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val request = choice.current
+        choice.current = null
+        request?.complete(uri)
+    }
+    return remember(launcher,context) {
+        DocumentChooser {
+            check(choice.current == null) { "A document picker is already open" }
+            val request = CompletableDeferred<Uri?>()
+            choice.current = request
+            try { launcher.launch(arrayOf("*/*")) }
+            catch (e: Exception) { choice.current = null; throw e }
+            val uri = request.await() ?: return@DocumentChooser null
+            var staged: LocalDocument? = null
+            try { stageDocument(context,uri) { staged = it } }
+            catch (e: CancellationException) {
+                staged?.discardUnsubmittedCopy()
+                throw e
+            }
+        }
+    }
+}
+
+private val copyMutex = Mutex()
+private const val MAX_DOCUMENT = 32L * 1024 * 1024
+private const val MAX_OUTBOX = 128L * 1024 * 1024
+
+/** Grant is from the user's pick only. Copy into our private, bounded cache for TDLib's asynchronous read. */
+private suspend fun stageDocument(
+    context: Context, uri: Uri, staged: (LocalDocument) -> Unit,
+): LocalDocument = withContext(Dispatchers.IO) {
+    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+    copyMutex.withLock {
+        val source = context.contentResolver
+        val providerName = source.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        val name = providerName.orEmpty().substringAfterLast('/').substringAfterLast('\\')
+            .filterNot { it.isISOControl() }.trim().take(120)
+            .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Document"
+        val root = File(context.noBackupFilesDir,"kmp-outbox")
+        if (!root.isDirectory && !root.mkdir()) throw IOException("Could not create outbox")
+        if (root.listFiles().orEmpty().size >= 64) throw DocumentSelectionException(DocumentError.OutboxFull)
+        val allowed = (MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length)).coerceAtMost(MAX_DOCUMENT)
+        if (allowed < 1) throw DocumentSelectionException(DocumentError.OutboxFull)
+        val folder = File(root,UUID.randomUUID().toString())
+        if (!folder.mkdir()) throw IOException("Could not open staging directory")
+        try {
+            val content = File(folder,"content")
+            if (!content.mkdir()) throw IOException("Could not open document staging")
+            val target = File(content,name)
+            val input = source.openInputStream(uri) ?: throw IOException("Document is not readable")
+            var total = 0L
+            input.use { read ->
+                target.outputStream().use { write ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = read.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > allowed) throw DocumentSelectionException(
+                            if (allowed == MAX_DOCUMENT) DocumentError.TooLarge else DocumentError.OutboxFull)
+                        write.write(buffer,0,n)
+                    }
+                }
+            }
+            if (total == 0L) throw DocumentSelectionException(DocumentError.Empty)
+            ownedDocument(folder,target).also(staged)
+        } catch (e: Exception) {
+            folder.deleteRecursively()
+            throw e
+        }
+    }
+}
+
+private fun ownedDocument(folder: File, content: File): LocalDocument {
+    val attempted = File(folder,"attempted")
+    val receipt = File(folder,"receipt")
+    return LocalDocument(content.absolutePath, content.name,
+        started = { attempted.writeText("submitted") },
+        accepted = { chat, message ->
+            val temp = File(folder,"receipt.tmp")
+            temp.writeText("$chat $message")
+            if (!temp.renameTo(receipt)) throw IOException("Could not preserve pending document receipt")
+        },
+        rejected = { attempted.delete() },
+        discardCopy = { folder.deleteRecursively() },
+    )
+}
+
+/** Restore only app-owned staged files. Never prune any attempted/unknown/pending upload by age. */
+internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway) = withContext(Dispatchers.IO) {
+    val retention = 24L * 60 * 60 * 1000
+    val now = System.currentTimeMillis()
+    val root = File(context.noBackupFilesDir,"kmp-outbox")
+    val pending = copyMutex.withLock {
+        root.listFiles().orEmpty().mapNotNull { folder ->
+            val receipt = File(folder,"receipt")
+            val attempted = File(folder,"attempted")
+            if (!attempted.exists() && !receipt.exists() && now - folder.lastModified() > retention) {
+                folder.deleteRecursively()
+                return@mapNotNull null
+            }
+            if (!receipt.isFile || receipt.length() !in 1L..64L) return@mapNotNull null
+            val parts = runCatching { receipt.readText().trim().split(' ') }.getOrNull() ?: return@mapNotNull null
+            val chat = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val message = parts.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+            val content = File(folder,"content").listFiles()?.singleOrNull()?.takeIf { it.isFile }
+                ?: return@mapNotNull null
+            Triple(chat,message,ownedDocument(folder,content))
+        }
+    }
+    for ((chat,message,document) in pending) gateway.restoreDocument(chat,message,document)
+}

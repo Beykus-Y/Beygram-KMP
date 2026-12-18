@@ -13,7 +13,13 @@ import kotlin.test.*
 import kotlin.time.Duration
 
 /** TDLib's documented JSON interface, exercised below the real wrapper's request routing/serialization. */
-private class ScriptedTd(private val queueSends: Boolean = false) : TdLib {
+private class ScriptedTd(
+    private val queueSends: Boolean = false,
+    private val fullLogin: Boolean = false,
+    private val requirePassword: Boolean = false,
+    private val rejectFirstDocument: Boolean = false,
+) : TdLib {
+    private var documentSubmissions = 0
     private data class Outbox(val id: Int, val text: String, val status: TextStatus)
     private val outbox = MutableStateFlow<Outbox?>(null)
 
@@ -56,7 +62,17 @@ private class ScriptedTd(private val queueSends: Boolean = false) : TdLib {
     val requests = mutableListOf<JsonObject>()
     private val events = Channel<String>(Channel.UNLIMITED)
     fun emitAuth(state: String) {
-        events.trySend("""{"@client_id":1,"@type":"updateAuthorizationState","authorization_state":{"@type":"$state"}}""")
+        val auth = buildJsonObject {
+            put("@type",state)
+            if (state == "authorizationStateWaitCode") put("code_info",buildJsonObject {
+                put("@type","authenticationCodeInfo")
+                put("phone_number","+10000000000")
+                put("type",buildJsonObject { put("@type","authenticationCodeTypeTelegramMessage"); put("length",5) })
+            })
+        }
+        events.trySend(buildJsonObject {
+            put("@client_id",1); put("@type","updateAuthorizationState"); put("authorization_state",auth)
+        }.toString())
     }
     override fun createClientId() = 1
     override fun send(clientId: Int, request: String) {
@@ -68,12 +84,37 @@ private class ScriptedTd(private val queueSends: Boolean = false) : TdLib {
             when (kind) {
                 "getOption" -> { put("@type", "optionValueString"); put("value", "1.8.71") }
                 "loadChats" -> { put("@type","error"); put("code",404); put("message","No more chats") }
-                "getChats" -> { put("@type","chats"); put("chat_ids",buildJsonArray {}) }
+                "getChats" -> {
+                    put("@type","chats")
+                    put("chat_ids",buildJsonArray { if (fullLogin) add(JsonPrimitive(42)) })
+                }
+                "getChat" -> {
+                    put("@type","chat"); put("id",42); put("title","Fixture chat")
+                    put("type",buildJsonObject { put("@type","chatTypePrivate"); put("user_id",5) })
+                    for ((key,type) in listOf("permissions" to "chatPermissions",
+                        "notification_settings" to "chatNotificationSettings",
+                        "available_reactions" to "chatAvailableReactionsAll",
+                        "video_chat" to "videoChat")) put(key,buildJsonObject { put("@type",type) })
+                }
                 "getChatHistory" -> {
                     put("@type","messages")
                     put("messages",buildJsonArray { add(message(outbox.value)) })
                 }
-                "sendMessage" -> if (queueSends) {
+                "sendMessage" -> if (fullLogin) {
+                    val input = json.getValue("input_message_content").jsonObject
+                    if (input.getValue("@type").jsonPrimitive.content != "inputMessageDocument") {
+                        message(null).forEach { (name,value) -> put(name,value) }
+                    } else {
+                        documentSubmissions++
+                        if (rejectFirstDocument && documentSubmissions == 1) {
+                            fixtureError().forEach { (name,value) -> put(name,value) }
+                        } else {
+                            val pending = Outbox(71,"document fixture",TextStatus.Pending)
+                            outbox.value = pending
+                            message(pending).forEach { (name,value) -> put(name,value) }
+                        }
+                    }
+                } else if (queueSends) {
                     val text = json.getValue("input_message_content").jsonObject
                         .getValue("text").jsonObject.getValue("text").jsonPrimitive.content
                     val pending = Outbox(21,text,TextStatus.Pending)
@@ -91,6 +132,10 @@ private class ScriptedTd(private val queueSends: Boolean = false) : TdLib {
         when (kind) {
             "getOption" -> emitAuth("authorizationStateWaitTdlibParameters")
             "setTdlibParameters" -> emitAuth("authorizationStateWaitPhoneNumber")
+            "setAuthenticationPhoneNumber" -> if (fullLogin) emitAuth("authorizationStateWaitCode")
+            "checkAuthenticationCode" -> if (fullLogin) emitAuth(
+                if (requirePassword) "authorizationStateWaitPassword" else "authorizationStateReady")
+            "checkAuthenticationPassword" -> if (fullLogin) emitAuth("authorizationStateReady")
             "close" -> { emitAuth("authorizationStateClosed"); events.close() }
         }
     }
@@ -126,6 +171,100 @@ class TdGatewayTest {
                 gateway.leave(42)
             } finally { gateway.shutdown() }
         } }
+    }
+
+    @Test fun scriptedPhoneAndCodeReachChatHistoryAndOnlyExplicitSends() = verifyFullFlow(false)
+
+    @Test fun scriptedPhoneAndCodeWithTwoFactorReachChatHistoryAndOnlyExplicitSends() = verifyFullFlow(true)
+
+    private fun verifyFullFlow(twoFactor: Boolean) = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fake = ScriptedTd(fullLogin = true, requirePassword = twoFactor)
+            val gateway = TdGateway("fixture-only",fake)
+            try {
+                assertEquals("1.8.71",gateway.start())
+                gateway.login.first { it == LoginStep.AppKeys }
+                gateway.configure(123,"fake-app-key")
+                gateway.login.first { it == LoginStep.Phone }
+                gateway.authenticate(LoginStep.Phone,"+10000000000")
+                gateway.login.first { it == LoginStep.Code }
+                gateway.authenticate(LoginStep.Code,"12345")
+                if (twoFactor) {
+                    gateway.login.first { it == LoginStep.Password }
+                    gateway.authenticate(LoginStep.Password,"fixture-password")
+                }
+                gateway.login.first { it == LoginStep.Ready }
+                assertEquals(listOf(ChatRow(42,"Fixture chat")),gateway.chats())
+                gateway.open(42)
+                assertEquals(listOf(TextRow(7,"fixture",false)),gateway.history(42))
+                fun sends() = fake.requests.filter { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
+                assertTrue(sends().isEmpty())
+                val doc = LocalDocument("/fixture/chosen-video.mp4","chosen-video.mp4")
+                assertTrue(sends().isEmpty())
+                gateway.send(42,"  explicit text  ")
+                gateway.sendDocument(42,doc)
+                val queued = sends().map { it.getValue("input_message_content").jsonObject }
+                assertEquals(2,queued.size)
+                assertTrue(sends().all { it.getValue("chat_id").jsonPrimitive.int == 42 })
+                assertEquals("  explicit text  ",queued[0].getValue("text").jsonObject.getValue("text").jsonPrimitive.content)
+                assertEquals("inputMessageDocument",queued[1].getValue("@type").jsonPrimitive.content)
+                val attachment = queued[1].getValue("document").jsonObject
+                assertTrue(attachment.getValue("disable_content_type_detection").jsonPrimitive.boolean)
+                val file = attachment.getValue("document").jsonObject
+                assertEquals("inputFileLocal",file.getValue("@type").jsonPrimitive.content)
+                assertEquals("/fixture/chosen-video.mp4",file.getValue("path").jsonPrimitive.content)
+                assertEquals(twoFactor,fake.requests.any { it["@type"]?.jsonPrimitive?.content == "checkAuthenticationPassword" })
+                gateway.leave(42)
+            } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun definiteRefusalKeepsFileForOneExplicitRetryAndPendingCopyClearsOnlyAfterTerminal() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fake = ScriptedTd(fullLogin = true, rejectFirstDocument = true)
+            val gateway = TdGateway("fixture-only",fake)
+            val releases = Channel<Unit>(Channel.UNLIMITED)
+            var prepared = 0
+            var rejected = 0
+            val file = LocalDocument("/fixture/report.pdf","report.pdf",
+                started = { prepared++ },
+                accepted = { chat,msg -> check(chat == 42L && msg == 71L) },
+                rejected = { rejected++ },
+                discardCopy = { releases.trySend(Unit) },
+            )
+            fun sends() = fake.requests.filter { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
+            try {
+                gateway.start()
+                val rejectedSend = assertFailsWith<DocumentNotQueuedException> { gateway.sendDocument(42,file) }
+                assertFalse(rejectedSend.message.orEmpty().contains("report.pdf"))
+                assertEquals(1,rejected)
+                assertEquals(1,sends().size)
+                assertTrue(releases.tryReceive().isFailure)
+                gateway.sendDocument(42,file)
+                assertEquals(2,prepared)
+                assertEquals(2,sends().size)
+                assertTrue(releases.tryReceive().isFailure)
+                fake.resolveQueuedSend(TextStatus.Sent)
+                withTimeout(4_000) { releases.receive() }
+                assertTrue(releases.tryReceive().isFailure)
+                assertEquals(2,sends().size)
+            } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun earlyTerminalAndRepeatedTerminalDoNotLoseOrReleaseTheWrongUpload() = runTest {
+        val registry = DocumentUploads()
+        var released = 0
+        val file = LocalDocument("/fixture/report.pdf","report.pdf",discardCopy = { released++ })
+        registry.complete(UploadKey(6,7))
+        registry.bind(UploadKey(8,7),file)
+        assertEquals(0,released)
+        registry.bind(UploadKey(6,7),file)
+        assertEquals(1,released)
+        registry.complete(UploadKey(6,7))
+        assertEquals(1,released)
+        registry.complete(UploadKey(8,7))
+        assertEquals(2,released)
     }
 
     @Test fun acceptedSendCanFailLaterWithoutLosingItsText() = verifyOutbox(TextStatus.Failed,21L)

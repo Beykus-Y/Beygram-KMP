@@ -12,8 +12,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 
 @Composable
-fun App(gateway: Telegram) {
+fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
+    key(gateway) { MusicFrame(login == LoginStep.Ready) { TelegramSurface(gateway, documentChooser, login) } }
+}
+@Composable private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?, login: LoginStep) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
     var rows by remember { mutableStateOf(emptyList<ChatRow>()) }
@@ -58,6 +61,13 @@ fun App(gateway: Telegram) {
         BeyGramTheme {
             Column(Modifier.fillMaxSize()) {
                 if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
+                if (chat != null && documentChooser != null) key(chat.id) {
+                    AttachmentActions(documentChooser) { document ->
+                        check(chat.id == selected?.id)
+                        gateway.sendDocument(chat.id, document)
+                        if (chat.id == selected?.id) reload++
+                    }
+                }
                 ChatWorkspace(
                     state = ChatWorkspaceState(
                         chats = rows.map { UiChat(it.id, it.title) },
