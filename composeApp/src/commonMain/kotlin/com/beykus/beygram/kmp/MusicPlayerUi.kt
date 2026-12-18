@@ -271,9 +271,9 @@ private fun BgMediaChip(session: MusicSession) {
 @Composable
 internal fun FullMusicPlayer(
     session: MusicSession,
-    onCollapse: () -> Unit,
     initialShowLyrics: Boolean = false,
     lyricsOverride: LyricsLoadState? = null,
+    onCollapse: () -> Unit,
 ) {
     val p = workspaceColors()
     var showQueue by remember { mutableStateOf(false) }

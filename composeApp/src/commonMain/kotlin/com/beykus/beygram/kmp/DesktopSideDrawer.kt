@@ -97,6 +97,7 @@ fun DesktopSideDrawer(
     modifier: Modifier = Modifier,
 ) {
     val p = workspaceColors()
+    val geometry = workspaceGeometry()
     val progress by animateFloatAsState(
         targetValue = if (open) 1f else 0f,
         animationSpec = tween(durationMillis = 180),

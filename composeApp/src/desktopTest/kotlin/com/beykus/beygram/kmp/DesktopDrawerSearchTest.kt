@@ -123,7 +123,7 @@ class DesktopDrawerSearchTest {
         }
 
         // Chat-header search uses the same Enter handling to open the first result.
-        onNodeWithContentDescription("Search messages").performClick()
+        onNodeWithContentDescription("Поиск по сообщениям").performClick()
         waitUntil(timeoutMillis = 3_000) {
             onAllNodesWithTag("globalSearchField").fetchSemanticsNodes().isNotEmpty()
         }

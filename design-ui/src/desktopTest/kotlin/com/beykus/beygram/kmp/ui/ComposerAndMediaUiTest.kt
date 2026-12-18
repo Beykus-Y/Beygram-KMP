@@ -72,12 +72,12 @@ class ComposerAndMediaUiTest {
         }
         // The recorder slot is not rendered above the composer while idle.
         onNodeWithTag("voiceRecorderInline").assertDoesNotExist()
-        onNodeWithContentDescription("Voice message").performClick()
+        onNodeWithContentDescription("Голосовое сообщение").performClick()
         runOnIdle { assertEquals(1, started); recording = true }
         waitForIdle()
         // Recording replaces the composer contents in place: text input and mic button are gone.
         onNode(hasSetTextAction()).assertDoesNotExist()
-        onNodeWithContentDescription("Voice message").assertDoesNotExist()
+        onNodeWithContentDescription("Голосовое сообщение").assertDoesNotExist()
         onNodeWithTag("voiceRecorderInline").assertIsDisplayed()
         onNodeWithText("0:07").assertIsDisplayed()
         onNodeWithTag("voiceRecorderTimer").assertIsDisplayed()
