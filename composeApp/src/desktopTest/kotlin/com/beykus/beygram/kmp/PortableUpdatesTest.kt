@@ -20,6 +20,33 @@ class PortableUpdatesTest {
         assertFails { PortableUpdates.manifestHash("v1.2.0",123,manifest,sig,other.public) }
         assertTrue(WINDOWS_RELEASE_KEY_SPKI.isEmpty(),"Production must stay off until the owner designates a public trust anchor.")
     }
+    @Test fun oldAndRoamingSessionMustStayOutsideThePortableTreeInEitherDirection() {
+        val tmp=Files.createTempDirectory("bg-synthetic-session-boundaries")
+        try {
+            val install=Files.createDirectory(tmp.resolve("BeyGram-KMP")); val home=tmp.resolve("home"); val roaming=tmp.resolve("roaming")
+            PortableUpdates.requireDisjointSessions(install,home,roaming)
+            assertFails { PortableUpdates.requireDisjointSessions(install,install.resolve("app/profile"),roaming) }
+            assertFails { PortableUpdates.requireDisjointSessions(install,home,install.resolve("runtime/roaming")) }
+            assertFails { PortableUpdates.requireDisjointSessions(roaming.resolve("BeyGram-KMP/tdlib/image"),home,roaming) }
+            assertFails { PortableUpdates.requireDisjointSessions(home.resolve(".beygram-kmp/tdlib/image"),home,roaming) }
+        } finally { tmp.toFile().deleteRecursively() }
+    }
+    @Test fun redirectedProfileCannotAliasThePortableTree() {
+        val tmp=Files.createTempDirectory("bg-redirected-profile")
+        val link=tmp.resolve("roaming")
+        try {
+            val install=Files.createDirectory(tmp.resolve("image")); val nested=Files.createDirectories(install.resolve("app/test-profile"))
+            if(System.getProperty("os.name").startsWith("Windows",true)) {
+                // Junction in our own temp directory; works without enabling developer mode or requesting elevation.
+                val ps=java.nio.file.Path.of(System.getenv("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe")
+                val process=ProcessBuilder(ps.toString(),"-NoProfile","-NonInteractive","-Command",
+                    "New-Item -ItemType Junction -Path 'roaming' -Target 'image/app/test-profile' -ErrorAction Stop | Out-Null")
+                    .directory(tmp.toFile()).redirectErrorStream(true).start()
+                assertEquals(0,process.waitFor(),process.inputStream.bufferedReader().readText())
+            } else Files.createSymbolicLink(link,nested)
+            assertFails { PortableUpdates.requireDisjointSessions(install,tmp.resolve("home"),link) }
+        } finally { Files.deleteIfExists(link); tmp.toFile().deleteRecursively() }
+    }
     @Test fun authenticatedBenignLayoutProducesAnExactFileIndex() {
         val tmp=Files.createTempDirectory("bg-portable-index")
         try {

@@ -41,12 +41,30 @@ internal object PortableUpdates {
         val a=Files.readAttributes(p,BasicFileAttributes::class.java,NOFOLLOW_LINKS)
         return a.isDirectory && !a.isSymbolicLink && !a.isOther
     }
+    /** Existing ancestors are resolved through junctions/symlinks even when the session itself is still empty. */
+    private fun canonicalWithMissingTail(path:Path):Path {
+        val full=path.toAbsolutePath().normalize()
+        var existing=full
+        while(Files.notExists(existing,NOFOLLOW_LINKS)) existing=requireNotNull(existing.parent)
+        // Permission failures, dangling links and indeterminate roots must abort rather than assume safety.
+        return existing.toRealPath().resolve(existing.relativize(full)).normalize()
+    }
+    fun requireDisjointSessions(install:Path,home:Path,roaming:Path) {
+        require(install.isAbsolute && home.isAbsolute && roaming.isAbsolute)
+        fun representations(p:Path)=setOf(p.toAbsolutePath().normalize(),canonicalWithMissingTail(p))
+        val roots=representations(install)
+        val sessions=listOf(home.resolve(".beygram-kmp/tdlib"),roaming.resolve("BeyGram-KMP/tdlib"))
+        check(sessions.flatMap(::representations).none { s -> roots.any { r -> r.startsWith(s)||s.startsWith(r) } }) {
+            "The application image overlaps a current or legacy Telegram session path. No replacement is allowed."
+        }
+    }
     private fun installRoot():Path {
         check(System.getProperty("os.name").startsWith("Windows",true))
         val exe=Path.of(ProcessHandle.current().info().command().orElseThrow()).toAbsolutePath().normalize()
         check(exe.fileName.toString().equals("BeyGram-KMP.exe",true) && Files.isRegularFile(exe,NOFOLLOW_LINKS)) { "Not running the packaged Windows launcher." }
         val root=exe.parent
         check(root.fileName.toString().equals("BeyGram-KMP",true) && root.parent?.parent!=null && !root.toString().startsWith("\\\\"))
+        requireDisjointSessions(root,Path.of(System.getProperty("user.home")),Path.of(requireNotNull(System.getenv("APPDATA"))))
         var path:Path?=root; while(path!=null) { check(plainDir(path)) { "A portable directory is redirected." }; path=path.parent }
         val protected=listOf("WINDIR","ProgramFiles","ProgramFiles(x86)","ProgramData","APPDATA","LOCALAPPDATA","TEMP")
             .mapNotNull { System.getenv(it)?.takeIf(String::isNotBlank)?.let(Path::of)?.toAbsolutePath()?.normalize() }
@@ -123,7 +141,29 @@ internal object PortableUpdates {
             throw t
         }
     }
-    fun handOff(s:Staged) {
+    class Handoff internal constructor(private val s:Staged,private val helper:Process):AutoCloseable {
+        private var committed=false
+        /** Run on the UI thread after readiness and a final active-window check. */
+        fun acceptAndQuit(quit:()->Unit) {
+            check(helper.isAlive && !Files.exists(s.transaction.resolve("cancel"),NOFOLLOW_LINKS))
+            val pending=s.transaction.resolve("go.pending")
+            Files.writeString(pending,s.indexHash,StandardOpenOption.CREATE_NEW)
+            Files.move(pending,s.transaction.resolve("go"),StandardCopyOption.ATOMIC_MOVE)
+            quit()
+            committed=true
+        }
+        override fun close() {
+            if(committed) return
+            // Positive GO is mandatory on the helper side. A canceled or interrupted starter cannot later replace anything.
+            runCatching { Files.createFile(s.transaction.resolve("cancel")) }
+            if(helper.isAlive) {
+                helper.destroy()
+                if(runCatching { helper.waitFor(1200,java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false).not())
+                    helper.destroyForcibly()
+            }
+        }
+    }
+    fun prepareHandoff(s:Staged):Handoff {
         check(installRoot()==s.root && s.transaction.parent==s.root.parent)
         val ps=Path.of(requireNotNull(System.getenv("SystemRoot")),"System32","WindowsPowerShell","v1.0","powershell.exe")
         require(Files.isRegularFile(ps,NOFOLLOW_LINKS))
@@ -131,9 +171,14 @@ internal object PortableUpdates {
         val helper=ProcessBuilder(ps.toString(),"-NoProfile","-NonInteractive","-File",s.transaction.resolve("apply-portable.ps1").toString(),
             "-OwnerPid",ProcessHandle.current().pid().toString(),"-IndexHash",s.indexHash).directory(s.transaction.toFile())
             .redirectErrorStream(true).redirectOutput(s.transaction.resolve("status.log").toFile()).start()
-        val until=System.nanoTime()+15_000_000_000L
-        while (!Files.isRegularFile(s.transaction.resolve("ready"),NOFOLLOW_LINKS)) {
-            check(helper.isAlive && System.nanoTime()<until) { "Update helper did not start. No application files were replaced." }; Thread.sleep(100)
-        }
+        val pending=Handoff(s,helper)
+        try {
+            val until=System.nanoTime()+15_000_000_000L
+            while (!Files.isRegularFile(s.transaction.resolve("ready"),NOFOLLOW_LINKS)) {
+                check(helper.isAlive && System.nanoTime()<until) { "Update helper did not start. No application files were replaced." }
+                Thread.sleep(100)
+            }
+            return pending
+        } catch(t:Throwable) { pending.close(); throw t }
     }
 }

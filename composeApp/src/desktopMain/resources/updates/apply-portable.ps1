@@ -46,7 +46,7 @@ function Start-Image([string]$flags) {
 }
 $guard=$null; $backedUp=$false; $installed=$false
 try {
-    for ($p=New-Object IO.DirectoryInfo($txn); $null -ne $p; $p=$p.Parent) { Assert-Plain $p.FullName }
+    for ($p=[IO.DirectoryInfo]::new($txn); $null -ne $p; $p=$p.Parent) { Assert-Plain $p.FullName }
     Assert-Plain $live; Assert-Plain $staged
     if ([IO.Directory]::Exists($previous) -or [IO.Directory]::Exists($failed)) { throw 'Transaction already used' }
     $lock=Join-Path $parent '.beygram-ota.lock'
@@ -56,12 +56,22 @@ try {
     if ($owner.MainModule.FileName -ine (Join-Path $live 'BeyGram-KMP.exe')) { throw 'Original process is not the active portable launcher' }
     # Parent closes only after the local helper actually starts under the system execution policy.
     [IO.File]::WriteAllText((Join-Path $txn 'ready'),'ready')
+    $cancel=Join-Path $txn 'cancel'; $go=Join-Path $txn 'go'
+    # A slow/rejected starter cannot silently arm a replacement when the owner eventually exits.
+    $boundary=[DateTime]::UtcNow.AddSeconds(25)
+    while(![IO.File]::Exists($go)) {
+        if([IO.File]::Exists($cancel) -or $owner.HasExited -or [DateTime]::UtcNow -gt $boundary) { throw 'Starter did not authorize this transaction' }
+        Start-Sleep -Milliseconds 100
+    }
+    Assert-Plain $go
+    if([IO.File]::Exists($cancel) -or [IO.File]::ReadAllText($go) -cne $IndexHash) { throw 'Handoff canceled or mismatched' }
     if (!$owner.WaitForExit(90000)) { throw 'User session is still open; nothing was replaced' }
     Check-Tree
     foreach ($p in [IO.Directory]::EnumerateFileSystemEntries($live)) {
         Assert-Plain $p
         if ([IO.Path]::GetFileName($p) -notin @('BeyGram-KMP.exe','app','runtime')) { throw 'Unmanaged files found; no replacement' }
     }
+    if([IO.File]::Exists($cancel) -or [IO.File]::ReadAllText($go) -cne $IndexHash) { throw 'Handoff canceled before swap' }
     [IO.Directory]::Move($live,$previous); $backedUp=$true
     [IO.Directory]::Move($staged,$live); $installed=$true
     $report=Join-Path $txn 'smoke.txt'

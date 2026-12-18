@@ -23,7 +23,7 @@ public class Fixture {
   }
 }
 '@
-function Test-Swap([string]$case,[bool]$bad) {
+function Test-Swap([string]$case,[bool]$bad,[bool]$cancelAtReady=$false) {
     $base=Join-Path $root $case; $live=Join-Path $base 'BeyGram-KMP'; $txn=Join-Path $base '.beygram-update-1234'
     $staged=Join-Path $txn 'staged'
     foreach ($x in @($live,$staged)) {
@@ -47,10 +47,18 @@ function Test-Swap([string]$case,[bool]$bad) {
         $ready=Join-Path $txn 'ready'
         for($i=0;$i -lt 150 -and ![IO.File]::Exists($ready);$i++){if($apply.HasExited){break}; Start-Sleep -Milliseconds 100}
         if(![IO.File]::Exists($ready)){throw 'Helper did not verify the live process / signal readiness'}
+        if ($cancelAtReady) {
+            # Simulate the parent timing out before a delayed helper was scheduled: no GO is issued.
+            [IO.File]::WriteAllText((Join-Path $txn 'cancel'),'cancel')
+        } else {
+            [IO.File]::WriteAllText((Join-Path $txn 'go.pending'),$indexHash)
+            [IO.File]::Move((Join-Path $txn 'go.pending'),(Join-Path $txn 'go'))
+        }
         [IO.File]::WriteAllText((Join-Path $live 'app/close'),'close'); if(!$owner.WaitForExit(10000)){throw 'Fixture failed to exit'}
         if(!$apply.WaitForExit(45000)){throw 'Helper did not terminate'}
         $current=[IO.File]::ReadAllText((Join-Path $live 'app/version'))
-        if ($bad) { if($apply.ExitCode -eq 0 -or $current -ne 'old'){throw 'Previous image was not restored'} }
+        if ($cancelAtReady) { if($apply.ExitCode -eq 0 -or $current -ne 'old' -or [IO.Directory]::Exists((Join-Path $txn 'previous'))) { throw 'Delayed canceled helper modified the image' } }
+        elseif ($bad) { if($apply.ExitCode -eq 0 -or $current -ne 'old'){throw 'Previous image was not restored'} }
         else { if($apply.ExitCode -ne 0 -or $current -ne 'new' -or
                 [IO.File]::ReadAllText((Join-Path $txn 'previous/app/version')) -ne 'old'){throw 'Verified app switch/retained backup failed'} }
         if ([IO.File]::ReadAllText($sentinel) -ne 'unchanged'){throw 'Outside marker changed'}
@@ -60,6 +68,7 @@ function Test-Swap([string]$case,[bool]$bad) {
 try {
     Test-Swap 'accepted' $false
     Test-Swap 'rollback-on-smoke-failure' $true
+    Test-Swap 'late-helper-no-go' $false $true
 } finally {
     # Never clean anything outside this newly allocated fixture tree.
     if ([IO.Path]::GetFileName($root) -match '^beygram-ota-proof-[a-f0-9]{32}$') { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

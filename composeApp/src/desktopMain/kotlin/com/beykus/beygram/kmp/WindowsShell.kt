@@ -47,8 +47,13 @@ internal object WindowsShell {
                         else if(r!=null && JOptionPane.showConfirmDialog(frame,
                             "Download "+r.tag+", verify its signature and restart BeyGram? The previous image is retained for rollback.",
                             "BeyGram updates",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION) {
-                            withContext(Dispatchers.IO) { PortableUpdates.handOff(PortableUpdates.stage(r)) }
-                            quit()
+                            var handoff:PortableUpdates.Handoff?=null
+                            try {
+                                withContext(Dispatchers.IO) { handoff=PortableUpdates.prepareHandoff(PortableUpdates.stage(r)) }
+                                currentCoroutineContext().ensureActive()
+                                check(frame.isDisplayable) { "Update canceled." }
+                                checkNotNull(handoff).acceptAndQuit(quit)
+                            } finally { handoff?.close() }
                         }
                     } catch(e:CancellationException) { throw e }
                     catch(e:Exception) {

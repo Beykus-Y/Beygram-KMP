@@ -9,8 +9,19 @@ import java.nio.file.StandardOpenOption.*
 
 internal object WindowsSession {
     private const val LEASE = ".beygram-instance.lock"
-    fun resolveDefault() = resolve(System.getProperty("os.name").startsWith("Windows", true),
-        Path.of(System.getProperty("user.home")), System.getenv("APPDATA")?.takeIf { it.isNotBlank() }?.let(Path::of))
+    fun resolveDefault():Path {
+        val windows=System.getProperty("os.name").startsWith("Windows",true)
+        val home=Path.of(System.getProperty("user.home"))
+        val roaming=System.getenv("APPDATA")?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+        val chosen=resolve(windows,home,roaming)
+        if(windows) System.getProperty("jpackage.app-path")?.let { exe ->
+            val launcher=Path.of(exe).toAbsolutePath().normalize()
+            // Never open/create a real profile inside a portable image, even with custom/redirected APPDATA.
+            if(launcher.fileName.toString().equals("BeyGram-KMP.exe",true))
+                PortableUpdates.requireDisjointSessions(launcher.parent,home,roaming?.takeIf { it.isAbsolute } ?: home)
+        }
+        return chosen
+    }
 
     fun resolve(windows: Boolean, home: Path, roaming: Path?): Path {
         require(home.isAbsolute)
