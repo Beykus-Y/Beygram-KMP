@@ -33,6 +33,12 @@ internal class TdProfileGateway(
         val chat = td.send(GetChat(chatId = chatId))
         requireCurrent(chatId, revision)
         if (chat.id != chatId) throw ProfileUnavailable()
+        when (val type = chat.type) {
+            is ChatTypeBasicGroup -> access.bindGroup(chatId, -type.basicGroupId)
+            is ChatTypeSupergroup -> access.bindGroup(chatId, type.supergroupId)
+            else -> Unit
+        }
+        requireCurrent(chatId, revision)
         return chat
     }
 
@@ -44,7 +50,7 @@ internal class TdProfileGateway(
         val captured = currentRevision(chatId)
         val chat = verifiedChat(chatId, captured)
         val result = when (val type = chat.type) {
-            is ChatTypePrivate -> userProfile(chatId, chat, type.userId)
+            is ChatTypePrivate -> userProfile(chatId, chat, type.userId, captured)
             is ChatTypeSecret -> ProfileInfo(chatId = chatId, title = chat.title, kind = ProfileKind.Secret)
             is ChatTypeBasicGroup -> basicGroupProfile(chatId, chat, type.basicGroupId, captured)
             is ChatTypeSupergroup -> supergroupProfile(chatId, chat, type, captured)
@@ -54,11 +60,12 @@ internal class TdProfileGateway(
         return result.copy(avatar = if (chat.mediaAllowed()) avatarRef(chat) else null)
     }
 
-    private suspend fun userProfile(chatId: Long, chat: Chat, userId: Long): ProfileInfo {
+    private suspend fun userProfile(chatId: Long, chat: Chat, userId: Long, captured: ProfileRevision): ProfileInfo {
         val user = td.send(GetUser(userId = userId))
+        requireCurrent(chatId, captured)
         if (user.id != userId) throw ProfileUnavailable()
         val full = try {
-            td.send(GetUserFullInfo(userId = userId))
+            if (user.haveAccess) td.send(GetUserFullInfo(userId = userId)) else null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -93,7 +100,7 @@ internal class TdProfileGateway(
         requireCurrent(chatId, captured)
         val full = td.send(GetBasicGroupFullInfo(basicGroupId = groupId))
         requireCurrent(chatId, captured)
-        val canList = chat.mediaAllowed() && group.id == groupId && group.isActive &&
+        val canList = chat.mediaAllowed() && access.memberViewNotRevoked(-groupId) && group.id == groupId && group.isActive &&
             group.status !is ChatMemberStatusLeft && group.status !is ChatMemberStatusBanned
         val preview = try {
             if (canList) resolveMembers(chatId, captured, full.members.orEmpty().take(PREVIEW_MEMBERS)) else emptyList()
@@ -122,7 +129,7 @@ internal class TdProfileGateway(
         if (supergroup.id != type.supergroupId) throw ProfileUnavailable()
         val full = td.send(GetSupergroupFullInfo(supergroupId = type.supergroupId))
         requireCurrent(chatId, captured)
-        val canList = chat.mediaAllowed() && full.canGetMembers && !full.hasHiddenMembers
+        val canList = chat.mediaAllowed() && access.memberViewNotRevoked(type.supergroupId) && full.canGetMembers && !full.hasHiddenMembers
         val preview = if (canList) {
             try {
                 loadSupergroupMembers(chatId, captured, type.supergroupId, 0, PREVIEW_MEMBERS)
@@ -158,7 +165,7 @@ internal class TdProfileGateway(
             is ChatTypeBasicGroup -> {
                 val group = td.send(GetBasicGroup(basicGroupId = type.basicGroupId))
                 requireCurrent(chatId, captured)
-                if (group.id != type.basicGroupId || !group.isActive ||
+                if (!access.memberViewNotRevoked(-type.basicGroupId) || group.id != type.basicGroupId || !group.isActive ||
                     group.status is ChatMemberStatusLeft || group.status is ChatMemberStatusBanned
                 ) return emptyList()
                 val full = td.send(GetBasicGroupFullInfo(basicGroupId = type.basicGroupId))
@@ -168,7 +175,7 @@ internal class TdProfileGateway(
             is ChatTypeSupergroup -> {
                 val full = td.send(GetSupergroupFullInfo(supergroupId = type.supergroupId))
                 requireCurrent(chatId, captured)
-                if (!full.canGetMembers || full.hasHiddenMembers) return emptyList()
+                if (!access.memberViewNotRevoked(type.supergroupId) || !full.canGetMembers || full.hasHiddenMembers) return emptyList()
                 loadSupergroupMembers(chatId, captured, type.supergroupId, offset, limit)
             }
             else -> emptyList()

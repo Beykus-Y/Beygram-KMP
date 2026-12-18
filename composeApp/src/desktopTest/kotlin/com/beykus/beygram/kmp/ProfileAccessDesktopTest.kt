@@ -89,7 +89,7 @@ class ProfileAccessDesktopTest {
         assertEquals("https://example.com/path?q=a%20b", verifiedProfileHttps("https://example.com/path?q=a%20b"))
         listOf(
             "http://example.com", "tg://example.com", "javascript:alert(1)", "https://a.com@other.com",
-            "https://example.com:444", "https://127.0.0.1/", "https://a.internal/", "https://a.com\\other",
+            "https://example.com:444", "https://127.0.0.1/", "https://a.internal/", "https://127.0.0.0x1/", "https://a.com\\other",
             "https://a.com/q%r", "https://a.com/\nnext", "https://\u202eexample.org",
         ).forEach { assertNull(verifiedProfileHttps(it), it) }
     }

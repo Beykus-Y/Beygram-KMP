@@ -80,7 +80,7 @@ data class SharedMediaPage(
  * Profile and shared media data for the profile screen.
  * Everything here comes from TDLib; raw TDLib objects stay inside the adapter.
  */
-data class ProfileRevision(val session: Long, val chat: Long, val groups: Long)
+data class ProfileRevision(val session: Long, val chat: Long)
 
 internal class ProfileUnavailable : IllegalStateException("Profile is no longer available")
 

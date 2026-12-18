@@ -420,7 +420,7 @@ fun verifiedProfileHttps(raw: String?): String? {
     if (authority.length > 253 || authority.any { it == ':' || it == '@' || it == '%' }) return null
     val labels = authority.split('.')
     if (labels.size < 2 || labels.any { !profileDnsLabel.matches(it) } ||
-        !labels.last().any { it in 'a'..'z' || it in 'A'..'Z' } ||
+        !profileDnsSuffix.matches(labels.last()) ||
         labels.last().lowercase() in setOf("local", "localhost", "internal", "onion")
     ) return null
     val encoded = profilePercentEscape.replace(target, "")
@@ -429,4 +429,5 @@ fun verifiedProfileHttps(raw: String?): String? {
 }
 
 private val profileDnsLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+private val profileDnsSuffix = Regex("(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})", RegexOption.IGNORE_CASE)
 private val profilePercentEscape = Regex("%[0-9a-fA-F]{2}")

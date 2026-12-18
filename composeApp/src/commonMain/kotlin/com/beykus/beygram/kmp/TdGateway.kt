@@ -69,6 +69,11 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             td.updates.collect { update ->
                 when (update) {
                     is UpdateFile -> downloads.update(update.file.mediaEvent())
+                    is UpdateBasicGroup -> profileAccess.updateGroup(
+                        -update.basicGroup.id,
+                        update.basicGroup.isActive && update.basicGroup.status !is ChatMemberStatusLeft &&
+                            update.basicGroup.status !is ChatMemberStatusBanned,
+                    )
                     is UpdateSupergroupFullInfo -> profileAccess.updateGroup(
                         update.supergroupId,
                         update.supergroupFullInfo.canGetMembers && !update.supergroupFullInfo.hasHiddenMembers,
