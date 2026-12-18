@@ -2,10 +2,11 @@ package com.beykus.beygram.kmp.stickers
 
 import com.beykus.beygram.kmp.ChatMediaFile
 import com.beykus.beygram.kmp.ChatMediaKind
+import com.beykus.beygram.kmp.ChatMediaLedger
 import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.PriorityLaneSemaphore
+import com.beykus.beygram.kmp.SharedMediaFileLocks
 import com.beykus.beygram.kmp.TdDownloadPriority
-import com.beykus.beygram.kmp.TdErrorClassification
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.checkedChatMediaBytes
 import com.beykus.beygram.kmp.mediaEvent
@@ -31,6 +32,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -40,39 +42,45 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.launch
 
 private const val MAX_CONCURRENT_RAW_DOWNLOADS = 4
 private const val RAW_DOWNLOAD_TIMEOUT_MS = 45_000L
+private const val RAW_DOWNLOAD_RETRIES = 2
+private const val RAW_RETRY_BASE_DELAY_MS = 300L
 private const val MAX_IN_MEMORY_RAW_BYTES = 2 * 1024 * 1024
 
 /**
  * Isolated TDLib controller for sticker and video note messages and bounded raw media transfers.
  * Keeps file paths validated inside [databaseDirectory] and revokes grants on edit/delete/protected content.
+ * Shares the per-file native lock registry with [com.beykus.beygram.kmp.ChatMediaDownloads] so the two schedulers
+ * can never cancel each other's active TDLib download for a common `fileId`.
  */
 internal class TdStickerAndVideoNoteController(
     private val databaseDirectory: String,
-    private val td: TdClient,
+    private val tdProvider: () -> TdClient,
     private val scope: CoroutineScope,
     private val onChatRemembered: (Chat) -> Unit,
     private val onThumbnailIssued: (ChatMediaRef?) -> ChatMediaRef?,
+    fileLocks: SharedMediaFileLocks = SharedMediaFileLocks(),
 ) : StickerAndVideoNoteGateway {
+    private val td: TdClient get() = tdProvider()
 
     private val revokedChats = MutableStateFlow<Set<Long>>(emptySet())
     private val allowedChats = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     private val issuedRefs = MutableStateFlow<Set<ChatMediaRef>>(emptySet())
-    private val revisions = MutableStateFlow<Map<Pair<Long, Long>, Long>>(emptyMap())
-    private val deletedMessages = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
+    private val revisions = MutableStateFlow<Map<Long, Map<Long, Long>>>(emptyMap())
+    private val deletedMessages = MutableStateFlow<Map<Long, Map<Long, Boolean>>>(emptyMap())
     private val revisionCounter = MutableStateFlow(0L)
 
     private val downloads = RawMediaDownloads(
         scope = scope,
+        fileLocks = fileLocks,
         permitted = ::isAllowed,
         request = { ref ->
             val priority = when {
@@ -95,8 +103,9 @@ internal class TdStickerAndVideoNoteController(
                 ?: error("Media path outside account root or exceeds limit")
             // Read small payloads (stickers/thumbnails <= 2 MiB) into bytes for cross-platform decoding;
             // larger files (e.g. video notes) keep validated privatePath without copying 32 MiB to RAM.
-            val size = file.bytes ?: 0L
-            val bytes = if (size in 1..MAX_IN_MEMORY_RAW_BYTES.toLong()) {
+            // TDLib may report size/expectedSize as 0 for a small completed sticker; probe the real bytes then.
+            val declared = file.bytes ?: 0L
+            val bytes = if (declared == 0L || declared in 1..MAX_IN_MEMORY_RAW_BYTES.toLong()) {
                 checkedChatMediaBytes(databaseDirectory, path, MAX_IN_MEMORY_RAW_BYTES, read = true)
             } else {
                 null
@@ -113,6 +122,9 @@ internal class TdStickerAndVideoNoteController(
                 allowedChats.update { it + (update.chatId to false) }
                 issuedRefs.update { refs -> refs.filterNot { it.chatId == update.chatId }.toSet() }
                 downloads.invalidate { it.chatId == update.chatId }
+            } else {
+                revokedChats.update { it - update.chatId }
+                allowedChats.update { it + (update.chatId to true) }
             }
             is UpdateMessageContent -> revoke(update.chatId, listOf(update.messageId), deleted = false)
             is UpdateMessageEdited -> revoke(update.chatId, listOf(update.messageId), deleted = false)
@@ -123,8 +135,9 @@ internal class TdStickerAndVideoNoteController(
                 revokedChats.value = emptySet()
                 allowedChats.value = emptyMap()
                 issuedRefs.value = emptySet()
-                deletedMessages.value = emptySet()
+                deletedMessages.value = emptyMap()
                 revisions.value = emptyMap()
+                revisionCounter.value = 0L
                 downloads.invalidate { true }
             }
             else -> Unit
@@ -149,8 +162,9 @@ internal class TdStickerAndVideoNoteController(
         val chatAllowed = allowedChats.value[chatId] == true && chatId !in revokedChats.value
         return messages.map { msg ->
             val key = chatId to msg.id
-            val rev = revisions.value[key] ?: 0L
-            val eligible = chatAllowed && key !in deletedMessages.value && rev <= requestedAt
+            val rev = revisions.value[chatId]?.get(msg.id) ?: 0L
+            val deleted = deletedMessages.value[chatId]?.containsKey(msg.id) == true
+            val eligible = chatAllowed && !deleted && rev <= requestedAt
             val sticker = msg.extractStickerSummary(eligible, rev)?.let { s ->
                 s.copy(
                     file = issueRaw(s.file),
@@ -176,11 +190,14 @@ internal class TdStickerAndVideoNoteController(
 
     override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> = downloads.observe(ref)
 
+    suspend fun clearMemoryCache() {
+        downloads.clearMemoryCache()
+    }
+
     private fun issueRaw(ref: ChatMediaRef?): ChatMediaRef? {
         if (ref?.canDownload == true) {
             issuedRefs.update { current ->
-                val next = current + ref
-                if (next.size <= 1500) next else next.toList().takeLast(1500).toSet()
+                ChatMediaLedger.boundGrants(previous = current, added = ref) { live -> downloads.isObserved(live) }
             }
         }
         return ref
@@ -192,18 +209,16 @@ internal class TdStickerAndVideoNoteController(
             ref.chatId !in revokedChats.value &&
             ref in issuedRefs.value &&
             (ref.messageId == null ||
-                (ref.chatId to ref.messageId) !in deletedMessages.value &&
-                ref.revision == (revisions.value[ref.chatId to ref.messageId] ?: 0L))
+                (deletedMessages.value[ref.chatId]?.containsKey(ref.messageId) != true &&
+                ref.revision == (revisions.value[ref.chatId]?.get(ref.messageId) ?: 0L)))
 
     private suspend fun revoke(chatId: Long, messageIds: Collection<Long>, deleted: Boolean) {
-        val keys = messageIds.map { chatId to it }.toSet()
-        if (keys.isEmpty()) return
+        if (messageIds.isEmpty()) return
         val nextRev = revisionCounter.updateAndGet { it + 1L }
-        revisions.update { prev ->
-            (prev + keys.associateWith { nextRev }).entries.toList().takeLast(4096).associate { it.toPair() }
-        }
+        val values = messageIds.associateWith { nextRev }
+        revisions.update { prev -> ChatMediaLedger.putPerChat(prev, chatId, values) }
         if (deleted) {
-            deletedMessages.update { (it + keys).toList().takeLast(4096).toSet() }
+            deletedMessages.update { prev -> ChatMediaLedger.putPerChat(prev, chatId, messageIds.associateWith { true }) }
         }
         fun affected(ref: ChatMediaRef) = ref.chatId == chatId && ref.messageId?.let(messageIds::contains) == true
         issuedRefs.update { refs -> refs.filterNot(::affected).toSet() }
@@ -213,13 +228,14 @@ internal class TdStickerAndVideoNoteController(
 
 private class RawMediaDownloads(
     private val scope: CoroutineScope,
+    private val fileLocks: SharedMediaFileLocks,
     private val permitted: (ChatMediaRef) -> Boolean,
     private val request: suspend (ChatMediaRef) -> ChatMediaFile,
     private val cancel: suspend (Int) -> Unit,
     private val readResult: suspend (ChatMediaRef, ChatMediaFile) -> RawMediaTransfer.Ready,
 ) {
     private data class Key(val fileId: Int, val limit: Int)
-    private class Entry(ref: ChatMediaRef, val fileMutex: Mutex) {
+    private class Entry(ref: ChatMediaRef, val lane: PriorityLaneSemaphore, val priority: Int) {
         val state = MutableStateFlow<RawMediaTransfer>(RawMediaTransfer.Downloading(0L, ref.sizeBytes))
         val update = MutableStateFlow<ChatMediaFile?>(null)
         val requesters = MutableStateFlow<Map<ChatMediaRef, Int>>(emptyMap())
@@ -229,11 +245,13 @@ private class RawMediaDownloads(
 
     private val lock = Mutex()
     private val entries = mutableMapOf<Key, Entry>()
-    private val fileLocks = mutableMapOf<Int, Mutex>()
     private val nativeOwners = MutableStateFlow<Map<Int, Entry>>(emptyMap())
     private val readyCache = linkedMapOf<ChatMediaRef, RawMediaTransfer.Ready>()
+    private val observedRefs = MutableStateFlow<Map<ChatMediaRef, Int>>(emptyMap())
     private val fastLane = PriorityLaneSemaphore(MAX_CONCURRENT_RAW_DOWNLOADS)
     private val bulkLane = PriorityLaneSemaphore(2)
+
+    fun isObserved(ref: ChatMediaRef): Boolean = (observedRefs.value[ref] ?: 0) > 0
 
     fun observe(ref: ChatMediaRef): Flow<RawMediaTransfer> = flow {
         if (!ref.canDownload || !permitted(ref) || ref.fileId <= 0) {
@@ -258,18 +276,24 @@ private class RawMediaDownloads(
                 it.job.isCompleted && (it.state.value == RawMediaTransfer.Failed || it.state.value == RawMediaTransfer.Unavailable)
             }
             if (current == null && key !in entries && entries.size >= 256) return@withLock null
-            val shared = current ?: Entry(ref, fileLocks.getOrPut(ref.fileId) { Mutex() }).also { created ->
+            val shared = current ?: Entry(
+                ref,
+                lane = if (isFast) fastLane else bulkLane,
+                priority = priority,
+            ).also { created ->
                 entries[key] = created
                 created.job = scope.launch(start = CoroutineStart.LAZY) {
                     if (cached != null) created.state.value = cached
                     else {
-                        val lane = if (isFast) fastLane else bulkLane
-                        created.fileMutex.withLock { lane.withPermit(priority) { download(created) } }
+                        fileLocks.withLock(ref.fileId) {
+                            created.lane.withPermit(created.priority) { download(created) }
+                        }
                     }
                 }
             }
             shared.requesters.update { it + (ref to ((it[ref] ?: 0) + 1)) }
             shared.subscribers++
+            observedRefs.update { counts -> counts + (ref to ((counts[ref] ?: 0) + 1)) }
             shared.job.start()
             shared
         }
@@ -283,18 +307,24 @@ private class RawMediaDownloads(
             }.distinctUntilChanged().collect { emit(it) }
         } finally {
             withContext(NonCancellable) {
+                var jobToJoin: Job? = null
                 lock.withLock {
                     entry.subscribers--
                     entry.requesters.update { current ->
                         val count = current[ref] ?: 0
                         if (count > 1) current + (ref to (count - 1)) else current - ref
                     }
+                    observedRefs.update { counts ->
+                        val count = counts[ref] ?: 0
+                        if (count > 1) counts + (ref to (count - 1)) else counts - ref
+                    }
                     if (entry.subscribers == 0) {
-                        entry.job.cancelAndJoin()
+                        jobToJoin = entry.job
                         if (entries[key] === entry) entries.remove(key)
-                        if (entries.keys.none { it.fileId == ref.fileId }) fileLocks.remove(ref.fileId)
                     }
                 }
+                val job = jobToJoin
+                job?.cancelAndJoin()
             }
         }
     }
@@ -304,15 +334,29 @@ private class RawMediaDownloads(
     }
 
     suspend fun invalidate(select: (ChatMediaRef) -> Boolean) {
+        val jobsToCancel = mutableListOf<Job>()
         lock.withLock {
             entries.values.toList().forEach { entry ->
                 entry.requesters.update { before -> before.filterKeys { !select(it) } }
                 if (entry.requesters.value.keys.none(permitted)) {
                     entry.state.value = RawMediaTransfer.Unavailable
-                    entry.job.cancelAndJoin()
+                    jobsToCancel += entry.job
                 }
             }
             readyCache.keys.removeAll(select)
+        }
+        jobsToCancel.forEach { it.cancel() }
+    }
+
+    suspend fun clearMemoryCache() {
+        lock.withLock { readyCache.clear() }
+    }
+
+    private suspend fun cancelNative(fileId: Int) {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(3_000) {
+                try { cancel(fileId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
         }
     }
 
@@ -326,54 +370,86 @@ private class RawMediaDownloads(
         var started = false
         var done = false
         try {
-            withTimeout(RAW_DOWNLOAD_TIMEOUT_MS) {
-                started = true
-                val initial = request(driver)
-                entry.update.compareAndSet(null, initial)
-                entry.update.filterNotNull().first { file ->
-                    val tooLarge = file.bytes?.let { it > driver.byteLimit } == true || file.downloaded > driver.byteLimit
-                    if (allowed().isEmpty()) {
-                        entry.state.value = RawMediaTransfer.Unavailable
-                        true
-                    } else if (tooLarge) {
-                        entry.state.value = RawMediaTransfer.TooLarge
-                        true
-                    } else if (file.complete) {
-                        done = true
-                        val source = allowed().firstOrNull() ?: return@first true
-                        val ready = readResult(source, file)
-                        lock.withLock {
-                            for (active in allowed()) {
-                                readyCache.remove(active)
-                                readyCache[active] = ready
-                            }
-                            while (readyCache.size > 48 ||
-                                readyCache.values.sumOf { it.bytes?.size ?: 0 } > 8 * 1024 * 1024
-                            ) {
-                                readyCache.remove(readyCache.keys.first())
+            var attempt = 0
+            while (true) {
+                if (allowed().isEmpty()) {
+                    entry.state.value = RawMediaTransfer.Unavailable
+                    return
+                }
+                entry.update.value = null
+                try {
+                    withTimeout(RAW_DOWNLOAD_TIMEOUT_MS) {
+                        started = true
+                        val initial = request(driver)
+                        entry.update.compareAndSet(null, initial)
+                        entry.update.filterNotNull().first { file ->
+                            val tooLarge = file.bytes?.let { it > driver.byteLimit } == true || file.downloaded > driver.byteLimit
+                            when {
+                                allowed().isEmpty() -> {
+                                    entry.state.value = RawMediaTransfer.Unavailable
+                                    true
+                                }
+                                tooLarge -> {
+                                    entry.state.value = RawMediaTransfer.TooLarge
+                                    true
+                                }
+                                file.complete -> {
+                                    val source = allowed().firstOrNull() ?: return@first true
+                                    val ready = readResult(source, file)
+                                    lock.withLock {
+                                        for (active in allowed()) {
+                                            readyCache.remove(active)
+                                            readyCache[active] = ready
+                                        }
+                                        while (readyCache.size > 48 ||
+                                            readyCache.values.sumOf { it.bytes?.size ?: 0 } > 8 * 1024 * 1024
+                                        ) {
+                                            readyCache.remove(readyCache.keys.first())
+                                        }
+                                    }
+                                    entry.state.value = ready
+                                    done = true
+                                    true
+                                }
+                                !file.active -> throw RawInactiveException()
+                                else -> {
+                                    entry.state.value = RawMediaTransfer.Downloading(file.downloaded, file.bytes)
+                                    false
+                                }
                             }
                         }
-                        entry.state.value = ready
-                        true
-                    } else {
-                        entry.state.value = RawMediaTransfer.Downloading(file.downloaded, file.bytes)
-                        false
                     }
+                    return
+                } catch (_: TimeoutCancellationException) {
+                    if (attempt < RAW_DOWNLOAD_RETRIES && allowed().isNotEmpty()) {
+                        if (started) { cancelNative(driver.fileId); started = false }
+                        attempt++
+                        delay(RAW_RETRY_BASE_DELAY_MS * attempt)
+                        continue
+                    }
+                    entry.state.value = RawMediaTransfer.Failed
+                    return
+                } catch (_: RawInactiveException) {
+                    if (attempt < RAW_DOWNLOAD_RETRIES && allowed().isNotEmpty()) {
+                        if (started) { cancelNative(driver.fileId); started = false }
+                        attempt++
+                        delay(RAW_RETRY_BASE_DELAY_MS * attempt)
+                        continue
+                    }
+                    entry.state.value = RawMediaTransfer.Failed
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    entry.state.value = RawMediaTransfer.Failed
+                    return
                 }
             }
-        } catch (_: TimeoutCancellationException) {
-            entry.state.value = RawMediaTransfer.Failed
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            entry.state.value = RawMediaTransfer.Failed
         } finally {
             nativeOwners.update { if (it[driver.fileId] === entry) it - driver.fileId else it }
-            if (started && !done) {
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(3_000) { runCatching { cancel(driver.fileId) } }
-                }
-            }
+            if (started && !done) cancelNative(driver.fileId)
         }
     }
 }
+
+private class RawInactiveException : Exception()

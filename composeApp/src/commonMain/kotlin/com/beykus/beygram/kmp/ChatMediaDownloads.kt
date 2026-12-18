@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.random.Random
 
 internal data class ChatMediaFile(
     val id: Int, val bytes: Long?, val downloaded: Long,
@@ -12,15 +13,51 @@ internal data class ChatMediaFile(
     override fun toString() = "ChatMediaFile(redacted)"
 }
 
+private class InactiveDownloadException : Exception()
+
+/**
+ * Process-wide per-file lock registry shared by [ChatMediaDownloads] and the sticker/video-note raw downloader.
+ * Serializes native ownership per TDLib `fileId` so two schedulers can never request or cancel the same file
+ * concurrently (`CancelDownloadFile(onlyIfPending = false)` from one must not abort the other's active transfer).
+ */
+internal class SharedMediaFileLocks {
+    private class Slot {
+        val mutex = Mutex()
+        var users = 0
+    }
+
+    private val lock = Mutex()
+    private val slots = mutableMapOf<Int, Slot>()
+
+    suspend fun <T> withLock(fileId: Int, block: suspend () -> T): T {
+        val slot = lock.withLock {
+            val existing = slots.getOrPut(fileId) { Slot() }
+            existing.users++
+            existing
+        }
+        try {
+            return slot.mutex.withLock { block() }
+        } finally {
+            lock.withLock {
+                slot.users--
+                if (slot.users == 0 && slots[fileId] === slot) slots.remove(fileId)
+            }
+        }
+    }
+}
+
 /**
  * Per-account priority-aware parallel file download scheduler.
  * - Separates small latency-sensitive assets (avatars, thumbnails, voice notes) into a dedicated fast lane
  *   so they never stall behind large photos/audio/documents.
- * - Orders waiting downloads within each lane by [TdDownloadPriority] (higher priority first, FIFO ties).
+ * - Orders waiting downloads within each lane by [TdDownloadPriority] (higher priority first, FIFO ties) and
+ *   promotes an existing queued entry when an interactive observer joins a prefetch.
  * - Deduplicates concurrent requests for the same `fileId` and keeps exclusive native ownership per `fileId`.
  * - Streams progress reactively from TDLib `UpdateFile` events (no polling).
- * - Cancels native downloads when the last observer leaves or access is revoked.
- * - Retries transient failures (timeouts / 429 / 5xx) with bounded backoff without retrying permanent errors.
+ * - Cancels native downloads when the last observer leaves or access is revoked, without blocking the caller
+ *   on a slow `CancelDownloadFile` RPC.
+ * - Retries transient failures (timeouts / FLOOD_WAIT / 5xx) with exponential backoff, jitter and server
+ *   retry-after; an inactive incomplete file is treated as a transient stop instead of waiting forever.
  */
 internal class ChatMediaDownloads(
     private val scope: CoroutineScope,
@@ -33,14 +70,20 @@ internal class ChatMediaDownloads(
     private val maxRetries: Int = DEFAULT_MAX_RETRIES,
     private val retryBaseDelayMs: Long = DEFAULT_RETRY_BASE_DELAY_MS,
     private val isTransientError: (Throwable) -> Boolean = TdErrorClassification::isTransientDownloadError,
+    private val downloadTimeoutMs: Long = DOWNLOAD_TIMEOUT_MS,
+    private val cancelTimeoutMs: Long = CANCEL_TIMEOUT_MS,
+    private val jitter: (Long) -> Long = { span ->
+        if (span <= 0L) 0L else Random.nextLong(0L, span + 1L)
+    },
+    private val fileLocks: SharedMediaFileLocks = SharedMediaFileLocks(),
 ) {
     private data class TransferKey(val file: Int, val limit: Int, val mediaClass: Int)
     private class Entry(
         ref: ChatMediaRef,
-        val nativeLock: Mutex,
-        val fastLane: Boolean,
-        val priority: Int,
+        val lane: PriorityLaneSemaphore,
+        var priority: Int,
     ) {
+        val token = PriorityLaneSemaphore.Token()
         val progress = MutableStateFlow<ChatMediaTransfer>(ChatMediaTransfer.Downloading(0, ref.sizeBytes))
         val update = MutableStateFlow<ChatMediaFile?>(null)
         val requesters = MutableStateFlow<Map<ChatMediaRef, Int>>(emptyMap())
@@ -51,14 +94,17 @@ internal class ChatMediaDownloads(
     private val lock = Mutex()
     private val cacheLock = Mutex()
     private val entries = mutableMapOf<TransferKey, Entry>()
-    private val fileLocks = mutableMapOf<Int, Mutex>()
     private val nativeOwners = MutableStateFlow<Map<Int, Entry>>(emptyMap())
     private val ready = linkedMapOf<ChatMediaRef, ChatMediaTransfer.Cached>()
+    private val observedRefs = MutableStateFlow<Map<ChatMediaRef, Int>>(emptyMap())
+    private val prefetchJobs = mutableMapOf<Int, Job>()
     private val fastLane = PriorityLaneSemaphore(fastConcurrency)
     private val bulkLane = PriorityLaneSemaphore(bulkConcurrency)
-    private val prefetchJobs = mutableMapOf<Int, Job>()
 
     fun observe(ref: ChatMediaRef): Flow<ChatMediaTransfer> = observeInternal(ref, prefetch = false)
+
+    /** True while at least one flow observer (UI or prefetch) is actively collecting [ref]. */
+    fun isObserved(ref: ChatMediaRef): Boolean = (observedRefs.value[ref] ?: 0) > 0
 
     /**
      * Low-priority background warm-up for chat-list avatars or visible message thumbnails.
@@ -75,33 +121,41 @@ internal class ChatMediaDownloads(
         if (eligible.isEmpty()) return
         scope.launch {
             for (ref in eligible) {
+                var jobRef: Job? = null
                 val shouldStart = lock.withLock {
                     if (!permitted(ref)) return@withLock false
                     val alreadyCached = cacheLock.withLock { ref in ready }
                     if (alreadyCached) return@withLock false
                     if (prefetchJobs[ref.fileId]?.isActive == true) return@withLock false
+                    if (entries.values.any { entry -> entry.requesters.value.keys.any { it.fileId == ref.fileId } }) {
+                        return@withLock false
+                    }
                     if (prefetchJobs.size >= maxItems) return@withLock false
-                    true
-                }
-                if (!shouldStart) continue
-                val job = scope.launch {
-                    try {
-                        observeInternal(ref, prefetch = true).first {
-                            it is ChatMediaTransfer.Cached ||
-                                it == ChatMediaTransfer.Unavailable ||
-                                it == ChatMediaTransfer.TooLarge ||
-                                it == ChatMediaTransfer.Failed
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                    } finally {
-                        withContext(NonCancellable) {
-                            lock.withLock { prefetchJobs.remove(ref.fileId) }
+                    val lazyJob = scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            observeInternal(ref, prefetch = true).first {
+                                it is ChatMediaTransfer.Cached ||
+                                    it == ChatMediaTransfer.Unavailable ||
+                                    it == ChatMediaTransfer.TooLarge ||
+                                    it == ChatMediaTransfer.Failed
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        } finally {
+                            val self = jobRef
+                            withContext(NonCancellable) {
+                                lock.withLock {
+                                    if (self == null || prefetchJobs[ref.fileId] === self) prefetchJobs.remove(ref.fileId)
+                                }
+                            }
                         }
                     }
+                    jobRef = lazyJob
+                    prefetchJobs[ref.fileId] = lazyJob
+                    true
                 }
-                lock.withLock { prefetchJobs[ref.fileId] = job }
+                if (shouldStart) jobRef?.start()
             }
         }
     }
@@ -121,28 +175,32 @@ internal class ChatMediaDownloads(
                 it.job.isCompleted && (it.progress.value == ChatMediaTransfer.Failed || it.progress.value == ChatMediaTransfer.Unavailable)
             }
             if (current == null && key !in entries && entries.size >= MAX_ACTIVE_ENTRIES) return@withLock null
+            val requestedPriority = TdDownloadPriority.forKind(ref.kind, prefetch)
             val shared = current ?: Entry(
                 ref = ref,
-                nativeLock = fileLocks.getOrPut(ref.fileId) { Mutex() },
-                fastLane = TdDownloadPriority.isFastLane(ref.kind),
-                priority = TdDownloadPriority.forKind(ref.kind, prefetch),
+                lane = if (TdDownloadPriority.isFastLane(ref.kind)) fastLane else bulkLane,
+                priority = requestedPriority,
             ).also { created ->
                 entries[key] = created
                 created.job = scope.launch(start = CoroutineStart.LAZY) {
                     if (cached != null) {
                         created.progress.value = cached
                     } else {
-                        val lane = if (created.fastLane) fastLane else bulkLane
-                        created.nativeLock.withLock {
-                            lane.withPermit(created.priority) {
+                        fileLocks.withLock(ref.fileId) {
+                            created.lane.withPermit(created.priority, created.token) {
                                 download(created)
                             }
                         }
                     }
                 }
             }
+            if (current != null && requestedPriority > shared.priority) {
+                shared.priority = requestedPriority
+                shared.lane.promote(shared.token, requestedPriority)
+            }
             shared.requesters.update { it + (ref to ((it[ref] ?: 0) + 1)) }
             shared.subscribers++
+            observedRefs.update { counts -> counts + (ref to ((counts[ref] ?: 0) + 1)) }
             shared.job.start()
             shared
         }
@@ -153,18 +211,25 @@ internal class ChatMediaDownloads(
             }.distinctUntilChanged().collect { emit(it) }
         } finally {
             withContext(NonCancellable) {
+                var jobToJoin: Job? = null
                 lock.withLock {
                     entry.subscribers--
                     entry.requesters.update { current ->
                         val count = current[ref] ?: 0
                         if (count > 1) current + (ref to (count - 1)) else current - ref
                     }
+                    observedRefs.update { counts ->
+                        val count = counts[ref] ?: 0
+                        if (count > 1) counts + (ref to (count - 1)) else counts - ref
+                    }
                     if (entry.subscribers == 0) {
-                        entry.job.cancelAndJoin()
+                        jobToJoin = entry.job
                         if (entries[key] === entry) entries.remove(key)
-                        if (entries.keys.none { it.file == ref.fileId }) fileLocks.remove(ref.fileId)
                     }
                 }
+                // Never hold the scheduler lock while a slow CancelDownloadFile (up to 3s) finishes.
+                val job = jobToJoin
+                job?.cancelAndJoin()
             }
         }
     }
@@ -173,25 +238,52 @@ internal class ChatMediaDownloads(
         nativeOwners.value[file.id]?.update?.value = file
     }
 
-    suspend fun invalidate(select: (ChatMediaRef) -> Boolean) {
-        val cancelledPrefetches = lock.withLock {
+    suspend fun invalidate(select: (ChatMediaRef) -> Boolean) = invalidateNow(select)
+
+    private suspend fun invalidateNow(select: (ChatMediaRef) -> Boolean) {
+        val jobsToCancel = mutableListOf<Job>()
+        lock.withLock {
             val prefetches = prefetchJobs.values.toList()
             prefetchJobs.clear()
+            jobsToCancel += prefetches
             entries.values.toList().forEach { entry ->
                 entry.requesters.update { before -> before.filterKeys { !select(it) } }
                 if (entry.requesters.value.keys.none(permitted)) {
                     entry.progress.value = ChatMediaTransfer.Unavailable
-                    entry.job.cancelAndJoin()
+                    jobsToCancel += entry.job
                 }
             }
             cacheLock.withLock { ready.keys.removeAll(select) }
-            prefetches
         }
-        cancelledPrefetches.forEach { it.cancel() }
+        // Cancellation runs outside the scheduler lock and never joins, so UpdateFile/collector paths stay live.
+        jobsToCancel.forEach { it.cancel() }
     }
 
-    suspend fun disallow(chatId: Long) = invalidate { it.chatId == chatId }
-    suspend fun reset() = invalidate { true }
+    suspend fun disallow(chatId: Long) = invalidateNow { it.chatId == chatId }
+    suspend fun reset() = invalidateNow { true }
+
+    /** Drops cached decoded-ready bytes (e.g. after the user clears the app cache). */
+    suspend fun clearMemoryCache() {
+        cacheLock.withLock { ready.clear() }
+    }
+
+    private suspend fun retryDelay(attempt: Int, error: Throwable?): Long {
+        val retryAfterSeconds = error?.let(TdErrorClassification::floodRetryAfterSeconds)
+        if (retryAfterSeconds != null) return retryAfterSeconds * 1000L
+        val shift = (attempt - 1).coerceIn(0, 16)
+        val exponential = retryBaseDelayMs.coerceAtLeast(0L) * (1L shl shift)
+        val capped = exponential.coerceAtMost(MAX_RETRY_DELAY_MS)
+        val span = capped / 4L
+        return capped + jitter(span).coerceIn(0L, span)
+    }
+
+    private suspend fun cancelNative(fileId: Int) {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(cancelTimeoutMs) {
+                try { cancel(fileId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+        }
+    }
 
     private suspend fun download(entry: Entry) {
         fun allowed() = entry.requesters.value.keys.filter(permitted)
@@ -210,68 +302,75 @@ internal class ChatMediaDownloads(
                 }
                 entry.update.value = null
                 try {
-                    withTimeout(DOWNLOAD_TIMEOUT_MS) {
+                    withTimeout(downloadTimeoutMs) {
                         started = true
                         val initial = request(driver)
                         entry.update.compareAndSet(null, initial)
                         entry.update.filterNotNull().first { file ->
                             val tooLarge = file.bytes?.let { it > driver.byteLimit } == true || file.downloaded > driver.byteLimit
-                            if (allowed().isEmpty()) {
-                                entry.progress.value = ChatMediaTransfer.Unavailable; true
-                            } else if (tooLarge) {
-                                entry.progress.value = ChatMediaTransfer.TooLarge; true
-                            } else if (file.complete) {
-                                done = true
-                                val source = allowed().firstOrNull() ?: return@first true
-                                val content = bytes(source, file)
-                                val result = if (source.isVoice) ChatMediaTransfer.Cached(null, content) else ChatMediaTransfer.Cached(content)
-                                cacheLock.withLock {
-                                    for (active in allowed().filterNot { it.isVoice }) {
-                                        ready.remove(active)
-                                        ready[active] = result
-                                    }
-                                    while (ready.size > MAX_READY_CACHE_ENTRIES ||
-                                        ready.values.sumOf { it.imageBytes?.size ?: 0 } > MAX_READY_CACHE_BYTES
-                                    ) {
-                                        ready.remove(ready.keys.first())
-                                    }
+                            when {
+                                allowed().isEmpty() -> {
+                                    entry.progress.value = ChatMediaTransfer.Unavailable
+                                    true
                                 }
-                                entry.progress.value = result
-                                true
-                            } else {
-                                entry.progress.value = ChatMediaTransfer.Downloading(file.downloaded, file.bytes)
-                                false
+                                tooLarge -> {
+                                    entry.progress.value = ChatMediaTransfer.TooLarge
+                                    true
+                                }
+                                file.complete -> {
+                                    val source = allowed().firstOrNull() ?: return@first true
+                                    val content = bytes(source, file)
+                                    val result = if (source.isVoice) ChatMediaTransfer.Cached(null, content) else ChatMediaTransfer.Cached(content)
+                                    cacheLock.withLock {
+                                        for (active in allowed().filterNot { it.isVoice }) {
+                                            ready.remove(active)
+                                            ready[active] = result
+                                        }
+                                        while (ready.size > MAX_READY_CACHE_ENTRIES ||
+                                            ready.values.sumOf { it.imageBytes?.size ?: 0 } > MAX_READY_CACHE_BYTES
+                                        ) {
+                                            ready.remove(ready.keys.first())
+                                        }
+                                    }
+                                    entry.progress.value = result
+                                    done = true
+                                    true
+                                }
+                                !file.active -> throw InactiveDownloadException()
+                                else -> {
+                                    entry.progress.value = ChatMediaTransfer.Downloading(file.downloaded, file.bytes)
+                                    false
+                                }
                             }
                         }
                     }
                     return
-                } catch (e: CancellationException) {
-                    if (e is TimeoutCancellationException && attempt < maxRetries && allowed().isNotEmpty()) {
-                        if (started) {
-                            withContext(NonCancellable) {
-                                withTimeoutOrNull(CANCEL_TIMEOUT_MS) { try { cancel(driver.fileId) } catch (_: Exception) {} }
-                            }
-                            started = false
-                        }
+                } catch (e: TimeoutCancellationException) {
+                    if (attempt < maxRetries && allowed().isNotEmpty()) {
+                        if (started) { cancelNative(driver.fileId); started = false }
                         attempt++
-                        delay(retryBaseDelayMs * attempt)
+                        delay(retryDelay(attempt, null))
                         continue
                     }
-                    if (e is TimeoutCancellationException) {
-                        entry.progress.value = ChatMediaTransfer.Failed
-                        return
+                    entry.progress.value = ChatMediaTransfer.Failed
+                    return
+                } catch (e: InactiveDownloadException) {
+                    if (attempt < maxRetries && allowed().isNotEmpty()) {
+                        if (started) { cancelNative(driver.fileId); started = false }
+                        attempt++
+                        delay(retryDelay(attempt, null))
+                        continue
                     }
+                    entry.progress.value = ChatMediaTransfer.Failed
+                    return
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (isTransientError(e) && attempt < maxRetries && allowed().isNotEmpty()) {
-                        if (started) {
-                            withContext(NonCancellable) {
-                                withTimeoutOrNull(CANCEL_TIMEOUT_MS) { try { cancel(driver.fileId) } catch (_: Exception) {} }
-                            }
-                            started = false
-                        }
+                    val transient = isTransientError(e) || TdErrorClassification.isFloodWait(e)
+                    if (transient && attempt < maxRetries && allowed().isNotEmpty()) {
+                        if (started) { cancelNative(driver.fileId); started = false }
                         attempt++
-                        delay(retryBaseDelayMs * attempt)
+                        delay(retryDelay(attempt, e))
                         continue
                     }
                     entry.progress.value = ChatMediaTransfer.Failed
@@ -280,9 +379,7 @@ internal class ChatMediaDownloads(
             }
         } finally {
             nativeOwners.update { if (it[driver.fileId] === entry) it - driver.fileId else it }
-            if (started && !done) withContext(NonCancellable) {
-                withTimeoutOrNull(CANCEL_TIMEOUT_MS) { try { cancel(driver.fileId) } catch (_: Exception) {} }
-            }
+            if (started && !done) cancelNative(driver.fileId)
         }
     }
 
@@ -291,6 +388,7 @@ internal class ChatMediaDownloads(
         const val DEFAULT_BULK_CONCURRENCY = 3
         const val DEFAULT_MAX_RETRIES = 2
         const val DEFAULT_RETRY_BASE_DELAY_MS = 400L
+        const val MAX_RETRY_DELAY_MS = 30_000L
         const val DEFAULT_PREFETCH_LIMIT = 16
         const val MAX_ACTIVE_ENTRIES = 512
         const val MAX_READY_CACHE_ENTRIES = 96

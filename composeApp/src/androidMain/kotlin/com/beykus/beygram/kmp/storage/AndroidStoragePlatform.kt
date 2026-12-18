@@ -9,11 +9,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
+@Volatile
+private var sharedAppContext: Context? = null
+
 /**
  * Ported 1-to-1 from BeyGram's `StorageSettingsStore` (SharedPreferences + synchronous commit & rollback).
+ * Each [scopeId] gets its own SharedPreferences file so multiple accounts/profiles keep independent policies.
  */
-class AndroidStorageSettingsStore private constructor(context: Context) : StorageSettingsStore {
-    private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+class AndroidStorageSettingsStore private constructor(
+    context: Context,
+    scopeId: String,
+) : StorageSettingsStore {
+    private val preferences = context.getSharedPreferences("$PREFERENCES-$scopeId", Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(readSettings())
     override val settings: StateFlow<StoragePolicySettings> = _settings.asStateFlow()
 
@@ -32,7 +39,7 @@ class AndroidStorageSettingsStore private constructor(context: Context) : Storag
                 .putString(KEY_SIZE_LIMIT, previous.sizeLimit.name)
                 .putString(KEY_RETENTION, previous.retention.name)
                 .commit()
-            return Result.failure(IllegalStateException("Could not save storage settings"))
+            return Result.failure(IllegalStateException("Не удалось сохранить настройки хранилища"))
         }
         _settings.value = next
         return Result.success(next)
@@ -54,13 +61,19 @@ class AndroidStorageSettingsStore private constructor(context: Context) : Storag
         private const val KEY_SIZE_LIMIT = "size_limit"
         private const val KEY_RETENTION = "retention"
 
-        @Volatile
-        private var instance: AndroidStorageSettingsStore? = null
+        private val instances = mutableMapOf<String, AndroidStorageSettingsStore>()
 
-        fun getInstance(context: Context): AndroidStorageSettingsStore =
-            instance ?: synchronized(this) {
-                instance ?: AndroidStorageSettingsStore(context.applicationContext).also { instance = it }
+        private fun sanitize(scopeId: String): String =
+            scopeId.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "default" }
+
+        fun getInstance(context: Context, scopeId: String = "default"): AndroidStorageSettingsStore {
+            val app = context.applicationContext
+            sharedAppContext = app
+            val key = sanitize(scopeId)
+            return synchronized(this) {
+                instances.getOrPut(key) { AndroidStorageSettingsStore(app, key) }
             }
+        }
     }
 }
 
@@ -80,13 +93,15 @@ internal class InMemoryStorageSettingsStore(
     }
 }
 
-actual fun createStorageSettingsStore(scopeId: String): StorageSettingsStore =
-    InMemoryStorageSettingsStore()
+actual fun createStorageSettingsStore(scopeId: String): StorageSettingsStore {
+    val context = sharedAppContext ?: return InMemoryStorageSettingsStore()
+    return AndroidStorageSettingsStore.getInstance(context, scopeId)
+}
 
 @Composable
 actual fun rememberPlatformStorageSettingsStore(scopeId: String): StorageSettingsStore {
     val context = LocalContext.current.applicationContext
-    return remember(context) { AndroidStorageSettingsStore.getInstance(context) }
+    return remember(context, scopeId) { AndroidStorageSettingsStore.getInstance(context, scopeId) }
 }
 
 actual fun computeLocalUploadBytes(databaseDirectory: String): Long {

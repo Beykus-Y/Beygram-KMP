@@ -108,18 +108,65 @@ data class UiStorageLabels(
         UiStorageCategory.Stickers to "Stickers",
         UiStorageCategory.Other to "Other",
     ),
+    val gigabytesSuffix: String = "GB",
+    val retentionThreeDays: String = "3 days",
+    val retentionWeek: String = "1 week",
+    val retentionMonth: String = "1 month",
 ) {
     fun sizeLimitLabel(limit: UiStorageSizeLimit): String =
-        limit.gigabytes?.let { "$it GB" } ?: unlimitedLabel
+        limit.gigabytes?.let { "$it $gigabytesSuffix" } ?: unlimitedLabel
 
     fun retentionLabel(retention: UiStorageRetention): String = when (retention) {
-        UiStorageRetention.ThreeDays -> "3 days"
-        UiStorageRetention.Week -> "1 week"
-        UiStorageRetention.Month -> "1 month"
+        UiStorageRetention.ThreeDays -> retentionThreeDays
+        UiStorageRetention.Week -> retentionWeek
+        UiStorageRetention.Month -> retentionMonth
         UiStorageRetention.Forever -> foreverLabel
     }
 
     companion object {
         val English = UiStorageLabels()
+
+        val Russian = UiStorageLabels(
+            screenTitle = "Хранилище и кэш",
+            backLabel = "Назад",
+            usageTitle = "Использование хранилища",
+            loadingLabel = "Расчёт размера хранилища…",
+            staleLabel = "Не удалось обновить размеры хранилища",
+            retryLabel = "Повторить",
+            uploadsTitle = "Ожидающие загрузки",
+            uploadsDetail = "Локальные копии, созданные при отправке медиа",
+            databaseTitle = "Локальная база данных",
+            databaseDetail = "Сообщения и индекс чатов (не удаляются при очистке кэша)",
+            selectedSizePrefix = "Выбранный кэш:",
+            clearSelectedLabel = "Очистить выбранное",
+            clearAllLabel = "Очистить весь кэш",
+            clearSelectedTitle = "Очистить выбранные категории?",
+            clearAllTitle = "Очистить весь кэшированный контент?",
+            clearConfirmText = "Кэшированные файлы будут удалены с этого устройства. Сообщения останутся в Telegram и могут быть загружены снова.",
+            clearConfirmButton = "Очистить",
+            cancelButton = "Отмена",
+            freeingPrefix = "Очистка кэша:",
+            freedPrefix = "Освобождено:",
+            limitTitle = "Максимальный размер кэша",
+            limitDetail = "Старые кэшированные файлы автоматически удаляются при превышении лимита.",
+            retentionTitle = "Хранить медиа",
+            retentionDetail = "Кэшированные файлы, не использованные дольше этого срока, удаляются автоматически.",
+            footnote = "Очистка кэша никогда не удаляет сообщения, контакты или облачные медиа.",
+            unlimitedLabel = "Без ограничений",
+            foreverLabel = "Навсегда",
+            categoryNames = mapOf(
+                UiStorageCategory.Photos to "Фото",
+                UiStorageCategory.Videos to "Видео",
+                UiStorageCategory.Files to "Документы и файлы",
+                UiStorageCategory.VoiceAndVideoNotes to "Голосовые и видеосообщения",
+                UiStorageCategory.Music to "Музыка",
+                UiStorageCategory.Stickers to "Стикеры",
+                UiStorageCategory.Other to "Другое",
+            ),
+            gigabytesSuffix = "ГБ",
+            retentionThreeDays = "3 дня",
+            retentionWeek = "1 неделя",
+            retentionMonth = "1 месяц",
+        )
     }
 }

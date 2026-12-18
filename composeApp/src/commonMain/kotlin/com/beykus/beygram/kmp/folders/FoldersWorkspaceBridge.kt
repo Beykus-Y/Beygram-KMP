@@ -67,7 +67,7 @@ fun FolderChatItem.toUiChat(): UiChat = UiChat(
 fun FoldersWorkspaceStrip(
     gateway: ChatFoldersGateway,
     modifier: Modifier = Modifier,
-    labels: UiFolderTabLabels = UiFolderTabLabels.English,
+    labels: UiFolderTabLabels = UiFolderTabLabels.Russian,
     onFolderSelected: ((ChatListFilterTarget) -> Unit)? = null,
 ) {
     val snapshot by gateway.chatFolders.collectAsState()
@@ -100,7 +100,7 @@ fun FoldersWorkspaceStrip(
 fun FoldersWorkspaceRail(
     gateway: ChatFoldersGateway,
     modifier: Modifier = Modifier,
-    labels: UiFolderTabLabels = UiFolderTabLabels.English,
+    labels: UiFolderTabLabels = UiFolderTabLabels.Russian,
     onFolderSelected: ((ChatListFilterTarget) -> Unit)? = null,
 ) {
     val snapshot by gateway.chatFolders.collectAsState()

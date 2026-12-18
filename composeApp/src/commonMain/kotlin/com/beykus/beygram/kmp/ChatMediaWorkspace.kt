@@ -21,12 +21,15 @@ internal fun mediaLoader(gateway: Telegram): UiMediaLoader? {
                 is ChatMediaTransfer.Downloading -> UiMediaState.Downloading(state.downloaded,state.total)
                 is ChatMediaTransfer.Cached -> {
                     val bytes = state.imageBytes
-                    if (bytes == null) UiMediaState.Cached()
-                    else {
-                        val bitmap = try { decodeChatMedia(bytes) }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { null }
-                        bitmap?.let { UiMediaState.Cached(it) } ?: UiMediaState.Failed
+                    when {
+                        bytes != null -> {
+                            val bitmap = try { decodeChatMedia(bytes) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { null }
+                            bitmap?.let { UiMediaState.Cached(it) } ?: UiMediaState.Failed
+                        }
+                        state.voiceBytes != null -> UiMediaState.Cached()
+                        else -> UiMediaState.Failed
                     }
                 }
             }

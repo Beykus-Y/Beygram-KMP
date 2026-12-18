@@ -1,0 +1,536 @@
+package com.beykus.beygram.kmp
+
+import io.xbot.tdlib.TdLib
+import io.xbot.tdlib.TdLibUnavailableException
+import io.xbot.tdlib.TdLogMessageHandler
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import kotlin.concurrent.Volatile
+import kotlin.time.Duration
+
+internal fun tdFileJson(
+    id: Int,
+    size: Int = 100,
+    downloaded: Int = 0,
+    active: Boolean = false,
+    complete: Boolean = false,
+    path: String = "",
+): JsonObject = buildJsonObject {
+    put("@type", "file")
+    put("id", id)
+    put("size", size)
+    put("expected_size", size)
+    put("local", buildJsonObject {
+        put("@type", "localFile")
+        put("path", path)
+        put("can_be_downloaded", true)
+        put("can_be_deleted", false)
+        put("is_downloading_active", active)
+        put("is_downloading_completed", complete)
+        put("download_offset", 0)
+        put("downloaded_prefix_size", downloaded)
+        put("downloaded_size", downloaded)
+    })
+    put("remote", buildJsonObject {
+        put("@type", "remoteFile")
+        put("id", "remote-$id")
+        put("unique_id", "unique-$id")
+        put("is_uploading_active", false)
+        put("is_uploading_completed", true)
+        put("uploaded_size", size)
+    })
+}
+
+internal fun tdFormattedText(text: String = ""): JsonObject = buildJsonObject {
+    put("@type", "formattedText")
+    put("text", text)
+}
+
+internal fun tdMessageBase(id: Long, chatId: Long, content: JsonObject, outgoing: Boolean = false): JsonObject = buildJsonObject {
+    put("@type", "message")
+    put("id", id)
+    put("chat_id", chatId)
+    put("is_outgoing", outgoing)
+    put("date", 1_700_000_000)
+    put("can_be_saved", true)
+    put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 5L) })
+    put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 9L) })
+    put("content", content)
+}
+
+internal fun tdTextContent(text: String): JsonObject = buildJsonObject {
+    put("@type", "messageText")
+    put("text", tdFormattedText(text))
+}
+
+internal fun tdVoiceMessageJson(id: Long, chatId: Long, fileId: Int = 27, size: Int = 100): JsonObject = tdMessageBase(
+    id, chatId, buildJsonObject {
+        put("@type", "messageVoiceNote")
+        put("voice_note", buildJsonObject {
+            put("@type", "voiceNote")
+            put("duration", 5)
+            put("waveform", "")
+            put("mime_type", "audio/ogg")
+            put("voice", tdFileJson(fileId, size = size, path = "voice-fixture.ogg"))
+        })
+        put("caption", tdFormattedText(""))
+    },
+)
+
+internal fun tdPhotoMessageJson(id: Long, chatId: Long, fileId: Int = 27, size: Int = 100): JsonObject = tdMessageBase(
+    id, chatId, buildJsonObject {
+        put("@type", "messagePhoto")
+        put("photo", buildJsonObject {
+            put("@type", "photo")
+            put("sizes", buildJsonArray {
+                add(buildJsonObject {
+                    put("@type", "photoSize")
+                    put("type", "m")
+                    put("width", 120)
+                    put("height", 80)
+                    put("photo", tdFileJson(fileId, size = size, path = "photo-fixture.jpg"))
+                })
+            })
+        })
+        put("caption", tdFormattedText("Photo caption"))
+    },
+)
+
+/**
+ * Configurable scripted TdLib used by gateway integration tests. Unlike the minimal protocol fixtures it supports
+ * multiple client ids (client recreation after AuthorizationStateClosed), deferred GetChat/CancelDownloadFile
+ * responses, deferred online failures and connection/auth update injection.
+ */
+internal class EngineTdFixture(
+    var autoReadyOnStart: Boolean = false,
+) : TdLib {
+    data class Pending(val clientId: Int, val extra: JsonElement?, val request: JsonObject)
+
+    private var nextClientId = 0
+    val requests = mutableListOf<JsonObject>()
+    private val events = Channel<String>(Channel.UNLIMITED)
+    @Volatile var currentClientId = 0
+    @Volatile var closeChannelOnClose = false
+    @Volatile var selfUserId = 99L
+    @Volatile var selfAvatarFileId = 300
+    @Volatile var failNextOnlineOptions = 0
+    val onlineOptions = mutableListOf<Boolean>()
+    val chatIds = mutableListOf<Long>()
+    val failGetChatIds = mutableSetOf<Long>()
+    val chatTitles = mutableMapOf<Long, String>()
+    val chatProtected = mutableSetOf<Long>()
+    val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
+    val deferredGetChatIds = mutableSetOf<Long>()
+    val deferredGetChats = mutableMapOf<Long, Pending>()
+    val downloadRequests = mutableListOf<JsonObject>()
+    val cancelRequests = mutableListOf<JsonObject>()
+    @Volatile var deferCancel = false
+    val cancelStarted = CompletableDeferred<Unit>()
+    val pendingCancels = mutableListOf<Pending>()
+    @Volatile var rejectLogOut = false
+    val openContentRequests = mutableListOf<JsonObject>()
+    val logOutRequests = mutableListOf<JsonObject>()
+    val closeRequests = mutableListOf<JsonObject>()
+    val muteRequests = mutableListOf<JsonObject>()
+
+    fun requestsOf(type: String): List<JsonObject> =
+        requests.filter { it["@type"]?.jsonPrimitive?.content == type }
+
+    suspend fun awaitRequest(
+        type: String,
+        predicate: (JsonObject) -> Boolean = { true },
+        timeoutMs: Long = 4_000,
+    ): JsonObject = kotlinx.coroutines.withTimeout(timeoutMs) {
+        while (true) {
+            requestsOf(type).firstOrNull(predicate)?.let { return@withTimeout it }
+            kotlinx.coroutines.delay(10)
+        }
+        @Suppress("UNREACHABLE_CODE") error("unreachable")
+    }
+
+    suspend fun awaitDeferredGetChat(chatId: Long, timeoutMs: Long = 4_000) {
+        kotlinx.coroutines.withTimeout(timeoutMs) {
+            while (chatId !in deferredGetChats) kotlinx.coroutines.delay(10)
+        }
+    }
+
+    fun chatJson(id: Long): JsonObject = buildJsonObject {
+        put("@type", "chat")
+        put("id", id)
+        put("title", chatTitles[id] ?: "Chat $id")
+        put("has_protected_content", id in chatProtected)
+        put("type", buildJsonObject { put("@type", "chatTypePrivate"); put("user_id", id) })
+        put("positions", buildJsonArray {
+            add(buildJsonObject {
+                put("@type", "chatPosition")
+                put("list", buildJsonObject { put("@type", "chatListMain") })
+                put("order", 200L - id)
+                put("is_pinned", false)
+            })
+        })
+        for ((key, type) in listOf(
+            "permissions" to "chatPermissions",
+            "notification_settings" to "chatNotificationSettings",
+            "available_reactions" to "chatAvailableReactionsAll",
+            "video_chat" to "videoChat",
+        )) put(key, buildJsonObject { put("@type", type) })
+    }
+
+    private fun respond(clientId: Int, extra: JsonElement?, body: JsonObject) {
+        val obj = buildJsonObject {
+            put("@client_id", clientId)
+            if (extra != null && extra !is JsonNull) put("@extra", extra)
+            body.forEach { (key, value) -> put(key, value) }
+        }
+        events.trySend(obj.toString())
+    }
+
+    private fun ok() = buildJsonObject { put("@type", "ok") }
+
+    private fun error(code: Int, message: String) = buildJsonObject {
+        put("@type", "error")
+        put("code", code)
+        put("message", message)
+    }
+
+    private fun optionString(value: String) = buildJsonObject {
+        put("@type", "optionValueString")
+        put("value", value)
+    }
+
+    fun answerOk(pending: Pending) = respond(pending.clientId, pending.extra, ok())
+
+    fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
+        val pending = deferredGetChats.remove(chatId) ?: error("No deferred GetChat for $chatId")
+        respond(pending.clientId, pending.extra, chat)
+    }
+
+    fun answerPendingCancel(pending: Pending = pendingCancels.removeAt(0)) =
+        respond(pending.clientId, pending.extra, ok())
+
+    fun emitUpdate(update: JsonObject) {
+        val routed = buildJsonObject {
+            put("@client_id", currentClientId)
+            update.forEach { (key, value) -> put(key, value) }
+        }
+        check(events.trySend(routed.toString()).isSuccess)
+    }
+
+    fun emitAuth(state: String, clientId: Int = currentClientId) {
+        val auth = buildJsonObject {
+            put("@type", state)
+            when (state) {
+                "authorizationStateWaitCode" -> put("code_info", buildJsonObject {
+                    put("@type", "authenticationCodeInfo")
+                    put("phone_number", "+10000000000")
+                    put("type", buildJsonObject {
+                        put("@type", "authenticationCodeTypeTelegramMessage")
+                        put("length", 5)
+                    })
+                })
+                "authorizationStateWaitOtherDeviceConfirmation" -> put("link", "tg://login?token=fixture")
+                "authorizationStateWaitEmailAddress" -> {
+                    put("allow_apple_id", false)
+                    put("allow_google_id", false)
+                }
+                else -> Unit
+            }
+        }
+        val obj = buildJsonObject {
+            put("@client_id", clientId)
+            put("@type", "updateAuthorizationState")
+            put("authorization_state", auth)
+        }
+        check(events.trySend(obj.toString()).isSuccess)
+    }
+
+    fun emitConnectionState(type: String) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateConnectionState")
+            put("state", buildJsonObject { put("@type", type) })
+        })
+    }
+
+    fun emitDelete(chatId: Long, ids: List<Long>, fromCache: Boolean = false, permanent: Boolean = true) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateDeleteMessages")
+            put("chat_id", chatId)
+            put("message_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            put("is_permanent", permanent)
+            put("from_cache", fromCache)
+        })
+    }
+
+    fun emitChatTitle(chatId: Long, title: String) {
+        chatTitles[chatId] = title
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatTitle")
+            put("chat_id", chatId)
+            put("title", title)
+        })
+    }
+
+    fun emitChatPhoto(chatId: Long) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatPhoto")
+            put("chat_id", chatId)
+            put("photo", buildJsonObject {
+                put("@type", "chatPhotoInfo")
+                put("small", tdFileJson(900 + chatId.toInt(), path = "avatar-$chatId.jpg"))
+                put("big", tdFileJson(900 + chatId.toInt(), path = "avatar-big-$chatId.jpg"))
+                put("has_animation", false)
+                put("is_personal", false)
+            })
+        })
+    }
+
+    fun emitChatHasProtectedContent(chatId: Long, hasProtected: Boolean) {
+        if (hasProtected) chatProtected += chatId else chatProtected -= chatId
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatHasProtectedContent")
+            put("chat_id", chatId)
+            put("has_protected_content", hasProtected)
+        })
+    }
+
+    fun emitEdited(chatId: Long, id: Long) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateMessageEdited")
+            put("chat_id", chatId)
+            put("message_id", id)
+            put("edit_date", 1)
+            put("reply_markup", JsonNull)
+        })
+    }
+
+    fun emitContent(chatId: Long, id: Long, text: String) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateMessageContent")
+            put("chat_id", chatId)
+            put("message_id", id)
+            put("new_content", tdTextContent(text))
+        })
+    }
+
+    fun emitFile(file: ChatMediaFile) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateFile")
+            put("file", tdFileJson(file.id, size = (file.bytes ?: 0).toInt(), downloaded = file.downloaded.toInt(),
+                active = file.active, complete = file.complete, path = file.privatePath))
+        })
+    }
+
+    fun emitCompleteFile(fileId: Int, path: String, size: Int) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateFile")
+            put("file", tdFileJson(fileId, size = size, downloaded = size, active = false, complete = true, path = path))
+        })
+    }
+
+    fun removeHistoryMessage(chatId: Long, messageId: Long) {
+        chatHistories[chatId]?.removeAll { it["id"]?.jsonPrimitive?.long == messageId }
+    }
+
+    override fun createClientId(): Int = ++nextClientId
+
+    override fun send(clientId: Int, request: String) {
+        val json = Json.parseToJsonElement(request).jsonObject
+        requests += json
+        currentClientId = clientId
+        val kind = json.getValue("@type").jsonPrimitive.content
+        val extra = json["@extra"]
+        fun answer(body: JsonObject) = respond(clientId, extra, body)
+        when (kind) {
+            "getOption" -> {
+                when (json["name"]?.jsonPrimitive?.content) {
+                    "version" -> {
+                        answer(optionString("1.8.71"))
+                        emitAuth(if (autoReadyOnStart) "authorizationStateReady" else "authorizationStateWaitTdlibParameters", clientId)
+                    }
+                    "online" -> {
+                        val value = json["value"]?.jsonObject?.get("value")?.let { element ->
+                            if (element is JsonNull) false else element.jsonPrimitive.boolean
+                        } ?: false
+                        if (failNextOnlineOptions > 0) {
+                            failNextOnlineOptions--
+                            answer(error(500, "Temporary online failure"))
+                        } else {
+                            onlineOptions += value
+                            answer(ok())
+                        }
+                    }
+                    else -> answer(ok())
+                }
+            }
+            "setOption" -> {
+                if (json["name"]?.jsonPrimitive?.content == "online") {
+                    val value = json["value"]?.jsonObject?.get("value")?.let { element ->
+                        if (element is JsonNull) false else element.jsonPrimitive.boolean
+                    } ?: false
+                    if (failNextOnlineOptions > 0) {
+                        failNextOnlineOptions--
+                        answer(error(500, "Temporary online failure"))
+                    } else {
+                        onlineOptions += value
+                        answer(ok())
+                    }
+                } else {
+                    answer(ok())
+                }
+            }
+            "setTdlibParameters" -> {
+                answer(ok())
+                emitAuth("authorizationStateWaitPhoneNumber", clientId)
+            }
+            "setAuthenticationPhoneNumber" -> {
+                answer(ok())
+                emitAuth("authorizationStateWaitCode", clientId)
+            }
+            "checkAuthenticationCode" -> {
+                answer(ok())
+                emitAuth("authorizationStateReady", clientId)
+            }
+            "checkAuthenticationPassword" -> {
+                answer(ok())
+                emitAuth("authorizationStateReady", clientId)
+            }
+            "logOut" -> {
+                logOutRequests += json
+                if (rejectLogOut) answer(error(400, "LogOut rejected")) else answer(ok())
+            }
+            "close" -> {
+                closeRequests += json
+                answer(ok())
+                emitAuth("authorizationStateClosed", clientId)
+                if (closeChannelOnClose) events.close()
+            }
+            "getMe" -> {
+                val file = tdFileJson(selfAvatarFileId, size = 100, path = "self-avatar.jpg")
+                answer(buildJsonObject {
+                    put("@type", "user")
+                    put("id", selfUserId)
+                    put("first_name", "Self")
+                    put("last_name", "User")
+                    put("phone_number", "+10000000001")
+                    put("have_access", true)
+                    put("status", buildJsonObject { put("@type", "userStatusEmpty") })
+                    put("profile_photo", buildJsonObject {
+                        put("@type", "profilePhoto")
+                        put("id", 1L)
+                        put("small", file)
+                        put("big", file)
+                        put("has_animation", false)
+                        put("is_personal", false)
+                    })
+                    put("type", buildJsonObject { put("@type", "userTypeRegular") })
+                })
+            }
+            "getUserFullInfo" -> answer(error(404, "Not found"))
+            "loadChats" -> {
+                if (chatIds.isEmpty()) answer(error(404, "No more chats")) else answer(ok())
+            }
+            "getChats" -> {
+                answer(buildJsonObject {
+                    put("@type", "chats")
+                    put("total_count", chatIds.size)
+                    put("chat_ids", buildJsonArray { chatIds.forEach { add(JsonPrimitive(it)) } })
+                })
+            }
+            "getChat" -> {
+                val id = json.getValue("chat_id").jsonPrimitive.long
+                when {
+                    id in failGetChatIds -> answer(error(404, "Chat not found"))
+                    id in deferredGetChatIds -> {
+                        deferredGetChatIds.remove(id)
+                        deferredGetChats[id] = Pending(clientId, extra, json)
+                    }
+                    else -> answer(chatJson(id))
+                }
+            }
+            "getChatHistory" -> {
+                val chatId = json.getValue("chat_id").jsonPrimitive.long
+                val from = json["from_message_id"]?.jsonPrimitive?.long ?: 0L
+                val limit = json["limit"]?.jsonPrimitive?.int ?: 50
+                val messages = chatHistories[chatId].orEmpty()
+                    .filter { from == 0L || (it["id"]?.jsonPrimitive?.long ?: 0L) < from }
+                    .sortedByDescending { it["id"]?.jsonPrimitive?.long ?: 0L }
+                    .take(limit)
+                answer(buildJsonObject {
+                    put("@type", "messages")
+                    put("total_count", messages.size)
+                    put("messages", buildJsonArray { messages.forEach { add(it) } })
+                })
+            }
+            "getMessage" -> {
+                val chatId = json.getValue("chat_id").jsonPrimitive.long
+                val id = json.getValue("message_id").jsonPrimitive.long
+                val found = chatHistories[chatId].orEmpty().firstOrNull { it["id"]?.jsonPrimitive?.long == id }
+                if (found != null) answer(found) else answer(error(404, "Message not found"))
+            }
+            "openMessageContent" -> {
+                openContentRequests += json
+                answer(ok())
+            }
+            "getChatMessageCount" -> answer(buildJsonObject {
+                put("@type", "messageCount")
+                put("count", 0)
+            })
+            "setChatNotificationSettings" -> {
+                muteRequests += json
+                answer(ok())
+            }
+            "downloadFile" -> {
+                downloadRequests += json
+                val fileId = json.getValue("file_id").jsonPrimitive.content.toInt()
+                tdFileJson(fileId, size = 100, downloaded = 0, active = true, complete = false).forEach { (k, v) ->
+                    respond(clientId, extra, buildJsonObject { put(k, v) })
+                }
+            }
+            "cancelDownloadFile" -> {
+                cancelRequests += json
+                if (deferCancel) {
+                    pendingCancels += Pending(clientId, extra, json)
+                    cancelStarted.complete(Unit)
+                } else {
+                    answer(ok())
+                }
+            }
+            else -> answer(ok())
+        }
+    }
+
+    override suspend fun receive(timeout: Duration): String =
+        events.receiveCatching().getOrNull() ?: throw TdLibUnavailableException("Fixture closed")
+
+    override suspend fun execute(request: String) = """{"@type":"ok"}"""
+    override fun setLogMessageHandler(maxVerbosityLevel: Int, handler: TdLogMessageHandler?) {}
+
+    fun finish() {
+        events.close()
+    }
+}
+
+internal suspend fun loginEngineGatewayToReady(gateway: TdGateway) {
+    gateway.start()
+    gateway.login.first { it == LoginStep.AppKeys }
+    gateway.configure(123, "fake-app-key")
+    gateway.login.first { it == LoginStep.Phone }
+    gateway.authenticate(LoginStep.Phone, "+10000000000")
+    gateway.login.first { it == LoginStep.Code }
+    gateway.authenticate(LoginStep.Code, "12345")
+    gateway.login.first { it == LoginStep.Ready }
+}

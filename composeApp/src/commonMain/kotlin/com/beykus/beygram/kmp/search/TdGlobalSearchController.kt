@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp.search
 import com.beykus.beygram.kmp.ChatMediaKind
 import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.chatBody
+import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.Chat
 import io.xbot.tdlib.api.ChatTypeBasicGroup
 import io.xbot.tdlib.api.ChatTypePrivate
@@ -36,25 +37,28 @@ import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 internal const val GLOBAL_SEARCH_CHAT_LIMIT_MAX = 50
 private const val GLOBAL_SEARCH_DEFAULT_LIMIT = 20
+private const val SEARCH_RPC_CONCURRENCY = 6
 
 /**
  * Self-contained TDLib global search controller covering local/server chats, public chats,
  * and cross-chat message search with filters and offset pagination.
  */
 internal class TdGlobalSearchController(
-    private val td: TdClient,
+    private val tdProvider: () -> TdClient,
     private val onChatLoaded: (Chat) -> Unit,
     private val issueAvatar: (Chat) -> ChatMediaRef?,
 ) : GlobalSearchGateway {
+    private val td: TdClient get() = tdProvider()
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
-        runCatching {
+        runCatchingExceptCancellation {
             val trimmed = query.trim()
-            if (trimmed.isBlank()) return@runCatching GlobalSearchPage(emptyList(), 0)
+            if (trimmed.isBlank()) return@runCatchingExceptCancellation GlobalSearchPage(emptyList(), 0)
             val pageSize = limit.coerceIn(1, GLOBAL_SEARCH_CHAT_LIMIT_MAX)
             val (local, server) = coroutineScope {
                 val localReq = async { td.send(SearchChats(query = trimmed, limit = pageSize)) }
@@ -80,9 +84,9 @@ internal class TdGlobalSearchController(
         }
 
     override suspend fun searchGlobalPublicChats(query: String): Result<GlobalSearchPage<GlobalSearchChatItem>> =
-        runCatching {
+        runCatchingExceptCancellation {
             val normalized = parseGlobalSearchQuery(query).publicText
-            if (normalized.isBlank()) return@runCatching GlobalSearchPage(emptyList(), 0)
+            if (normalized.isBlank()) return@runCatchingExceptCancellation GlobalSearchPage(emptyList(), 0)
             val found = td.send(SearchPublicChats(query = normalized))
             GlobalSearchPage(
                 items = loadChats(found.chatIds.distinct(), isPublic = true),
@@ -95,9 +99,9 @@ internal class TdGlobalSearchController(
         offset: String,
         filter: GlobalSearchFilter,
         limit: Int,
-    ): Result<GlobalMessageSearchPage> = runCatching {
+    ): Result<GlobalMessageSearchPage> = runCatchingExceptCancellation {
         val trimmed = query.trim()
-        if (trimmed.isBlank()) return@runCatching GlobalMessageSearchPage(emptyList(), emptyMap(), "")
+        if (trimmed.isBlank()) return@runCatchingExceptCancellation GlobalMessageSearchPage(emptyList(), emptyMap(), "")
         val minDate = filter.period.minDate(currentEpochSeconds()) ?: 0
         val found = td.send(
             SearchMessages(
@@ -134,32 +138,37 @@ internal class TdGlobalSearchController(
     }
 
     private suspend fun loadChats(ids: List<Long>, isPublic: Boolean): List<GlobalSearchChatItem> = coroutineScope {
-        ids.map { id ->
-            async {
-                try {
-                    val chat = td.send(GetChat(chatId = id))
-                    onChatLoaded(chat)
-                    val isBot = (chat.type as? ChatTypePrivate)?.let { priv ->
-                        try {
-                            td.send(GetUser(userId = priv.userId)).type is UserTypeBot
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            false
-                        }
-                    } ?: false
-                    chat.toSearchChatItem(
-                        avatar = issueAvatar(chat),
-                        isPublic = isPublic,
-                        isBot = isBot,
-                    )
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
+        val result = mutableListOf<GlobalSearchChatItem>()
+        for (chunk in ids.distinct().chunked(SEARCH_RPC_CONCURRENCY)) {
+            val batch = chunk.map { id ->
+                async {
+                    try {
+                        val chat = td.send(GetChat(chatId = id))
+                        onChatLoaded(chat)
+                        val isBot = (chat.type as? ChatTypePrivate)?.let { priv ->
+                            try {
+                                td.send(GetUser(userId = priv.userId)).type is UserTypeBot
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                false
+                            }
+                        } ?: false
+                        chat.toSearchChatItem(
+                            avatar = issueAvatar(chat),
+                            isPublic = isPublic,
+                            isBot = isBot,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
-            }
-        }.mapNotNull { it.await() }
+            }.awaitAll()
+            result += batch.filterNotNull()
+        }
+        result
     }
 
     private suspend fun resolveSenders(
@@ -168,26 +177,50 @@ internal class TdGlobalSearchController(
     ): Map<Pair<Long, Long>, String> = coroutineScope {
         val userNames = mutableMapOf<Long, String>()
         val userIds = messages.mapNotNull { (it.senderId as? MessageSenderUser)?.userId }.distinct()
-        userIds.map { uid ->
-            uid to async {
-                try {
-                    val user = td.send(GetUser(userId = uid))
-                    listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    ""
+        for (chunk in userIds.chunked(SEARCH_RPC_CONCURRENCY)) {
+            val resolved = chunk.map { uid ->
+                uid to async {
+                    try {
+                        val user = td.send(GetUser(userId = uid))
+                        listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        ""
+                    }
                 }
             }
-        }.forEach { (uid, deferred) ->
-            val name = deferred.await()
-            if (name.isNotBlank()) userNames[uid] = name
+            for ((uid, deferred) in resolved) {
+                val name = deferred.await()
+                if (name.isNotBlank()) userNames[uid] = name
+            }
+        }
+        // Sender chats (channels forwarding into a chat) may not be among the result chats; resolve their titles too.
+        val externalSenderChats = messages.mapNotNull { (it.senderId as? MessageSenderChat)?.chatId }
+            .distinct()
+            .filter { it !in chats }
+        val senderChatTitles = HashMap<Long, String>()
+        for (chunk in externalSenderChats.chunked(SEARCH_RPC_CONCURRENCY)) {
+            chunk.map { chatId ->
+                chatId to async {
+                    try {
+                        td.send(GetChat(chatId = chatId)).title
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        ""
+                    }
+                }
+            }.forEach { (chatId, deferred) ->
+                val title = deferred.await()
+                if (title.isNotBlank()) senderChatTitles[chatId] = title
+            }
         }
 
         messages.associate { msg ->
             val name = when (val sender = msg.senderId) {
                 is MessageSenderUser -> userNames[sender.userId].orEmpty()
-                is MessageSenderChat -> chats[sender.chatId]?.title.orEmpty()
+                is MessageSenderChat -> chats[sender.chatId]?.title ?: senderChatTitles[sender.chatId].orEmpty()
             }
             (msg.chatId to msg.id) to name
         }

@@ -101,4 +101,8 @@ interface ProfileGateway {
         fromMessageId: Long = 0L,
         limit: Int = 30,
     ): SharedMediaPage
+
+    /** Mutes or unmutes notifications for [chatId] through TDLib. */
+    suspend fun setMuted(chatId: Long, muted: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Mute unavailable"))
 }

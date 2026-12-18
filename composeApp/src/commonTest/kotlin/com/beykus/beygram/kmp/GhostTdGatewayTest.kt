@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -292,6 +293,72 @@ class GhostTdGatewayTest {
                 assertEquals("fixture", again.single().originalBody)
                 assertTrue(again.single().edited)
             } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun voiceStartedHonoursGhostModeAndNeverDoubleMarks() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            suspend fun runScenario(
+                config: GhostModeConfig,
+                afterSuppress: (GhostModeController) -> Unit,
+            ): Pair<EngineTdFixture, TdGateway> {
+                val fixture = EngineTdFixture()
+                fixture.chatHistories[42] = mutableListOf(tdVoiceMessageJson(8, 42, fileId = 27))
+                val controller = GhostModeController(config)
+                val gateway = TdGateway("fixture-ghost-voice", fixture, controller)
+                try {
+                    loginEngineGatewayToReady(gateway)
+                    val ref = assertNotNull(gateway.history(42).single().media?.file, "voice ref must be issued")
+                    assertEquals(ChatMediaKind.Voice, ref.kind)
+                    assertTrue(ref.canDownload)
+                    assertTrue(gateway.validateVoice(ref))
+
+                    gateway.reportVoiceStarted(ref)
+                    assertEquals(0, fixture.openContentRequests.size, "Ghost Mode must suppress OpenMessageContent")
+                    assertTrue(fixture.requestsOf("openMessageContent").isEmpty())
+
+                    // The suppressed attempt must not be remembered as listened: once allowed, it sends exactly once.
+                    afterSuppress(controller)
+                    assertTrue(gateway.validateVoice(ref))
+                    gateway.reportVoiceStarted(ref)
+                    assertEquals(1, fixture.requestsOf("openMessageContent").size)
+                    gateway.reportVoiceStarted(ref)
+                    assertEquals(1, fixture.requestsOf("openMessageContent").size, "Repeated call must not duplicate mark")
+                    return fixture to gateway
+                } catch (t: Throwable) {
+                    gateway.shutdown()
+                    fixture.finish()
+                    throw t
+                }
+            }
+
+            val maximum = runScenario(GhostModeConfig.Maximum) { it.setPreset(com.beykus.beygram.kmp.ghost.GhostPreset.Normal) }
+            try { assertTrue(maximum.first.openContentRequests.isNotEmpty()) } finally { maximum.second.shutdown(); maximum.first.finish() }
+
+            val hideOpen = runScenario(GhostModeConfig(hideOpenContent = true)) { it.setHideOpenContent(false) }
+            try { assertTrue(hideOpen.first.openContentRequests.isNotEmpty()) } finally { hideOpen.second.shutdown(); hideOpen.first.finish() }
+
+            val failClosed = runScenario(GhostModeConfig.Normal.copy(failClosed = true)) { it.clearFailClosed() }
+            try { assertTrue(failClosed.first.openContentRequests.isNotEmpty()) } finally { failClosed.second.shutdown(); failClosed.first.finish() }
+        } }
+    }
+
+    @Test fun normalModeSendsOpenMessageContentExactlyOnceForVoice() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fixture = EngineTdFixture()
+            fixture.chatHistories[42] = mutableListOf(tdVoiceMessageJson(8, 42, fileId = 27))
+            val gateway = TdGateway("fixture-ghost-voice-normal", fixture, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val ref = assertNotNull(gateway.history(42).single().media?.file)
+                gateway.reportVoiceStarted(ref)
+                gateway.reportVoiceStarted(ref)
+                assertEquals(1, fixture.requestsOf("openMessageContent").size)
+                assertEquals(8L, fixture.requestsOf("openMessageContent").single()["message_id"]?.jsonPrimitive?.content?.toLong())
+            } finally {
+                gateway.shutdown()
+                fixture.finish()
+            }
         } }
     }
 

@@ -20,7 +20,7 @@ fun ActiveSessionsWorkspaceScreen(
     repository: SessionsRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    labels: UiSessionsLabels = UiSessionsLabels.English,
+    labels: UiSessionsLabels = UiSessionsLabels.Russian,
 ) {
     val scope = rememberCoroutineScope()
     val controller = remember(repository) { SessionsController(repository, scope) }
@@ -78,12 +78,12 @@ private fun DeviceSession.toUi(titleOf: (DeviceSession) -> String): UiDeviceSess
     val sysPart = listOf(platform, systemVersion).filter { it.isNotBlank() }.joinToString(" ")
     val subtitle = listOf(appPart, sysPart).filter { it.isNotBlank() }.joinToString(" · ")
     val statusText = when {
-        current -> "This device"
-        unconfirmed -> "Unconfirmed"
-        passwordPending -> "2FA password required"
+        current -> "Это устройство"
+        unconfirmed -> "Не подтверждено"
+        passwordPending -> "Требуется пароль 2FA"
         else -> null
     }
-    val officialSuffix = if (officialApplication) "Official" else "Third-party"
+    val officialSuffix = if (officialApplication) "Официальное" else "Стороннее"
     val appLine = if (appPart.isBlank()) "" else "$appPart · $officialSuffix"
     return UiDeviceSession(
         id = id,
