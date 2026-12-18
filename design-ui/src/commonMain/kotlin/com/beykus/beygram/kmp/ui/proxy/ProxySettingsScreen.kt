@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,10 +29,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,20 +41,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.beykus.beygram.kmp.ui.LiquidGlassBackdrop
+import com.beykus.beygram.kmp.ui.WorkspaceSwitch
 import com.beykus.beygram.kmp.ui.workspaceBar
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.workspacePalette
+import com.beykus.beygram.kmp.ui.workspaceSurface
+
+private const val MAX_PROFILE_INPUT_LENGTH = 5 * 1024 * 1024
 
 /** Full proxy settings: TDLib proxy list and mihomo core with node selection. */
 @Composable
@@ -64,99 +71,113 @@ fun ProxySettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
     var editing by remember { mutableStateOf<UiProxyServer?>(null) }
     var adding by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<UiProxyServer?>(null) }
 
-    Column(
+    Box(
         modifier
             .fillMaxSize()
-            .background(p.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .background(if (g.glass) Color.Transparent else p.background),
     ) {
-        Row(
-            Modifier.fillMaxWidth().workspaceBar().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack) { Text("← Back", color = p.accentInk) }
-            Text(
-                "Proxy",
-                modifier = Modifier.weight(1f).semantics { heading() },
-                color = p.text,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            TextButton(onClick = actions.onRefresh, enabled = !state.busy && !state.loading) {
-                Text("Refresh", color = p.accentInk)
-            }
-        }
-        HorizontalDivider(color = p.line)
-
+        if (g.glass) LiquidGlassBackdrop(Modifier.matchParentSize())
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
-            ProxyCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Use proxy", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                        Text(
-                            when {
-                                !state.useProxy -> "Direct connection"
-                                state.mode == UiProxyMode.Mihomo -> "Route via local Mihomo SOCKS"
-                                else -> "Route via TDLib proxy"
-                            },
-                            color = p.muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Switch(
-                        checked = state.useProxy,
-                        onCheckedChange = actions.onToggleProxy,
-                        enabled = !state.busy,
-                    )
+            Row(
+                Modifier.fillMaxWidth().workspaceBar().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack, modifier = Modifier.testTag("proxyBack")) {
+                    Text("← Назад", color = p.accentInk)
                 }
-            }
-
-            state.error?.let { ErrorBanner(it, actions.onDismissMessage) }
-            state.notice?.let { NoticeBanner(it, actions.onDismissMessage) }
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                UiProxyMode.entries.forEach { mode ->
-                    val active = state.mode == mode
-                    val shape = RoundedCornerShape(12.dp)
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(shape)
-                            .background(if (active) p.selection else p.surface)
-                            .border(1.dp, if (active) p.accent.copy(alpha = 0.4f) else p.line, shape)
-                            .clickable(role = Role.Tab) { actions.onSelectMode(mode) }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            mode.label,
-                            color = if (active) p.accentInk else p.muted,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 14.sp,
-                        )
-                    }
-                }
-            }
-
-            when (state.mode) {
-                UiProxyMode.Tdlib -> TdlibProxySection(
-                    state = state,
-                    actions = actions,
-                    onAdd = { adding = true },
-                    onEdit = { editing = it },
-                    onDelete = { pendingDelete = it },
+                Text(
+                    "Прокси",
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    color = p.text,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                 )
-                UiProxyMode.Mihomo -> MihomoSection(state = state, actions = actions)
+                TextButton(
+                    onClick = actions.onRefresh,
+                    enabled = !state.busy && !state.loading,
+                    modifier = Modifier.testTag("proxyRefresh"),
+                ) {
+                    Text("Обновить", color = p.accentInk)
+                }
+            }
+            if (g.dividers) HorizontalDivider(color = p.line)
+
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ProxyCard {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Использовать прокси", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                            Text(
+                                when {
+                                    !state.useProxy -> "Прямое подключение"
+                                    state.mode == UiProxyMode.Mihomo -> "Через локальный SOCKS Mihomo"
+                                    else -> "Через прокси TDLib"
+                                },
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        WorkspaceSwitch(
+                            checked = state.useProxy,
+                            onCheckedChange = { enabled -> if (!state.busy) actions.onToggleProxy(enabled) },
+                            modifier = Modifier.testTag("proxyUseSwitch"),
+                        )
+                    }
+                }
+
+                state.error?.let { ErrorBanner(it, actions.onDismissMessage) }
+                state.notice?.let { NoticeBanner(it, actions.onDismissMessage) }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    UiProxyMode.entries.forEach { mode ->
+                        val active = state.mode == mode
+                        val shape = RoundedCornerShape(g.buttonRadius)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .testTag("proxyMode-${mode.name}")
+                                .clip(shape)
+                                .background(if (active) p.selection else p.surface)
+                                .border(1.dp, if (active) p.accent.copy(alpha = 0.6f) else p.line, shape)
+                                .clickable(role = Role.Tab) { actions.onSelectMode(mode) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                mode.label,
+                                color = if (active) p.accentInk else p.muted,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    }
+                }
+
+                when (state.mode) {
+                    UiProxyMode.Tdlib -> TdlibProxySection(
+                        state = state,
+                        actions = actions,
+                        onAdd = { adding = true },
+                        onEdit = { editing = it },
+                        onDelete = { pendingDelete = it },
+                    )
+                    UiProxyMode.Mihomo -> MihomoSection(state = state, actions = actions)
+                }
             }
         }
     }
@@ -164,6 +185,7 @@ fun ProxySettingsScreen(
     if (adding || editing != null) {
         ProxyEditorDialog(
             initial = editing,
+            state = state,
             actions = actions,
             onDismiss = { adding = false; editing = null },
         )
@@ -183,13 +205,12 @@ fun ProxySettingsScreen(
 @Composable
 private fun ProxyCard(content: @Composable () -> Unit) {
     val p = workspacePalette.current
-    val shape = RoundedCornerShape(20.dp)
+    val g = workspaceGeometry()
+    val shape = RoundedCornerShape(g.cardRadius)
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(p.surface)
-            .border(1.dp, p.line, shape),
+            .workspaceSurface(shape, p.surface, outline = true),
     ) { content() }
 }
 
@@ -207,26 +228,28 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun ErrorBanner(text: String, onDismiss: () -> Unit) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0x22D9534F))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(g.cardRadius)).background(Color(0x33D9534F))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = onDismiss) { Text("Dismiss") }
+        TextButton(onClick = onDismiss) { Text("Скрыть", color = p.accentInk) }
     }
 }
 
 @Composable
 private fun NoticeBanner(text: String, onDismiss: () -> Unit) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.selection)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(g.cardRadius)).background(p.selection)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, color = p.accentInk, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = onDismiss) { Text("OK") }
+        TextButton(onClick = onDismiss) { Text("ОК", color = p.accentInk) }
     }
 }
 
@@ -239,9 +262,9 @@ private fun TdlibProxySection(
     onDelete: (UiProxyServer) -> Unit,
 ) {
     val p = workspacePalette.current
-    SectionTitle("TDLib Proxy")
+    SectionTitle("Прокси TDLib")
     Text(
-        "Saved proxies are stored by TDLib. Ping uses TDLib PingProxy.",
+        "Сохранённые прокси хранятся в TDLib. Проверка использует TDLib PingProxy.",
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
@@ -249,13 +272,13 @@ private fun TdlibProxySection(
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(18.dp), color = p.accent, strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
-            Text("Loading proxies…", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            Text("Загрузка прокси…", color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
     }
     if (!state.loading && state.servers.isEmpty()) {
         ProxyCard {
             Text(
-                "No TDLib proxies yet. Paste a tg://proxy? link or add a server manually.",
+                "Прокси TDLib пока нет. Вставьте ссылку tg://proxy? или добавьте сервер вручную.",
                 color = p.muted,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(16.dp),
@@ -289,7 +312,7 @@ private fun TdlibProxySection(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (server.enabled) Text("Active", color = p.accentInk, fontSize = 12.sp)
+                        if (server.enabled) Text("Активен", color = p.accentInk, fontSize = 12.sp)
                     }
                     if (server.pinging) {
                         CircularProgressIndicator(Modifier.size(16.dp), color = p.accent, strokeWidth = 2.dp)
@@ -304,37 +327,58 @@ private fun TdlibProxySection(
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { actions.onEnableProxy(server.id) }, enabled = !state.busy && !server.enabled) {
-                        Text("Connect", color = p.accentInk)
+                    TextButton(
+                        onClick = { actions.onEnableProxy(server.id) },
+                        enabled = !state.busy && !server.enabled,
+                    ) {
+                        Text("Подключить", color = p.accentInk)
                     }
-                    TextButton(onClick = { actions.onPingProxy(server.id) }, enabled = !server.pinging) {
-                        Text("Ping", color = p.accentInk)
+                    TextButton(
+                        onClick = { actions.onPingProxy(server.id) },
+                        enabled = !state.busy && !server.pinging,
+                        modifier = Modifier.testTag("proxyPing-${server.id}"),
+                    ) {
+                        Text("Пинг", color = p.accentInk)
                     }
                     TextButton(onClick = { onEdit(server) }, enabled = !state.busy) {
-                        Text("Edit", color = p.accentInk)
+                        Text("Изменить", color = p.accentInk)
                     }
                     TextButton(onClick = { onDelete(server) }, enabled = !state.busy) {
-                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                        Text("Удалить", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
         }
     }
-    Button(onClick = onAdd, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
-        Text("Add proxy")
+    Button(onClick = onAdd, enabled = !state.busy, modifier = Modifier.fillMaxWidth().testTag("proxyAddButton")) {
+        Text("Добавить прокси")
     }
 }
 
 @Composable
 private fun MihomoSection(state: UiProxyState, actions: UiProxyActions) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
     val core = state.mihomo
     var profileInput by remember { mutableStateOf("") }
-    SectionTitle("Mihomo Core")
+    var importBaselineVersion by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(state.importedProfileVersion, state.error, core.busy, importBaselineVersion) {
+        val baseline = importBaselineVersion ?: return@LaunchedEffect
+        if (state.importedProfileVersion != baseline) {
+            // Clear only after the controller confirmed a successful import.
+            profileInput = ""
+            importBaselineVersion = null
+        } else if (state.error != null && !core.busy) {
+            importBaselineVersion = null
+        }
+    }
+
+    SectionTitle("Ядро Mihomo")
     ProxyCard {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Core status", color = p.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Text("Состояние ядра", color = p.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 val statusColor = when (core.runState) {
                     UiMihomoRunState.Running -> p.accentInk
                     UiMihomoRunState.Failed -> MaterialTheme.colorScheme.error
@@ -342,53 +386,67 @@ private fun MihomoSection(state: UiProxyState, actions: UiProxyActions) {
                 }
                 Text(core.runState.label, color = statusColor, fontWeight = FontWeight.SemiBold)
             }
-            Text("Local SOCKS5: ${core.socksEndpoint}", color = p.text, fontSize = 13.sp)
+            Text("Локальный SOCKS5: ${core.socksEndpoint}", color = p.text, fontSize = 13.sp)
             Text(
-                if (core.profileLoaded) "Profile loaded" else "No profile loaded",
+                if (core.profileLoaded) "Профиль загружен" else "Профиль не загружен",
                 color = p.muted,
                 fontSize = 13.sp,
             )
             core.message?.takeIf { it.isNotBlank() }?.let {
-                Text(it, color = if (core.runState == UiMihomoRunState.Failed) MaterialTheme.colorScheme.error else p.muted, fontSize = 12.sp)
+                Text(
+                    it,
+                    color = if (core.runState == UiMihomoRunState.Failed) MaterialTheme.colorScheme.error else p.muted,
+                    fontSize = 12.sp,
+                )
             }
         }
     }
 
     ProxyCard {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Profile", color = p.text, fontWeight = FontWeight.SemiBold)
+            Text("Профиль", color = p.text, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(
                 value = profileInput,
-                onValueChange = { profileInput = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Paste mihomo YAML, base64 subscription, or vless:// vmess:// trojan:// ss:// links", style = MaterialTheme.typography.bodySmall) },
+                onValueChange = { value ->
+                    // Only bound the size once; never run heavy parsing/validation per keystroke.
+                    if (value.length <= MAX_PROFILE_INPUT_LENGTH) profileInput = value
+                },
+                modifier = Modifier.fillMaxWidth().testTag("proxyProfileInput"),
+                placeholder = {
+                    Text(
+                        "Вставьте YAML mihomo, base64-подписку или ссылки vless:// vmess:// trojan:// ss://",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
                 maxLines = 5,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
+                        importBaselineVersion = state.importedProfileVersion
                         actions.onImportMihomo(profileInput)
-                        profileInput = ""
                     },
                     enabled = profileInput.isNotBlank() && !core.busy,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Import profile") }
+                    modifier = Modifier.weight(1f).testTag("proxyImportButton"),
+                ) { Text("Импортировать профиль") }
                 val running = core.runState == UiMihomoRunState.Running || core.runState == UiMihomoRunState.Starting
                 Button(
                     onClick = { if (running) actions.onStopMihomo() else actions.onStartMihomo() },
                     enabled = !core.busy && (running || core.profileLoaded),
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (running) "Stop Mihomo" else "Start Mihomo") }
+                    modifier = Modifier.weight(1f).testTag("proxyStartStopButton"),
+                ) { Text(if (running) "Остановить Mihomo" else "Запустить Mihomo") }
             }
         }
     }
 
     if (core.nodes.isNotEmpty()) {
-        SectionTitle("Nodes (${core.nodes.size})")
+        SectionTitle("Узлы (${core.nodes.size})")
         ProxyCard {
             Column(Modifier.fillMaxWidth()) {
                 core.nodes.forEachIndexed { index, node ->
-                    if (index > 0) HorizontalDivider(color = p.line, modifier = Modifier.padding(start = 14.dp))
+                    if (index > 0 && g.dividers) {
+                        HorizontalDivider(color = p.line, modifier = Modifier.padding(start = 14.dp))
+                    }
                     Row(
                         Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { actions.onSelectMihomoNode(node.name) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -415,10 +473,18 @@ private fun MihomoSection(state: UiProxyState, actions: UiProxyActions) {
                         if (node.pinging) {
                             CircularProgressIndicator(Modifier.size(16.dp), color = p.accent, strokeWidth = 2.dp)
                         } else {
-                            Text(node.delayMs?.let { "$it ms" } ?: "—", color = p.muted, fontSize = 12.sp)
+                            Text(
+                                node.delayMs?.takeIf { it >= 0L }?.let { "$it ms" } ?: "—",
+                                color = p.muted,
+                                fontSize = 12.sp,
+                            )
                         }
-                        TextButton(onClick = { actions.onPingMihomoNode(node.name) }, enabled = !node.pinging) {
-                            Text("Ping", color = p.accentInk)
+                        TextButton(
+                            onClick = { actions.onPingMihomoNode(node.name) },
+                            enabled = core.runState == UiMihomoRunState.Running && !node.pinging && !core.busy,
+                            modifier = Modifier.testTag("proxyNodePing-${node.name}"),
+                        ) {
+                            Text("Пинг", color = p.accentInk)
                         }
                     }
                 }
@@ -427,7 +493,7 @@ private fun MihomoSection(state: UiProxyState, actions: UiProxyActions) {
     }
 
     if (core.logs.isNotEmpty()) {
-        SectionTitle("Core log")
+        SectionTitle("Журнал ядра")
         ProxyCard {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 core.logs.takeLast(8).forEach { line ->
@@ -441,10 +507,13 @@ private fun MihomoSection(state: UiProxyState, actions: UiProxyActions) {
 @Composable
 private fun ProxyEditorDialog(
     initial: UiProxyServer?,
+    state: UiProxyState,
     actions: UiProxyActions,
     onDismiss: () -> Unit,
 ) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
+    val dialogShape = RoundedCornerShape(g.panelRadius)
     var linkText by remember { mutableStateOf("") }
     var linkError by remember { mutableStateOf<String?>(null) }
     var draft by remember(initial) {
@@ -461,22 +530,34 @@ private fun ProxyEditorDialog(
             ),
         )
     }
+    var saving by remember { mutableStateOf(false) }
+    var saveBaselineVersion by remember { mutableStateOf(0L) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.proxySaveVersion, saving) {
+        if (!saving) return@LaunchedEffect
+        if (state.proxySaveVersion != saveBaselineVersion) {
+            saving = false
+            if (state.error == null) onDismiss() else saveError = state.error
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
             Modifier
                 .fillMaxWidth(0.92f)
-                .clip(RoundedCornerShape(22.dp))
-                .background(p.surface)
-                .border(1.dp, p.line, RoundedCornerShape(22.dp))
+                .widthIn(max = 520.dp)
+                .testTag("proxyEditorDialog")
+                .workspaceSurface(dialogShape, p.surface, outline = true)
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                if (initial == null) "Add proxy" else "Edit proxy",
+                if (initial == null) "Добавить прокси" else "Изменить прокси",
                 color = p.text,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
@@ -485,7 +566,7 @@ private fun ProxyEditorDialog(
                 value = linkText,
                 onValueChange = { linkText = it; linkError = null },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Proxy link") },
+                label = { Text("Ссылка прокси") },
                 placeholder = { Text("tg://proxy?server=…&port=…&secret=…") },
                 singleLine = true,
             )
@@ -495,22 +576,22 @@ private fun ProxyEditorDialog(
                     if (parsed != null) {
                         draft = parsed
                         linkError = null
-                    } else linkError = "Unsupported or invalid proxy link"
+                    } else linkError = "Неподдерживаемая или некорректная ссылка прокси"
                 },
-                enabled = linkText.isNotBlank(),
-            ) { Text("Apply link") }
+                enabled = linkText.isNotBlank() && !saving,
+            ) { Text("Применить ссылку") }
             linkError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-            Text("Or enter manually", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            Text("Или введите вручную", color = p.muted, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 UiProxyKind.entries.forEach { kind ->
                     val active = draft.kind == kind
-                    val shape = RoundedCornerShape(10.dp)
+                    val shape = RoundedCornerShape(g.rowRadius)
                     Box(
                         Modifier
                             .weight(1f)
                             .clip(shape)
                             .background(if (active) p.selection else p.soft)
-                            .border(1.dp, if (active) p.accent.copy(alpha = 0.4f) else p.line, shape)
+                            .border(1.dp, if (active) p.accent.copy(alpha = 0.6f) else p.line, shape)
                             .clickable(role = Role.Tab) {
                                 val defaultPort = when (kind) {
                                     UiProxyKind.Mtproto -> "443"
@@ -530,15 +611,15 @@ private fun ProxyEditorDialog(
             OutlinedTextField(
                 value = draft.server,
                 onValueChange = { draft = draft.copy(server = it) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Server") },
+                modifier = Modifier.fillMaxWidth().testTag("proxyServerField"),
+                label = { Text("Сервер") },
                 singleLine = true,
             )
             OutlinedTextField(
                 value = draft.port,
                 onValueChange = { value -> draft = draft.copy(port = value.filter(Char::isDigit).take(5)) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Port") },
+                modifier = Modifier.fillMaxWidth().testTag("proxyPortField"),
+                label = { Text("Порт") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
@@ -546,46 +627,50 @@ private fun ProxyEditorDialog(
                 OutlinedTextField(
                     value = draft.secret,
                     onValueChange = { draft = draft.copy(secret = it.trim()) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Secret") },
+                    modifier = Modifier.fillMaxWidth().testTag("proxySecretField"),
+                    label = { Text("Секрет") },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
                 )
             } else {
                 OutlinedTextField(
                     value = draft.username,
                     onValueChange = { draft = draft.copy(username = it) },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Username") },
+                    label = { Text("Логин") },
                     singleLine = true,
                 )
                 OutlinedTextField(
                     value = draft.password,
                     onValueChange = { draft = draft.copy(password = it) },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Password") },
+                    label = { Text("Пароль") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                 )
             }
             if (draft.kind == UiProxyKind.Http) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("HTTP only (no HTTPS CONNECT)", color = p.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
-                    Switch(checked = draft.httpOnly, onCheckedChange = { draft = draft.copy(httpOnly = it) })
+                    Text("Только HTTP (без HTTPS CONNECT)", color = p.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    WorkspaceSwitch(checked = draft.httpOnly, onCheckedChange = { draft = draft.copy(httpOnly = it) })
                 }
             }
+            saveError?.let { Text(it, modifier = Modifier.testTag("proxyEditorError"), color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                OutlinedButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.weight(1f)) { Text("Отмена") }
                 val port = draft.port.toIntOrNull()
                 val valid = draft.server.isNotBlank() && port != null && port in 1..65_535 &&
                     (draft.kind != UiProxyKind.Mtproto || draft.secret.isNotBlank())
                 Button(
                     onClick = {
+                        saving = true
+                        saveError = null
+                        saveBaselineVersion = state.proxySaveVersion
                         actions.onSaveProxy(draft, initial?.id)
-                        onDismiss()
                     },
-                    enabled = valid,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Save & connect") }
+                    enabled = valid && !saving && !state.busy,
+                    modifier = Modifier.weight(1f).testTag("proxySaveButton"),
+                ) { Text("Сохранить и подключить") }
             }
         }
     }
@@ -598,20 +683,29 @@ private fun ConfirmDeleteDialog(
     onConfirm: () -> Unit,
 ) {
     val p = workspacePalette.current
-    Dialog(onDismissRequest = onDismiss) {
+    val g = workspaceGeometry()
+    val shape = RoundedCornerShape(g.panelRadius)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Column(
-            Modifier.clip(RoundedCornerShape(20.dp)).background(p.surface).padding(20.dp),
+            Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 520.dp)
+                .workspaceSurface(shape, p.surface, outline = true)
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Delete proxy?", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("Удалить прокси?", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
                 "${proxy.kind.label} ${proxy.server}:${proxy.port}",
                 color = p.muted,
                 style = MaterialTheme.typography.bodyMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancel") }
-                Button(onClick = onConfirm, modifier = Modifier.weight(1f)) { Text("Delete") }
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Отмена") }
+                Button(onClick = onConfirm, modifier = Modifier.weight(1f)) { Text("Удалить") }
             }
         }
     }
