@@ -1,0 +1,26 @@
+name: Owner encrypted-export fixture (no secrets)
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/kmp_age_export.py'
+      - '.github/workflows/kmp-owner-export.yml'
+      - '.github/workflows/kmp-age-proof.yml'
+permissions:
+  contents: read
+concurrency:
+  group: kmp-encrypted-export-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify-ciphertext:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the pinned age binary, round trip and rejection gates with throwaway keys only
+        run: python .github/scripts/kmp_age_export.py self-test
