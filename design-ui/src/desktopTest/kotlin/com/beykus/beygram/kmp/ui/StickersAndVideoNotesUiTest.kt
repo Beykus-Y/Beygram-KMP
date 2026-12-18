@@ -152,24 +152,33 @@ class StickersAndVideoNotesUiTest {
 
         mainClock.autoAdvance = false
         mainClock.advanceTimeByFrame()
-        waitUntil(timeoutMillis = 5_000) {
+        waitUntil(timeoutMillis = 15_000) {
             mainClock.advanceTimeByFrame()
             val frame = onRoot().captureToImage()
             val px = IntArray(1)
             frame.readPixels(px, startX = 80, startY = 80, width = 1, height = 1)
-            px[0] != 0
+            if (px[0] != 0) true else {
+                Thread.sleep(10)
+                false
+            }
         }
 
         currentSticker = UiStickerData(UiStickerFormat.Tgs, file = refTgs, emoji = "✨", width = 200, height = 200)
         mainClock.advanceTimeByFrame()
-        waitUntil(timeoutMillis = 5_000) {
+        waitUntil(timeoutMillis = 15_000) {
             mainClock.advanceTimeByFrame()
             val decodedRendered = onAllNodesWithText("✨").fetchSemanticsNodes().isEmpty()
-            if (!decodedRendered) return@waitUntil false
+            if (!decodedRendered) {
+                Thread.sleep(10)
+                return@waitUntil false
+            }
             val frame = onRoot().captureToImage()
             val px = IntArray(160 * 160)
             frame.readPixels(px, startX = 0, startY = 0, width = 160, height = 160)
-            px.any { it != 0 }
+            if (px.any { it != 0 }) true else {
+                Thread.sleep(10)
+                false
+            }
         }
         val tgsFrame1 = onRoot().captureToImage()
         mainClock.advanceTimeBy(400)

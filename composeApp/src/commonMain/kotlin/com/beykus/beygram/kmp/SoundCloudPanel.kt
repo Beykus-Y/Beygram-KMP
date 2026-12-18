@@ -95,7 +95,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
     var loadingPlaylistId by remember { mutableStateOf<String?>(null) }
     var resolvingId by remember { mutableStateOf<String?>(null) }
 
-    fun playTrack(track: SoundCloudTrack) {
+    fun playTrack(track: SoundCloudTrack, queueSource: List<SoundCloudTrack> = listOf(track)) {
         if (resolvingId != null || session.busy || !session.streamSupported) return
         resolvingId = track.id
         note = ""
@@ -105,9 +105,32 @@ internal fun SoundCloudPanel(session: MusicSession) {
                 when (result) {
                     is Lookup.Found -> {
                         val stream = result.value
-                        val subtitle = track.artist.ifBlank { "SoundCloud" } +
-                            if (stream.previewOnly) " · превью 30 с" else ""
-                        session.play(track.title, subtitle, MusicMedia.Stream(stream.url, stream.isHls, stream.headers))
+                        val source = queueSource.ifEmpty { listOf(track) }
+                        val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        val queue = source.mapIndexed { index, item ->
+                            val isCurrent = item.id == track.id && index == start
+                            val baseArtist = item.artist.ifBlank { "SoundCloud" }
+                            QueueTrack(
+                                key = "soundcloud:${item.id}:$index",
+                                title = item.title,
+                                artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
+                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, stream.headers) else null,
+                                artworkUrl = item.artworkUrl,
+                                durationMs = item.durationMs,
+                                bgMixEligible = false,
+                                resolve = if (isCurrent) null else {
+                                    {
+                                        val next = withTimeout(30_000) { client.resolveStream(item.id) }
+                                        if (next is Lookup.Found) {
+                                            MusicMedia.Stream(next.value.url, next.value.isHls, next.value.headers)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        session.playQueue(queue, start)
                     }
                     Lookup.Missing -> note = "У трека нет доступного полного потока (SNIP/BLOCK)."
                     Lookup.Unauthorized -> note = "SoundCloud отклонил анонимный доступ. Попробуйте ещё раз."
@@ -305,7 +328,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
                 busy = session.busy || busy,
                 resolvingId = resolvingId,
                 emptyText = "В плейлисте нет доступных треков.",
-                onPlay = ::playTrack,
+                onPlay = { track -> playTrack(track, openedPlaylistTracks) },
             )
         } else {
             if (tracks.isNotEmpty()) {
@@ -316,7 +339,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
                     busy = session.busy || busy,
                     resolvingId = resolvingId,
                     emptyText = "Треки не найдены.",
-                    onPlay = ::playTrack,
+                    onPlay = { track -> playTrack(track, tracks) },
                 )
             }
             if (playlists.isNotEmpty()) {
