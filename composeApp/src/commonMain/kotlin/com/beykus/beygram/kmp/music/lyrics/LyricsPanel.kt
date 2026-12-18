@@ -49,6 +49,7 @@ import com.beykus.beygram.kmp.music.lyrics.LyricsLine
 import com.beykus.beygram.kmp.music.lyrics.LyricsLoadState
 import com.beykus.beygram.kmp.music.lyrics.LyricsMode
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -67,6 +68,7 @@ fun LyricsPanel(
     onRetry: (() -> Unit)? = null,
 ) {
     val p = workspaceColors()
+    val geometry = workspaceGeometry()
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -84,7 +86,7 @@ fun LyricsPanel(
     Column(
         modifier
             .fillMaxSize()
-            .background(p.background)
+            .background(if (geometry.glass) Color.Transparent else p.panel)
             .testTag("lyricsPanel"),
     ) {
         Row(
@@ -117,7 +119,7 @@ fun LyricsPanel(
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+        if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         Box(Modifier.fillMaxSize()) {
             when (state) {
                 LyricsLoadState.Loading -> LoadingState()

@@ -63,6 +63,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.beykus.beygram.kmp.music.lyrics.LyricsLoadState
+import com.beykus.beygram.kmp.music.lyrics.ui.LyricsPanel
+import com.beykus.beygram.kmp.music.lyrics.ui.LyricsWorkspaceHost
+import com.beykus.beygram.kmp.ui.workspaceGeometry
+import com.beykus.beygram.kmp.ui.workspaceSurface
 import com.beykus.beygram.kmp.music.BgMixHandoverBlockReason
 import com.beykus.beygram.kmp.music.PlaybackRepeatMode
 import com.beykus.beygram.kmp.ui.DesktopGlyph
@@ -264,9 +269,15 @@ private fun BgMediaChip(session: MusicSession) {
 }
 
 @Composable
-internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
+internal fun FullMusicPlayer(
+    session: MusicSession,
+    onCollapse: () -> Unit,
+    initialShowLyrics: Boolean = false,
+    lyricsOverride: LyricsLoadState? = null,
+) {
     val p = workspaceColors()
     var showQueue by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(initialShowLyrics) }
     var dragFraction by remember(session.title, session.queueIndex) { mutableStateOf<Float?>(null) }
     val duration = session.status.durationMs.takeIf { it > 0L } ?: session.currentTrack?.durationMs ?: 0L
     val liveFraction = if (duration > 0L) (session.status.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -278,7 +289,20 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
         if (!session.seeking && dragFraction != null) dragFraction = null
     }
     LaunchedEffect(session.title) {
-        if (session.title.isBlank()) onCollapse()
+        if (session.title.isBlank()) {
+            showLyrics = false
+            onCollapse()
+        }
+    }
+
+    if (showLyrics) {
+        PlayerLyricsSheet(
+            session = session,
+            onBack = { showLyrics = false },
+            onCollapse = onCollapse,
+            lyricsOverride = lyricsOverride,
+        )
+        return
     }
 
     if (showQueue) {
@@ -528,6 +552,18 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
                         fontWeight = FontWeight.Medium,
                     )
                 }
+                Spacer(Modifier.width(4.dp))
+                TextButton(
+                    onClick = { showLyrics = true },
+                    modifier = Modifier.testTag("playerLyrics"),
+                ) {
+                    Text(
+                        "Текст",
+                        color = p.accentInk,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 if (session.supportsVolume) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,6 +589,84 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlayerLyricsSheet(
+    session: MusicSession,
+    onBack: () -> Unit,
+    onCollapse: () -> Unit,
+    lyricsOverride: LyricsLoadState? = null,
+) {
+    val p = workspaceColors()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .testTag("playerLyricsSheet"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack, modifier = Modifier.testTag("lyricsBack")) {
+                    Text("← К плееру", color = p.accentInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        session.title.ifBlank { "Плеер" },
+                        color = p.text,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (session.artist.isNotBlank()) {
+                        Text(
+                            session.artist,
+                            color = p.muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Close,
+                    contentDescription = "Свернуть",
+                    onClick = onCollapse,
+                    size = 34.dp,
+                    glyphSize = 16.dp,
+                    tooltip = "Свернуть",
+                )
+            }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .workspaceSurface(RoundedCornerShape(18.dp), p.panel, outline = true, elevated = false),
+            ) {
+                if (lyricsOverride != null) {
+                    LyricsPanel(
+                        state = lyricsOverride,
+                        positionMs = session.status.positionMs,
+                        onSeekTo = session::seekTo,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    LyricsWorkspaceHost(session, Modifier.fillMaxSize())
+                }
+            }
         }
     }
 }
