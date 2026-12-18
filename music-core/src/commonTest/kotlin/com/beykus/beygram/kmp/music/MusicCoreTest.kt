@@ -24,6 +24,32 @@ class MusicCoreTest {
         assertNull(q.current)
     }
 
+    @Test fun kineticIncomingLandsOnTheLineAndHonorsWidth() {
+        for (transition in KineticTransition.entries) {
+            val pose = incomingTransform(transition, 1f, KineticViewport(720,1560))
+            assertEquals(0f, kotlin.math.abs(pose.offset.x))
+            assertEquals(0f, kotlin.math.abs(pose.offset.y))
+            assertEquals(1f, pose.scale, 0.0001f)
+        }
+        assertEquals(KineticTransition.Lift, kineticEffectiveTransition(KineticTransition.SlideLeft, 80f, 100))
+    }
+
+    @Test fun streamKeepsExplicitHlsAndNeverExportsAuthorization() = runTest {
+        val client = HttpClient(MockEngine { request ->
+            assertEquals("/tracks/soundcloud:tracks:71/streams", request.url.encodedPath)
+            assertEquals("OAuth synthetic", request.headers[HttpHeaders.Authorization])
+            respond("""{"hls_aac_160_url":"https://evil.invalid/track","hls_aac_96_url":"https://playback.media-streaming.soundcloud.cloud/path?sig=private"}""")
+        })
+        val transport = MusicTransport(client)
+        try {
+            val result = SoundCloud(transport) { "synthetic" }.resolve(TrackId(Provider.SOUNDCLOUD, "71"))
+            val stream = assertIs<Lookup.Found<PlaybackStream>>(result).value
+            assertTrue(stream.isHls)
+            assertFalse(stream.previewOnly)
+            assertFalse(stream.toString().contains("private"))
+        } finally { transport.close(); client.close() }
+    }
+
     @Test fun timelineHonorsOverlapsGapsAndSeekBackwards() {
         val first = LyricCue(10, 50, "one")
         val second = LyricCue(20, 32, "two")
@@ -62,14 +88,18 @@ class MusicCoreTest {
         })
         val transport = MusicTransport(client)
         try {
-            assertEquals(Lookup.Unauthorized, LrcLib(transport).lookup(null))
+            val identity = LyricsIdentity(" A ", "B", null, 100_000, false, false, true, true)
+            val lrclib = LrcLib(transport) { true }
+            assertEquals(Lookup.Unauthorized, LrcLib(transport) { false }.lookup(identity))
+            assertEquals(Lookup.Unauthorized, lrclib.lookup(identity.copy(protectedChat = null)))
+            assertEquals(Lookup.Unauthorized, lrclib.lookup(identity.copy(systemPrivate = true)))
             assertEquals(Lookup.Unauthorized, SoundCloud(transport) { null }.search("test"))
             assertTrue(hosts.isEmpty())
             val ya = assertIs<Lookup.Found<List<Track>>>(YandexMusic(transport) { "account-a" }.search("a & b")).value.single()
             assertEquals(Track(TrackId(Provider.YANDEX, "123"), "A", "B", 111), ya)
             val sc = assertIs<Lookup.Found<List<Track>>>(SoundCloud(transport) { "account-b" }.search("a & b")).value.single()
             assertEquals(Track(TrackId(Provider.SOUNDCLOUD, "soundcloud:tracks:123"), "A", "B", 222), sc)
-            val lyrics = LrcLib(transport).lookup(LyricsQuery("A", "B", null, 100))
+            val lyrics = lrclib.lookup(identity)
             assertEquals(Lookup.Found(Lyrics("a", null, false)), lyrics)
             assertEquals(listOf("api.music.yandex.net","api.soundcloud.com","lrclib.net"),hosts)
         } finally { transport.close(); client.close() }
