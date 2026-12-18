@@ -17,6 +17,7 @@ kotlin {
     iosArm64(); iosSimulatorArm64()
     sourceSets {
         commonMain.dependencies {
+            implementation(project(":design-ui"))
             implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
             implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
             implementation("org.jetbrains.compose.material:material:1.13.0")
@@ -24,6 +25,8 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
         }
         val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs) } }
+        val desktopTest by getting
+        desktopTest.dependencies { implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0") }
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
