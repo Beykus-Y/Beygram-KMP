@@ -23,11 +23,15 @@ internal class DesktopChatVoice: ChatVoicePlayer {
     override suspend fun load(bytes: ByteArray) {
         clear()
         val decoded = withContext(Dispatchers.Default) { decodeOggVoice(bytes) }
-        val line = AudioSystem.getClip()
+        var candidate: Clip? = null
         try {
-            line.open(AudioFormat(48000f, 16, decoded.channels, true, false), decoded.pcm, 0, decoded.pcm.size)
-            clip = line
-        } catch (e: Exception) { line.close(); throw e }
+            withContext(Dispatchers.IO) {
+                val line = AudioSystem.getClip().also { candidate = it }
+                line.open(AudioFormat(48000f,16,decoded.channels,true,false),decoded.pcm,0,decoded.pcm.size)
+            }
+            clip = candidate
+            candidate = null
+        } finally { candidate?.close() }
     }
     override fun resume(): Boolean {
         val line = clip ?: return false
@@ -43,7 +47,8 @@ internal class DesktopChatVoice: ChatVoicePlayer {
         val duration = line.microsecondLength / 1000L
         val running = line.isRunning
         if (running || position >= duration) requested = null
-        return VoiceSnapshot(position,duration,running,requested?.elapsedNow()?.inWholeMilliseconds?.let { it < 1500 } ?: false)
+        check(requested?.elapsedNow()?.inWholeMilliseconds?.let { it < 4000 } != false) { "Audio mixer did not start" }
+        return VoiceSnapshot(position,duration,running,requested != null)
     }
     override fun clear() { requested = null; clip?.close(); clip = null }
 }

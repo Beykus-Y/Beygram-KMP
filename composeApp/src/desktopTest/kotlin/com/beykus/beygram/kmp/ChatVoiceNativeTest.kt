@@ -23,6 +23,10 @@ class ChatVoiceNativeTest {
 
     @Test fun actualDesktopWorkspacePlaysPausesAndReleasesOnRouteSwitch() {
         org.junit.Assume.assumeTrue("requires configured Java Sound output",System.getenv("BEYGRAM_VOICE_SOUND_PROOF") == "1")
+        val engines = javax.sound.sampled.AudioSystem.getMixerInfo()
+        println("Java Sound mixers: " + engines.joinToString { it.name })
+        val probe = javax.sound.sampled.AudioSystem.getClip()
+        probe.close()
         runDesktopComposeUiTest(1120,720) {
             val fixture = VoiceFixtureTelegram()
             fun time() = onNodeWithTag("chatVoiceClock",useUnmergedTree = true)
@@ -32,7 +36,12 @@ class ChatVoiceNativeTest {
             onNodeWithText("Play voice note").assertIsDisplayed()
             runOnIdle { assertEquals(0,fixture.requests) }
             onNodeWithText("Play voice note").performClick()
-            waitUntil(timeoutMillis = 12_000) { onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() }
+            waitUntil(timeoutMillis = 12_000) {
+                onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() ||
+                    onAllNodesWithText("Could not play this voice note.").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Could not play this voice note.").assertDoesNotExist()
+            assertTrue(time() != "0:00 / 0:05")
             onNodeWithText("Pause voice note").performClick()
             val paused = time()
             Thread.sleep(1100)

@@ -35,6 +35,16 @@ jobs:
           pactl load-module module-null-sink sink_name=voice_proof rate=48000
           pactl set-default-sink voice_proof
           printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > "$HOME/.asoundrc"
+      - name: Enable the disposable Windows runner's audio services
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($service in @('AudioEndpointBuilder','Audiosrv')) {
+            try { Start-Service -Name $service -ErrorAction Stop }
+            catch { Write-Host "Audio service not available: $service" }
+          }
+          Get-Service AudioEndpointBuilder,Audiosrv | Format-Table Name,Status
+          Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table FriendlyName,Status
       - name: Actual Windows Workspace playback and decoded PCM
         if: runner.os == 'Windows'
         run: .\gradlew.bat :composeApp:desktopTest --tests '*ChatVoiceNativeTest*' --stacktrace

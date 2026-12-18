@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 data class UiVoiceState(val loading: Boolean = false, val playing: Boolean = false,
     val positionMs: Long = 0, val durationMs: Long = 0, val error: Boolean = false)
 class UiVoiceControls(val active: UiMediaRef?, val state: UiVoiceState, val toggle: (UiMediaRef) -> Unit)
-val LocalChatVoiceControls = staticCompositionLocalOf<UiVoiceControls?> { null }
+val LocalChatVoiceControls = compositionLocalOf<UiVoiceControls?> { null }
 
 @Composable
 internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
