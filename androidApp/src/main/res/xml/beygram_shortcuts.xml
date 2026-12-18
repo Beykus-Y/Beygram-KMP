@@ -1,5 +1,5 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
   <shortcut android:shortcutId="check_updates" android:enabled="true" android:shortcutShortLabel="@string/check_updates">
-    <intent android:action="android.intent.action.VIEW" android:targetPackage="com.beykus.beygram.kmp.sandbox" android:targetClass="com.beykus.beygram.kmp.android.updates.UpdateActivity"/>
+    <intent android:action="android.intent.action.VIEW" android:targetPackage="@string/shortcut_target_package" android:targetClass="com.beykus.beygram.kmp.android.updates.UpdateActivity"/>
   </shortcut>
 </shortcuts>
