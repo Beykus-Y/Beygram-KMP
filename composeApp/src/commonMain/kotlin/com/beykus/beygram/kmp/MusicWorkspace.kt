@@ -617,25 +617,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 )
             }
             if (music) {
-                Column(Modifier.fillMaxSize().background(p.background)) {
-                    Row(
-                        Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        DesktopIconButton(
-                            glyph = DesktopGlyph.Back,
-                            contentDescription = "Назад к BeyGram",
-                            onClick = { showMusic(false) },
-                            size = 36.dp,
-                            glyphSize = 18.dp,
-                            tooltip = "Назад к чатам",
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-                    Box(Modifier.fillMaxSize()) { MusicLibrary(s) }
-                }
+                MusicLibraryScreen(s, onBack = { showMusic(false) })
             }
         }
         DesktopSideDrawer(
@@ -674,107 +656,105 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         }
     }
 }
-@Composable private fun MusicLibrary(s: MusicSession) {
+@Composable
+internal fun MusicLibraryScreen(
+    session: MusicSession,
+    onBack: () -> Unit,
+    catalog: (@Composable () -> Unit)? = null,
+) {
     val p = workspaceColors()
-    val picker = rememberAudioPicker { name, source -> s.play(name, "Your library", source) }
-    val dark = MaterialTheme.colors.background.luminance() < 0.5f
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 340.dp
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+    Column(Modifier.fillMaxSize().background(p.background)) {
+        Row(
+            Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                elevation = if (dark) 0.dp else 4.dp,
+            DesktopIconButton(
+                glyph = DesktopGlyph.Back,
+                contentDescription = "Назад к BeyGram",
+                onClick = onBack,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Назад к чатам",
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+        MusicLibrary(session, catalog)
+    }
+}
+
+@Composable
+internal fun MusicLibrary(
+    s: MusicSession,
+    catalog: (@Composable () -> Unit)? = null,
+) {
+    val p = workspaceColors()
+    val picker = rememberAudioPicker { name, source -> s.play(name, "Локальная библиотека", source) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier
+                .widthIn(max = 1200.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF231D38))
-                        .padding(20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                Text(
+                    "Библиотека",
+                    modifier = Modifier.weight(1f),
+                    color = p.text,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                TextButton(
+                    enabled = s.available && !s.busy,
+                    onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
+                    modifier = Modifier.testTag("musicPlayAfterglow"),
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            "ОРИГИНАЛ BEYGRAM",
-                            color = Color(0xffd2c4ff),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp,
-                        )
-                        Text(
-                            "Afterglow",
-                            color = Color.White,
-                            fontSize = 28.sp,
-                            lineHeight = 32.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            "Двенадцатисекундный оригинальный сигнал. Аккаунт и подключение не нужны.",
-                            color = Color.White.copy(alpha = 0.86f),
-                            style = MaterialTheme.typography.body2,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                enabled = s.available && !s.busy,
-                                onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    backgroundColor = Color(0xff8e7bff),
-                                    contentColor = Color.White,
-                                ),
-                            ) {
-                                Text("Включить Afterglow", fontWeight = FontWeight.SemiBold)
-                            }
-                            if (picker != null) {
-                                OutlinedButton(
-                                    enabled = !s.busy,
-                                    onClick = picker,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        backgroundColor = Color.White.copy(alpha = 0.12f),
-                                        contentColor = Color.White,
-                                    ),
-                                ) {
-                                    Text("Локальный файл", fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    }
-                    if (wide) {
-                        MusicVinylCollage()
+                    Text("Afterglow", color = p.accentInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                if (picker != null) {
+                    OutlinedButton(
+                        enabled = !s.busy,
+                        onClick = picker,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("musicLocalFile"),
+                    ) {
+                        Text("Локальный файл", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
             if (!s.available) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colors.surface,
-                    modifier = Modifier.fillMaxWidth().border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(16.dp)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.playerBar,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         "Воспроизведение аудио на этой платформе пока недоступно.",
-                        modifier = Modifier.padding(14.dp),
-                        color = p.text,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        color = p.muted,
+                        fontSize = 12.sp,
                     )
                 }
             }
             if (s.error.isNotEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colors.error.copy(alpha = 0.12f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(s.error, color = MaterialTheme.colors.error, modifier = Modifier.padding(14.dp))
+                    Text(s.error, color = MaterialTheme.colors.error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 12.sp)
                 }
             }
-            MusicCatalogPanel(s)
+            if (catalog != null) catalog() else MusicCatalogPanel(s)
         }
     }
 }
