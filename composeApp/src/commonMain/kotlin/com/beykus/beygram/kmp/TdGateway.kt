@@ -46,9 +46,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             (previous + keys.associateWith { next }).entries.toList().takeLast(4096).associate { it.toPair() }
         }
         if (deleted) deletedMedia.update { (it + keys).toList().takeLast(4096).toSet() }
-        val removed = issuedMedia.value.filter { it.chatId == chat && it.messageId?.let(ids::contains) == true }
-        issuedMedia.update { refs -> refs.filterNot { it.chatId == chat && it.messageId?.let(ids::contains) == true }.toSet() }
-        downloads.disallow(chat, removed.map { it.fileId }.toSet())
+        fun affected(ref: ChatMediaRef) = ref.chatId == chat && ref.messageId?.let(ids::contains) == true
+        issuedMedia.update { refs -> refs.filterNot(::affected).toSet() }
+        downloads.invalidate(::affected)
     }
 
     private fun rememberChat(chat: Chat) {
@@ -85,9 +85,10 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                     is UpdateMessageSendFailed -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
                     is UpdateMessageContent -> revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
                     is UpdateMessageEdited -> revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
-                    is UpdateDeleteMessages -> if (update.isPermanent && !update.fromCache) {
+                    is UpdateDeleteMessages -> if (!update.fromCache) {
+                        // Non-permanent here can mean the chat no longer has access to the message.
                         revokeMessages(update.chatId,update.messageIds,deleted = true)
-                        update.messageIds.forEach { documents.complete(UploadKey(update.chatId,it)) }
+                        if (update.isPermanent) update.messageIds.forEach { documents.complete(UploadKey(update.chatId,it)) }
                     }
                     else -> Unit
                 }

@@ -40,6 +40,55 @@ class ChatMediaDownloadsTest {
         assertEquals(ChatMediaTransfer.TooLarge,media.observe(ref.copy(sizeBytes = 9_000_000)).first())
         assertEquals(1,nativeRequests)
     }
+    @Test fun revokingOneMessageKeepsOtherAuthorizedObserverOfSameFileAlive() = runTest {
+        var requests = 0
+        var cancels = 0
+        var reads = 0
+        val redacted = ref.copy(messageId = 100)
+        val surviving = ref.copy(messageId = 200)
+        val permitted = mutableSetOf(redacted,surviving)
+        val media = ChatMediaDownloads(backgroundScope,{ it in permitted },{ requests++; event(0) },
+            { cancels++ },{ source,_ ->
+                assertEquals(surviving, source)
+                reads++
+                byteArrayOf(42)
+            })
+        val a = async { media.observe(redacted).first { it == ChatMediaTransfer.Unavailable } }
+        val b = async { media.observe(surviving).first { it is ChatMediaTransfer.Cached } }
+        runCurrent()
+        assertEquals(1,requests)
+        permitted.remove(redacted)
+        media.invalidate { it == redacted }
+        assertEquals(ChatMediaTransfer.Unavailable,a.await())
+        assertEquals(0,cancels)
+        media.update(event(100,true))
+        assertIs<ChatMediaTransfer.Cached>(b.await())
+        assertEquals(1,reads)
+        assertEquals(0,cancels)
+        assertEquals(1,requests)
+    }
+    @Test fun previewLimitCannotPoisonLargerPhotoAndRequestsNeverOwnNativeFileTogether() = runTest {
+        var owner = false
+        val requests = mutableListOf<ChatMediaKind>()
+        val media = ChatMediaDownloads(backgroundScope,{ true }, { source ->
+            check(!owner); owner = true
+            requests += source.kind
+            event(0)
+        }, { owner = false }, { _, _ ->
+            owner = false; byteArrayOf(42)
+        })
+        val preview = async { media.observe(ref.copy(kind = ChatMediaKind.Thumbnail,sizeBytes = null))
+            .first { it == ChatMediaTransfer.TooLarge } }
+        val viewer = async { media.observe(ref.copy(sizeBytes = null)).first { it is ChatMediaTransfer.Cached } }
+        runCurrent()
+        assertEquals(listOf(ChatMediaKind.Thumbnail), requests)
+        media.update(ChatMediaFile(77,3_000_000,2_097_153,true,false,"fixture-only"))
+        assertEquals(ChatMediaTransfer.TooLarge,preview.await())
+        runCurrent()
+        assertEquals(listOf(ChatMediaKind.Thumbnail,ChatMediaKind.Photo), requests)
+        media.update(ChatMediaFile(77,3_000_000,3_000_000,false,true,"fixture-only"))
+        assertIs<ChatMediaTransfer.Cached>(viewer.await())
+    }
     @Test fun protectionRevokesAVisibleTransferAndSuppressesFutureRequest() = runTest {
         var permitted = true
         var cancels = 0

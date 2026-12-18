@@ -13,6 +13,31 @@ import kotlin.test.*
 import kotlin.time.Duration
 
 class ChatMediaTdDesktopTest {
+    @Test fun nonPermanentAccessLossRejectsLateNativeFileCompletion() = runBlocking {
+        val root = Files.createTempDirectory("media-td-revocation")
+        val file = root.resolve("only-test-data.jpg")
+        Files.write(file,byteArrayOf(11,12,13,14))
+        val fixture = TdMediaFixture(file.toString())
+        val gateway = TdGateway(root.toString(),fixture)
+        try {
+            withTimeout(12_000) {
+                gateway.start()
+                gateway.login.first { it == LoginStep.Ready }
+                val ref = assertNotNull(gateway.history(42).single().media?.file)
+                val output = async { gateway.transferMedia(ref).first { it !is ChatMediaTransfer.Downloading } }
+                fixture.downloads.receive()
+                fixture.delete(permanent = false)
+                fixture.complete()
+                assertEquals(ChatMediaTransfer.Unavailable,output.await())
+                assertEquals(ChatMediaTransfer.Unavailable,gateway.transferMedia(ref).first())
+                assertFalse(assertNotNull(gateway.history(42).single().media?.file).canDownload)
+                assertTrue(fixture.downloads.tryReceive().isFailure)
+            }
+        } finally {
+            withTimeout(4_000) { gateway.shutdown() }
+            root.toFile().deleteRecursively()
+        }
+    }
     @Test fun actualWrapperMapsPhotoAndReadsACompletedFileAfterNativeUpdate() = runBlocking {
         val root = Files.createTempDirectory("media-td-test")
         val file = root.resolve("fixture.jpg")
@@ -42,7 +67,7 @@ class ChatMediaTdDesktopTest {
                 val revoked = async(start = CoroutineStart.UNDISPATCHED) {
                     gateway.transferMedia(asset).first { it == ChatMediaTransfer.Unavailable }
                 }
-                fixture.permanentlyDelete()
+                fixture.delete(permanent = true)
                 assertEquals(ChatMediaTransfer.Unavailable,revoked.await())
                 assertFalse(assertNotNull(gateway.history(42).single().media?.file).canDownload)
                 fixture.protected = true
@@ -74,8 +99,8 @@ private class TdMediaFixture(private val path: String) : TdLib {
     fun complete() {
         events.trySend(buildJsonObject { put("@type","updateFile"); put("@client_id",1); put("file",file(true)) }.toString())
     }
-    fun permanentlyDelete() {
-        events.trySend("""{"@type":"updateDeleteMessages","@client_id":1,"chat_id":42,"message_ids":[8],"is_permanent":true,"from_cache":false}""")
+    fun delete(permanent: Boolean) {
+        events.trySend("""{"@type":"updateDeleteMessages","@client_id":1,"chat_id":42,"message_ids":[8],"is_permanent":$permanent,"from_cache":false}""")
     }
     private fun authorization(type: String) {
         events.trySend("""{"@type":"updateAuthorizationState","@client_id":1,"authorization_state":{"@type":"$type"}}""")
