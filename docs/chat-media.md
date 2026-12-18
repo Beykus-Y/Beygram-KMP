@@ -23,3 +23,5 @@ Timeline pages request at most 51 native rows, deduplicate around the oldest sta
 and retain at most 250 messages without silently evicting the displayed newest end in order to
 load older ones. Status is marked Read only for server-accepted outgoing messages covered by
 TDLib's `lastReadOutboxMessageId`; this never sends a read action. The clock uses local time.
+
+Desktop dependency: Maven Central `io.github.jaredmdobson:concentus:1.0.2` (no JitPack); exact JAR hash and BSD notice are included with the portable image and desktop application JAR. The fixture at `composeApp/src/desktopTest/resources/chat-voice.ogg.b64` contains an original generated 428 Hz, 5.2-second tone, not a user's speech or an online recording.

@@ -9,6 +9,12 @@ $image = $images[0].Directory.FullName
 if (!(Test-Path (Join-Path $image 'runtime')) -or !(Test-Path (Join-Path $image 'app'))) {
     throw 'Expected bundled runtime and app payload'
 }
+# Preserve the third-party decoder notice next to the executable and in the desktop app JAR.
+$decoder = @(Get-ChildItem (Join-Path $image 'app') -Recurse -File -Filter 'concentus-1.0.2.jar')
+if ($decoder.Count -ne 1 -or (Get-FileHash $decoder[0].FullName).Hash.ToLowerInvariant() -ne '3584da8a1ac7e0814a03ce3c1b1e70250bf7b07668bc39eea1048796d6471ce3') {
+    throw 'Unexpected Concentus dependency in portable image'
+}
+Copy-Item composeApp/src/desktopMain/resources/META-INF/LICENSE-concentus-1.0.2.txt (Join-Path $image 'LICENSE-concentus-1.0.2.txt')
 $out = New-Item -ItemType Directory -Force -Path 'out/windows'
 $zip = Join-Path $out.FullName 'BeyGram-KMP-Windows-x64.zip'
 Compress-Archive -LiteralPath $image -DestinationPath $zip
@@ -16,6 +22,9 @@ $extracted = Join-Path $env:RUNNER_TEMP ('beygram-portable-' + (New-Guid).ToStri
 Expand-Archive -LiteralPath $zip -DestinationPath $extracted
 $launchers = @(Get-ChildItem $extracted -Recurse -File -Filter 'BeyGram-KMP.exe')
 if ($launchers.Count -ne 1) { throw 'Expected exactly one launcher in the portable archive' }
+if (!(Test-Path (Join-Path $launchers[0].Directory.FullName 'LICENSE-concentus-1.0.2.txt'))) {
+    throw 'Concentus redistribution notice missing from extracted archive'
+}
 $report = Join-Path $extracted 'startup-proof.txt'
 # Clear Java-related environment for the launcher only; leave the packaging shell intact.
 $start = [System.Diagnostics.ProcessStartInfo]::new()

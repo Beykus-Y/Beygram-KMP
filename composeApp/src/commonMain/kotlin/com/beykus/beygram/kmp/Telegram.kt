@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupported, Closed }
@@ -18,6 +19,7 @@ data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val st
 interface Telegram : AutoCloseable {
     val login: Flow<LoginStep>
     val changedChats: Flow<Long>
+    val removedTimelineRows: Flow<Pair<Long, List<Long>>> get() = emptyFlow()
     suspend fun start(): String
     suspend fun configure(apiId: Int, apiHash: String)
     suspend fun authenticate(step: LoginStep, value: String)

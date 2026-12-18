@@ -50,6 +50,17 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = "Unable to start TDLib." }
     }
+    LaunchedEffect(gateway, login, selected?.id) {
+        val chatId = selected?.id ?: return@LaunchedEffect
+        if (login != LoginStep.Ready) return@LaunchedEffect
+        gateway.removedTimelineRows.collect { (id,removed) ->
+            if (id == chatId && visibleTimeline === timeline) {
+                timeline.remove(removed)
+                messages = timeline.rows
+                canPage = gateway.supportsOlderHistory && timeline.olderAnchor() != null
+            }
+        }
+    }
     LaunchedEffect(gateway, login, selected, reload) {
         if (login != LoginStep.Ready) { messages = emptyList(); rows = emptyList(); selected = null; return@LaunchedEffect }
         val current = selected

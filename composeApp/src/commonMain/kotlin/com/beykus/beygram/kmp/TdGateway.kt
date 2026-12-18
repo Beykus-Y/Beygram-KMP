@@ -123,6 +123,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         }
     }.distinctUntilChanged()
 
+    override val removedTimelineRows = td.updates.filterIsInstance<UpdateDeleteMessages>()
+        .filter { !it.fromCache }.map { it.chatId to it.messageIds.toList() }
+
     override val changedChats = td.updates.mapNotNull {
         when (it) {
             is UpdateNewMessage -> it.message.chatId
