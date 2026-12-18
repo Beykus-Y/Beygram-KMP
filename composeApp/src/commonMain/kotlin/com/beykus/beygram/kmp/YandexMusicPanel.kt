@@ -223,7 +223,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
         }
     }
 
-    fun playTrack(track: Track, report: (String) -> Unit) {
+    fun playTrack(track: Track, queueSource: List<Track>, report: (String) -> Unit) {
         if (resolving != null || session.busy) return
         resolving = track.id.id
         report("")
@@ -238,8 +238,26 @@ internal fun YandexMusicPanel(session: MusicSession) {
                 when (res) {
                     is Lookup.Found -> {
                         val stream = res.value
-                        val subtitle = track.artist + if (stream.previewOnly) " · preview" else ""
-                        session.play(track.title, subtitle, MusicMedia.Stream(stream.url, stream.isHls))
+                        val source = queueSource.ifEmpty { listOf(track) }
+                        val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        val queue = source.mapIndexed { index, item ->
+                            val isCurrent = item.id == track.id && index == start
+                            QueueTrack(
+                                key = "yandex:${item.id.id}:$index",
+                                title = item.title,
+                                artist = item.artist + if (isCurrent && stream.previewOnly) " · preview" else "",
+                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls) else null,
+                                durationMs = item.durationMs,
+                                bgMixEligible = false,
+                                resolve = if (isCurrent) null else {
+                                    {
+                                        val next = withTimeout(25_000) { api.resolve(item.id) }
+                                        if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls) else null
+                                    }
+                                },
+                            )
+                        }
+                        session.playQueue(queue, start)
                     }
                     is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
                         if (res !is Lookup.Unauthorized) report(res.catalogDescription())
@@ -578,7 +596,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
                 canPlay = session.streamSupported,
                 busy = session.busy || searchBusy || waveBusy,
                 resolvingId = resolving,
-                onPlay = { track -> playTrack(track) { note = it } },
+                onPlay = { track -> playTrack(track, results) { note = it } },
             )
         }
 
@@ -589,7 +607,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
                 canPlay = session.streamSupported,
                 busy = session.busy || searchBusy || waveBusy,
                 resolvingId = resolving,
-                onPlay = { track -> playTrack(track) { waveNote = it } },
+                onPlay = { track -> playTrack(track, waveTracks) { waveNote = it } },
             )
         }
     }

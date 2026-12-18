@@ -230,6 +230,41 @@ class MusicWindowsTest {
         }
     }
 
+    @Test fun seekRepositionsBundledDecoderAndKeepsDuration() = runBlocking {
+        val file = File.createTempFile("beygram-seek-", ".mp3")
+        try {
+            file.writeBytes(resourceBytes("tone.mp3"))
+            val deck = pacedDeck()
+            try {
+                deck.load(MusicMedia.Local(file.absolutePath))
+                val loaded = deck.snapshot()
+                assertTrue(loaded.durationMs > 700, "duration=${loaded.durationMs}")
+                assertTrue(deck.supportsSeek)
+                assertTrue(deck.supportsVolume)
+                deck.resume()
+                withTimeout(6_000) { while (deck.snapshot().positionMs < 150) delay(20) }
+                val target = loaded.durationMs / 2
+                assertTrue(deck.seekTo(target))
+                val sought = deck.snapshot()
+                assertTrue(sought.durationMs == loaded.durationMs, "duration changed: ${sought.durationMs} vs ${loaded.durationMs}")
+                assertTrue(sought.positionMs >= target - 50, "seek position=${sought.positionMs} target=$target")
+                assertTrue(sought.playing || sought.starting)
+                withTimeout(5_000) { while (deck.snapshot().positionMs < target + 80) delay(20) }
+                val backward = deck.seekTo(100L)
+                assertTrue(backward)
+                val back = deck.snapshot()
+                assertTrue(back.positionMs in 0L..(target - 100), "back seek position=${back.positionMs}")
+                // Volume changes are accepted without disturbing decoding.
+                deck.setVolume(0.25f)
+                withTimeout(5_000) { while (deck.snapshot().positionMs < 220) delay(20) }
+            } finally {
+                deck.clear()
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun failedLoadLeavesDeckIdle() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }

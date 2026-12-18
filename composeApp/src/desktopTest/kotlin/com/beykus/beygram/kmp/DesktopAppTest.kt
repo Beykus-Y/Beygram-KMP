@@ -29,15 +29,15 @@ class DesktopAppTest {
         }
         onNodeWithText("Back to BeyGram").performClick()
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
-        onNodeWithText("Pause").performClick()
+        onNodeWithContentDescription("Pause").performClick()
         val paused = onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
         Thread.sleep(1300)
         onNodeWithText(paused).assertIsDisplayed()
-        onNodeWithText("Resume").performClick()
+        onNodeWithContentDescription("Resume").performClick()
         waitUntil(timeoutMillis=10_000) {
             onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
         }
-        onNodeWithText("Close").performClick()
+        onNodeWithContentDescription("Close").performClick()
         onNodeWithTag("musicClock",useUnmergedTree=true).assertDoesNotExist()
         }
     }
