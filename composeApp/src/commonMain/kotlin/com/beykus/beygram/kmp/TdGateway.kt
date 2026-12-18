@@ -12,7 +12,11 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val td = TdClient.create(native, lifetime)
+    private val messageInteractions by lazy { com.beykus.beygram.kmp.interactions.TdMessageInteractions(td) }
     private val documents = DocumentUploads()
+
+    /** Message actions (reply, edit, delete, forward, reactions) for the chat UI. */
+    fun messageInteractions(): com.beykus.beygram.kmp.interactions.MessageInteractionsGateway = messageInteractions
     private val revokedMediaChats = MutableStateFlow<Set<Long>>(emptySet())
     private val allowedChats = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     private val issuedMedia = MutableStateFlow<Set<ChatMediaRef>>(emptySet())
