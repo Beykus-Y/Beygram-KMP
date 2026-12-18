@@ -41,7 +41,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: bash .github/scripts/launch-android.sh && ./gradlew :androidApp:connectedDebugAndroidTest --stacktrace
+          script: bash .github/scripts/launch-android.sh && bash .github/scripts/test-android-workspace.sh
       - uses: actions/upload-artifact@v4
         with:
           name: beygram-kmp-sandbox-debug-apk
