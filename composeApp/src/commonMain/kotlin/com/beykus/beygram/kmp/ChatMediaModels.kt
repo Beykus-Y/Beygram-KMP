@@ -20,8 +20,10 @@ data class ChatMediaRef(
     internal val byteLimit: Int get() = when (kind) {
         ChatMediaKind.Avatar, ChatMediaKind.Thumbnail -> 2 * 1024 * 1024
         ChatMediaKind.Photo -> 8 * 1024 * 1024
-        ChatMediaKind.Voice, ChatMediaKind.Audio, ChatMediaKind.Document -> 32 * 1024 * 1024
+        ChatMediaKind.Voice -> VOICE_LIMIT
+        ChatMediaKind.Audio, ChatMediaKind.Document -> 32 * 1024 * 1024
     }
+    internal val isVoice: Boolean get() = kind == ChatMediaKind.Voice
     internal val isImage: Boolean get() = when (kind) {
         ChatMediaKind.Avatar, ChatMediaKind.Thumbnail, ChatMediaKind.Photo -> true
         else -> false
@@ -41,12 +43,18 @@ sealed interface ChatMediaTransfer {
     data object Unavailable : ChatMediaTransfer
     data object TooLarge : ChatMediaTransfer
     data class Downloading(val downloaded: Long, val total: Long?) : ChatMediaTransfer
-    data class Cached(val imageBytes: ByteArray?) : ChatMediaTransfer
+    data class Cached(val imageBytes: ByteArray?, val voiceBytes: ByteArray? = null) : ChatMediaTransfer {
+        override fun toString() = "Cached(redacted)"
+    }
     data object Failed : ChatMediaTransfer
 }
 
 /** File paths and original TD objects remain private to the adapter. */
 interface ChatMediaGateway {
+    /** Reject stale grants immediately before a prepared decoder can produce audio. */
+    fun voiceStillAllowed(ref: ChatMediaRef): Boolean = false
+    suspend fun validateVoice(ref: ChatMediaRef): Boolean = false
+    suspend fun reportVoiceStarted(ref: ChatMediaRef) {}
     fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = flowOf(ChatMediaTransfer.Unavailable)
 }
 

@@ -4,23 +4,20 @@ on:
     paths:
       - 'iosApp/**'
       - '**/src/iosMain/**'
-      - '**/src/commonMain/**'
-      - '**/build.gradle.kts'
       - '.github/workflows/ios-ipa.yml'
   push:
     branches: [main]
     paths:
       - 'iosApp/**'
       - '**/src/iosMain/**'
-      - '**/src/commonMain/**'
-      - '**/build.gradle.kts'
       - '.github/workflows/ios-ipa.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: ios-ipa-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Preserve a running pair's device/simulator evidence on the scarce free macOS runners.
+  cancel-in-progress: false
 jobs:
   apple:
     name: ${{ matrix.job }}
@@ -76,6 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; v=json.load(sys.stdin)["devices"]; candidates=[d for rt,ds in v.items() if ".iOS-" in rt for d in ds if d.get("isAvailable") and d["name"].startswith("iPhone")]; print(candidates[-1]["udid"])')"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           xcodebuild -project iosApp/BeyGram.xcodeproj -scheme BeyGram -configuration Debug \

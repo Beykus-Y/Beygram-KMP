@@ -56,7 +56,7 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
                     val draft = drafts[id].orEmpty()
                     val enabled = state.sendEnabled && pending[id] != true
                     ThreadPane(id, state, labels, !split, draft, enabled, failed[id] == true,
-                        { drafts[id] = it; failed.remove(id) }, actions.closeChat) {
+                        { drafts[id] = it; failed.remove(id) }, actions.closeChat, actions.attachDocument, actions.loadOlder) {
                         if (canSubmit(draft, enabled) && pending[id] != true) {
                             pending[id] = true
                             failed.remove(id)
@@ -130,7 +130,7 @@ private fun OneLine(text:String, emphasis:Boolean) {
 
 @Composable
 private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, back:Boolean,
-    draft:String, enabled:Boolean, failed:Boolean, edit:(String)->Unit, goBack:()->Unit, send:()->Unit) {
+    draft:String, enabled:Boolean, failed:Boolean, edit:(String)->Unit, goBack:()->Unit, attach:(()->Unit)?, loadOlder:()->Unit, send:()->Unit) {
     val p=workspacePalette.current
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -164,12 +164,24 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
                                 style=MaterialTheme.typography.labelSmall,
                                 color=if(wasRejected) MaterialTheme.colorScheme.error else p.muted)
                         }
+                        WorkspaceMessageMeta(msg)
+                    }
+                }
+            }
+            if (state.canLoadOlder || state.loadingOlder) item(key = "older") {
+                Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+                    TextButton(onClick=loadOlder,enabled=!state.loadingOlder) {
+                        Text(if(state.loadingOlder) "Loading older messages…" else if(state.paginationError) "Retry older messages" else "Load older messages")
                     }
                 }
             }
         }
+        if (back && attach != null) {
+            TextButton(onClick=attach,modifier=Modifier.padding(horizontal=8.dp)) { Text("Attach file", maxLines=1) }
+        }
         if(failed) Text(labels.failedSend,Modifier.padding(horizontal=12.dp).semantics { liveRegion=LiveRegionMode.Polite },color=MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            if (!back && attach != null) TextButton(onClick=attach) { Text("Attach file", maxLines=1) }
             OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
                 if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
                     && canSubmit(draft,enabled)) {send();true} else false

@@ -23,6 +23,7 @@ interface AppleAudioOutput {
 
 interface AppleMusicSelection { fun selected(name: String, token: String) }
 interface AppleAudioHost {
+    fun supportsVoice(): Boolean
     fun makeOutput(): AppleAudioOutput
     /** Read or verify an issued TDLib file within this specific session directory. Called off main. */
     fun checkedFile(root: String, path: String, maxBytes: Int, read: Boolean): NSData?

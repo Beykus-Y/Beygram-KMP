@@ -10,6 +10,10 @@ final class AppleAudioHostBridge: NSObject, AppleAudioHost, UIDocumentPickerDele
         super.init()
         AVAudioOutput.discardStaleInputs()
     }
+    func supportsVoice() -> Bool {
+        if #available(iOS 18.4, *) { return true }
+        return false
+    }
     func checkedFile(root: String, path: String, maxBytes: Int32, read: Bool) -> Data? {
         ScopedChatFile.read(root: root, path: path, cap: Int(maxBytes), readBody: read)
     }
