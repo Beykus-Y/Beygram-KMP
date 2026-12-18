@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.dp
@@ -61,7 +62,7 @@ fun Modifier.workspaceChrome(role: WorkspaceChrome): Modifier {
             val shape = MaterialTheme.shapes.medium
             return shadow(2.dp, shape, clip = false).background(p.surface, shape)
         }
-        return background(if (role == WorkspaceChrome.Header) p.surface else p.soft)
+        return if (role == WorkspaceChrome.Header) background(p.surface) else background(p.soft, MaterialTheme.shapes.large)
     }
     val treatment = when (role) {
         WorkspaceChrome.Header -> 0f
@@ -70,7 +71,8 @@ fun Modifier.workspaceChrome(role: WorkspaceChrome): Modifier {
     }
     val custom = LocalGlassBrush.current
     val portable = PreferPortableGlass.current
-    return drawWithCache {
+    val clipped = if (role == WorkspaceChrome.Header) this else clip(MaterialTheme.shapes.large)
+    return clipped.drawWithCache {
         if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
         val tint = p.accent
         val surface = p.surface

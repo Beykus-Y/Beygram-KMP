@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.draw.clip
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -117,8 +116,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             if(music) MusicLibrary(s)
         }
         if(s.title.isNotBlank()) {
-            val cardShape=androidx.compose.material3.MaterialTheme.shapes.large
-            val rail=Modifier.fillMaxWidth().padding(horizontal=8.dp, vertical=4.dp).clip(cardShape)
+            val rail=Modifier.fillMaxWidth().padding(horizontal=8.dp, vertical=4.dp)
                 .workspaceChrome(WorkspaceChrome.Player).padding(8.dp)
             FlowRow(rail, horizontalArrangement=Arrangement.End,
                 itemVerticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
