@@ -1,43 +1,24 @@
-# Message interactions
+# Message interaction contracts
 
-Isolated layer for message reply, reaction, forward and edit actions.
+Fresh TDLib `GetMessageProperties` are authoritative for each operation; the draft app doesn't make
+menu visibility stand in for permission. An action uses its exact chat/message; compose hosts must reset
+drafts and disable callback delivery on account/gateway/conversation changes using the supplied UI scope.
+No mutation is fired by choosing a reply/edit mode, a forward row, or a delete scope.
 
-## Gateway (`composeApp`, commonMain)
+- Forward accepts an explicitly confirmed destination chat. A known forum or channel direct-messages
+  group without an explicit thread cannot be selected by this contract. TDLib must return exactly one
+  nonfailed row belonging to that destination. Queued is not delivered; message send outcome events stay
+  authoritative. No paid options are enabled.
+- Delete requires an explicit `LocalOnly` or `Everyone`. Only native-permitted scopes are offered; do
+  not advertise local-only where TDLib always revokes.
+- Copy/forward fail closed on protected, ephemeral, restricted, and secret content or unknown chat
+  kinds. Copy returns real nonblank text/caption only; the UI must not write to clipboard after a failed
+  request or after its active scope changes.
+- Reaction additions require the actual available ordinary non-premium reactions. Custom and paid
+  reactions display separately, without click or payment affordances. Ordinary removal is limited to
+  the chosen ordinary reaction.
+- No raw TDLib failure text, message body, account state or secrets are logged. Cancellation propagates.
 
-Package `com.beykus.beygram.kmp.interactions`:
-
-- `MessageInteractionsGateway` — public contract used by UI code.
-- `TdMessageInteractions` — internal TDLib adapter (`SendMessage` with `InputMessageReplyToMessage`,
-  `EditMessageText` / `EditMessageCaption`, `DeleteMessages`, `ForwardMessages`,
-  `AddMessageReaction` / `RemoveMessageReaction`, `GetMessage`).
-
-Open it from the existing wrapper without changing the `Telegram` interface:
-
-```kotlin
-val interactions = (gateway as TdGateway).messageInteractions()
-```
-
-## UI (`design-ui`, commonMain)
-
-Package `com.beykus.beygram.kmp.ui.interactions`:
-
-- `MessageContextMenuAnchor` — wrap any message bubble. Right click on Desktop and long press on Android
-  open the context menu with quick reactions and actions (Reply, Copy, Edit, Forward, Delete).
-- `MessageContextMenu` — standalone menu if the host already owns pointer handling.
-- `MessageReplyEditBar` — place directly above the message composer.
-- `MessageReactionBar` — place under a message bubble.
-- `ForwardChatDialog` — pick a destination chat for forwarding.
-
-### Integration points in the chat feed
-
-1. Wrap the bubble with `MessageContextMenuAnchor(...)` and map `UiMessageAction` to
-   `MessageInteractionsGateway` calls (`sendReply`, `copyText`, `editMessage`, `forwardMessage`,
-   `deleteMessage`, `addReaction` / `removeReaction`).
-2. Keep `replyDraft: UiReplyPreview?` (or edit draft) in the chat screen state and render
-   `MessageReplyEditBar(replyDraft, onCancel = ...)` above the composer. On send, call `sendReply`
-   when a reply is active, otherwise `editMessage` for an edit draft.
-3. Render `MessageReactionBar(reactions, onReactionClick)` under the bubble; map
-   `MessageReactionSummary` to `UiReaction` and call `removeReaction` when a chosen chip is tapped,
-   otherwise `addReaction`.
-4. Show `ForwardChatDialog(chats.map { UiForwardTarget(it.id, it.title, avatar = ...) }, ...)`
-   when the Forward action is chosen and call `forwardMessage(fromChatId, messageId, targetChatId)`.
+The offline fixture covers the real TDLib JSON boundary using generated messages, permissions and
+destination responses; the Compose tests cover confirmation and click semantics. No real account data,
+Telegram service mutation, physical device, or paid reaction was used.
