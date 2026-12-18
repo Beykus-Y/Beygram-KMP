@@ -478,6 +478,31 @@ class TdGateway internal constructor(
 
     override suspend fun sendVoiceNote(chatId: Long, voiceNote: RecordedVoiceNote, caption: String) =
         voiceNoteSender.sendVoiceNote(chatId, voiceNote, caption)
+
+    /** Profiles and shared media for the profile screen. */
+    fun profiles(): com.beykus.beygram.kmp.profiles.ProfileGateway = com.beykus.beygram.kmp.profiles.TdProfileGateway(
+        td = td,
+        onChatSeen = ::rememberChat,
+        avatarRef = ::profileAvatarRef,
+        scopeMedia = ::profileMediaSummary,
+    )
+
+    private fun profileAvatarRef(chatId: Long, file: File?): ChatMediaRef? {
+        if (file == null || file.id <= 0) return null
+        val size = maxOf(file.size, file.expectedSize).takeIf { it > 0 }
+        val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
+        val permitted = allowed && canReadChatMediaFiles &&
+            (file.local.canBeDownloaded || file.local.isDownloadingCompleted)
+        return issued(ChatMediaRef(chatId, file.id, ChatMediaKind.Avatar, size, canDownload = permitted, revision = effectiveRevision(chatId, null)))
+    }
+
+    private fun profileMediaSummary(chatId: Long, message: Message): ChatMediaSummary? {
+        val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
+        val summary = message.mediaSummary(allowed) ?: return null
+        val revision = effectiveRevision(chatId, message.id)
+        fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
+        return summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
+    }
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
