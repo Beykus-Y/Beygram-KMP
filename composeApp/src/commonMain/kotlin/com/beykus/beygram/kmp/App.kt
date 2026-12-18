@@ -37,7 +37,10 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
             finally { busy = false }
         }
     }
-    val appIdentity = remember { embeddedTelegramIdentity() }
+    val allowEmbeddedIdentity = AllowEmbeddedTelegramIdentity.current
+    val appIdentity = remember(allowEmbeddedIdentity) {
+        if (allowEmbeddedIdentity) embeddedTelegramIdentity() else null
+    }
     var triedIdentity by remember(gateway) { mutableStateOf(false) }
     var applyingIdentity by remember(gateway) { mutableStateOf(false) }
     LaunchedEffect(gateway, login) {

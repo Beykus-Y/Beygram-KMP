@@ -12,14 +12,14 @@ PR and normal main CI do not read secrets. The downloadable Windows image and de
 
 Copy `.env.example` to an ignored `.env` in a trusted local checkout, if needed. The script does **not** source it. Use one literal `NAME=value` per line; full single/double quotes preserve spaces, with no interpolation or escapes. Explicit process environment wins; never pass a value as a command argument or into a log. The signing keystore Base64 must be unwrapped standard Base64.
 
-Run the owner-local script with Python 3.12+, Java 21, the compatible Android SDK or on Windows x64 for its portable build, from a checkout you have reviewed. The input SHA must match the checkout; the script builds a fresh archive of the committed tree with a disposable Gradle home. The output must be a **new absolute directory** under an existing private parent outside Git. On Unix create the parent with mode 0700; on Windows its owner must be your current account and its ACL may grant access only to you, System and Administrators. Do not use shared/synced output folders.
+Run the owner-local script with Python 3.12+, Java 21, the compatible Android SDK for Android or PowerShell 7 on Windows x64 for its portable build, from a checkout you have reviewed. The input SHA must match the checkout; the script builds a fresh archive of the committed tree with a disposable Gradle home. The output must be a **new absolute directory** under an existing private parent outside Git. On Unix create the parent with mode 0700; on Windows its owner must be your current account and its ACL may grant access only to you, System and Administrators. Do not use shared/synced output folders.
 
 ```text
 python3 .github/scripts/kmp_build.py owner-build --target android --commit <reviewed-sha> --env-file .env --embed-telegram --sign --out <new-absolute-directory>
 python .github/scripts/kmp_build.py owner-build --target windows --commit <reviewed-sha> --env-file .env --embed-telegram --out <new-absolute-directory>
 ```
 
-Android local signing requires Android SDK `build-tools;36.0.0`. Remove `--embed-telegram` for a manual-ID build; remove `--sign` to produce an **unsigned**, not directly installable APK. The only persisted outputs are explicitly exported packages and their commit/digests; the source staging and generated values are removed. A Windows image bundles the JVM; extract all files before running `BeyGram-KMP.exe`. No local build is uploaded by this script.
+Android local signing requires Android SDK `build-tools;36.0.0`. Remove `--embed-telegram` for a manual-ID build; remove `--sign` to produce an **unsigned**, not directly installable APK. The only persisted outputs are explicitly exported packages and their commit/digests; the source staging and generated values are removed. The Windows package uses the same canonical native-launch smoke and notices as the public package. It does not configure Telegram application identity while testing. A Windows image bundles the JVM; extract all files before running `BeyGram-KMP.exe`. No local build is uploaded by this script.
 
 Variable contract:
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Seal KMP test packages for one independently verified owner hybrid ML-KEM-768 + X25519 recipient."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -170,17 +171,6 @@ def without_runner_controls():
             if not k.startswith(("ACTIONS_", "GITHUB_", "RUNNER_", "KMP_EXPORT_"))}
 
 
-def package_windows_image(repo, out):
-    matches = list((repo / "composeApp/build/compose/binaries/main/app").rglob("BeyGram-KMP.exe"))
-    need(len(matches) == 1, "Expected exactly one Windows launcher in the Compose image.")
-    image = matches[0].parent
-    need((image / "runtime").is_dir() and (image / "app").is_dir(), "Windows runtime or application is missing.")
-    with zipfile.ZipFile(out, "x", zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(image.rglob("*")):
-            if path.is_file():
-                z.write(path, path.relative_to(image.parent))
-
-
 def assemble(checkout, work, meta):
     verify_metadata(work, meta)
     archive, project, gradle, build_temp = [
@@ -209,7 +199,7 @@ def assemble(checkout, work, meta):
         for key in signing.TELEGRAM + (signing.EMBED,):
             env.pop(key, None)
         if meta["target"] == "windows":
-            package_windows_image(project, payload)
+            signing.package_windows_image(checkout, project, work, payload, meta["commit"])
         else:
             unsigned = project / "androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk"
             need(unsigned.is_file(), "Expected an unsigned Android release package.")
@@ -229,7 +219,7 @@ def wrap_bundle(out, payload, name, sha):
         z.writestr("SHA256SUMS.txt", signing.digest(payload) + "  " + name + "\n")
 
 
-def finish(work, output, recipient, meta):
+def finish(work, output, recipient, meta, fixture_signer=None):
     verify_metadata(work, meta)
     payload = work / "payload.partial"
     receipt = work / "receipt.json"
@@ -241,13 +231,15 @@ def finish(work, output, recipient, meta):
     cipher = work / final_name
     if meta["target"] == "android":
         package = work / "signed.apk"
-        signing.sign_apk(payload, package, signing.load_values(None, signing.SIGNING), work)
+        values = signing.load_values(None, signing.SIGNING) if fixture_signer is None else fixture_signer
+        signing.sign_apk(payload, package, values, work)
     else:
         package = payload
     wrap_bundle(temp, package, PAYLOAD_NAME[meta["target"]], meta["commit"])
     seal_payload(age_tool(work), recipient, temp, cipher)
     output.mkdir(mode=0o700, parents=False)
     shutil.move(cipher, output / final_name)
+    return signing.digest(package)
 
 
 def cleanup():
@@ -305,16 +297,107 @@ def self_test():
     print("Approved fixture decrypted byte-for-byte; wrong key, recipient, fingerprint and workflow identity rejected.")
 
 
+def decrypted_verified_payload(age, key, ciphertext, scratch, *, meta, expected):
+    bundle = scratch / "verified-decrypted.zip"
+    signing.run((age, "-d", "-i", key, "-o", bundle, ciphertext), timeout=160,
+                message="The full sealed fixture package did not decrypt.")
+    name = PAYLOAD_NAME[meta["target"]]
+    result = scratch / name
+    with zipfile.ZipFile(bundle) as z:
+        need(set(z.namelist()) == {name, "BUILD-COMMIT.txt", "SHA256SUMS.txt"} and len(z.namelist()) == 3,
+             "The decrypted archive has unexpected entries.")
+        need(z.getinfo("BUILD-COMMIT.txt").file_size <= 64 and z.getinfo("SHA256SUMS.txt").file_size <= 256
+             and 0 < z.getinfo(name).file_size <= signing.MAX_APK, "Invalid decoded fixture size.")
+        need(z.read("BUILD-COMMIT.txt").decode("ascii").strip() == meta["commit"],
+             "Decrypted fixture SHA does not match the reviewed checkout.")
+        need(z.read("SHA256SUMS.txt").decode("ascii").strip() == expected + "  " + name,
+             "Decrypted fixture digest receipt does not match the packaged bytes.")
+        with z.open(name) as source, result.open("xb") as dest:
+            shutil.copyfileobj(source,dest)
+    need(signing.digest(result) == expected, "The decrypted package changed.")
+    return result
+
+
+def synthetic_signer(scratch):
+    secret = "disposable-fixture-password"
+    alias = "temporary-kmp-fixture"
+    key = scratch / "disposable-fixture.p12"
+    signing.run(("keytool", "-genkeypair", "-storetype", "PKCS12", "-alias", alias, "-keyalg", "RSA",
+                 "-keysize", "2048", "-validity", "1", "-dname", "CN=Disposable CI fixture",
+                 "-keystore", key, "-storepass", secret, "-keypass", secret),
+                message="Could not create disposable Android signing fixture.")
+    cert = signing.run(("keytool","-exportcert","-keystore",key,"-storepass",secret,"-alias",alias),
+                       capture=True, message="Could not read the public fixture signing certificate.")
+    return dict(zip(signing.SIGNING, (base64.b64encode(key.read_bytes()).decode("ascii"), secret, alias, secret))), hashlib.sha256(cert).hexdigest()
+
+
+def package_fixture(checkout, target, fixture_apk_out):
+    # This route never accepts a recipient, configured credentials, or an arbitrary output destination.
+    env = os.environ
+    need(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_EVENT_NAME") == "pull_request"
+         and env.get("GITHUB_REPOSITORY") == REPOSITORY, "Only the public PR fixture may run this route.")
+    need(not any(env.get(k) for k in signing.TELEGRAM + signing.SIGNING + signing.PROVIDER),
+         "The public fixture must not receive repository credentials.")
+    need(target == ("windows" if os.name == "nt" else "android"), "Incorrect fixture runner.")
+    base = Path(env.get("RUNNER_TEMP", ""))
+    need(base.is_absolute() and base.is_dir(), "Invalid fixture temporary directory.")
+    sha = signing.checkout_sha(checkout)
+    need(env.get("GITHUB_SHA") == sha, "Fixture must build the exact synthetic checkout.")
+    with tempfile.TemporaryDirectory(prefix="kmp-sealed-e2e-", dir=base) as raw:
+        scratch = Path(raw)
+        age, gen = install_age(scratch / "fixture-age")
+        key = scratch / "disposable-fixture.agekey"
+        signing.run((gen,"-o",key), message="Could not create disposable age identity.")
+        recipient = signing.run((gen,"-y",key),capture=True, message="Could not read the fixture public age key.").decode("ascii").strip()
+        approved = hashlib.sha256(recipient.encode("ascii")).hexdigest()
+        recipient_checked(recipient, approved)
+        meta = {"commit":sha,"target":target,"run":env["GITHUB_RUN_ID"],
+                "attempt":env["GITHUB_RUN_ATTEMPT"],"embedded":"0","recipient_sha256":approved}
+        work, out = scratch / "work", scratch / "out"
+        prepare(work, recipient, meta)
+        assemble(checkout, work, meta)
+        if target == "android":
+            values, cert_digest = synthetic_signer(scratch)
+            expected = finish(work, out, recipient, meta, fixture_signer=values)
+        else:
+            expected = finish(work, out, recipient, meta)
+        result = decrypted_verified_payload(age,key,out / BUNDLE_NAME[target],scratch,meta=meta,expected=expected)
+        if target == "android":
+            tools = signing.tools_dir(None)
+            certs = signing.run((tools / "apksigner","verify","--print-certs",result),
+                                capture=True, message="Could not verify the decrypted Android signature.")
+            need(("Signer #1 certificate SHA-256 digest: " + cert_digest).encode("ascii") in certs,
+                 "The decrypted APK was not signed by the disposable fixture identity.")
+            signing.run((tools / "zipalign","-c","-P","16","4",result),
+                        message="Decrypted signed fixture alignment was invalid.")
+            if fixture_apk_out:
+                exported = base / "kmp-age-fixture-decrypted.apk"
+                with result.open("rb") as source, exported.open("xb") as destination:
+                    shutil.copyfileobj(source,destination)
+                need(signing.digest(exported) == expected, "Emulator fixture copy changed.")
+            print("Real release APK signed, sealed, recovered, hash-checked and verified with disposable keys.")
+        else:
+            with zipfile.ZipFile(result) as portable:
+                names = portable.namelist()
+                need(sum(n.endswith("/BeyGram-KMP.exe") for n in names) == 1, "Decrypted portable launcher missing.")
+                need(any("/runtime/" in n for n in names), "Decrypted Windows runtime missing.")
+            print("Native-launched Windows ZIP sealed and recovered byte-for-byte, with bundled runtime.")
+    print("Fixture inputs and keys removed; no build or ciphertext was uploaded.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "assemble", "finish", "cleanup", "self-test"))
+    parser.add_argument("action", choices=("prepare", "assemble", "finish", "cleanup", "self-test", "package-fixture"))
     parser.add_argument("--target", choices=("android", "windows"))
+    parser.add_argument("--stage-emulator-fixture", action="store_true")
     args = parser.parse_args()
     try:
         if args.action == "self-test":
             self_test()
         elif args.action == "cleanup":
             cleanup()
+        elif args.action == "package-fixture":
+            package_fixture(Path(__file__).resolve().parents[2],args.target,args.stage_emulator_fixture)
         else:
             checkout = Path(__file__).resolve().parents[2]
             work, output, recipient, meta = run_info(checkout, args.target)

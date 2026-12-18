@@ -21,7 +21,7 @@ SIGNING = ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD",
 PROVIDER = ("OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET", "MP3_SALT", "SIGN_KEY")
 EMBED = "BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY"
 OMIT = set(TELEGRAM + SIGNING + PROVIDER + (EMBED, "GITHUB_TOKEN", "GH_TOKEN",
-    "ACTIONS_RUNTIME_TOKEN", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+    "ACTIONS_RUNTIME_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
     "GRADLE_OPTS", "PYTHONPATH", "PYTHONHOME"))
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_APK = 300 * 1024 * 1024
@@ -205,6 +205,45 @@ def export_private(output, files, sha):
     (output / "SHA256SUMS.txt").write_text("\n".join(hashes) + "\n", encoding="ascii")
 
 
+def package_windows_image(checkout, repo, work, out, sha):
+    # Reuse the canonical portable packaging, exact native launch, and dependency checks.
+    # A git archive itself has no .git; permit this manifest lookup against the reviewed checkout.
+    need(checkout_sha(checkout) == sha, "Windows package checkout has moved.")
+    git_dir = run(("git", "rev-parse", "--absolute-git-dir"), cwd=checkout,
+                          capture=True, message="Cannot read Windows packaging commit provenance.")
+    git_metadata = Path(git_dir.decode("utf-8").strip())
+    need(git_metadata.is_absolute() and git_metadata.is_dir(), "Invalid Windows packaging commit provenance.")
+    smoke = work / "windows-native"
+    smoke.mkdir(mode=0o700)
+    env = {k: v for k, v in clean_env().items()
+           if not k.startswith(("ACTIONS_", "GITHUB_", "RUNNER_", "KMP_EXPORT_"))}
+    env.update({"GIT_DIR": str(git_metadata), "GIT_WORK_TREE": str(repo), "RUNNER_TEMP": str(smoke),
+                "TEMP": str(smoke), "TMP": str(smoke)})
+    try:
+        # Never forward launcher stdout/stderr from an image built with an embedded identity.
+        run(("pwsh", "-NoProfile", "-File", repo / ".github/scripts/package-windows.ps1"),
+                    cwd=repo, env=env, timeout=250,
+                    message="Canonical Windows packaging or native launcher smoke failed.")
+        packaged = repo / "out" / "windows"
+        archive = packaged / "BeyGram-KMP-Windows-x64.zip"
+        proof = packaged / "STARTUP-PROOF.txt"
+        need(proof.is_file() and proof.stat().st_size <= 80 and
+             proof.read_text(encoding="utf-8") == "window-visible; TDLib=1.8.71",
+             "Canonical Windows launcher smoke proof is missing.")
+        commit = packaged / "BUILD-COMMIT.txt"
+        need(commit.is_file() and commit.stat().st_size <= 64 and
+             commit.read_text(encoding="ascii").strip() == sha, "Wrong Windows package provenance.")
+        sums = packaged / "SHA256SUMS.txt"
+        need(sums.is_file() and sums.stat().st_size <= 200 and
+             sums.read_text(encoding="ascii").strip() == digest(archive) + "  " + archive.name,
+             "Windows packager integrity receipt did not match its ZIP.")
+        shutil.move(archive, out)
+        print("Canonical Windows ZIP was natively launched and its exact digest verified.")
+    finally:
+        shutil.rmtree(smoke)
+
+
+
 def owner_build(args, root):
     need(checkout_sha(root) == args.commit and COMMIT.fullmatch(args.commit),
          "Checkout must match the explicitly reviewed commit.")
@@ -246,16 +285,8 @@ def owner_build(args, root):
             else:
                 shutil.copyfile(source, final)
         else:
-            app_root = repo / "composeApp/build/compose/binaries/main/app"
-            matches = list(app_root.rglob("BeyGram-KMP.exe"))
-            need(len(matches) == 1, "Expected exactly one Windows launcher.")
-            image = matches[0].parent
-            need((image / "runtime").is_dir() and (image / "app").is_dir(), "Missing bundled Windows runtime or application.")
             final = area / "BeyGram-KMP-owner-Windows-x64.zip"
-            with zipfile.ZipFile(final, "w", zipfile.ZIP_DEFLATED) as z:
-                for file in sorted(image.rglob("*")):
-                    if file.is_file():
-                        z.write(file, file.relative_to(image.parent))
+            package_windows_image(root, repo, area, final, args.commit)
         export_private(output, [final], args.commit)
     print("Private build exported. Compare BUILD-COMMIT.txt and SHA256SUMS.txt before use.")
 

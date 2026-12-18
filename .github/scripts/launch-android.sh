@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-adb install androidApp/build/outputs/apk/debug/androidApp-debug.apk
+apk="${1:-androidApp/build/outputs/apk/debug/androidApp-debug.apk}"
+adb install "$apk"
 adb shell am start -W -n com.beykus.beygram.kmp.sandbox/com.beykus.beygram.kmp.android.MainActivity
 for i in {1..25}; do
   adb shell uiautomator dump /sdcard/kmp-launch.xml >/dev/null
