@@ -4,31 +4,83 @@ import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.lerp
 
-/** Optional platform-backed shader brush. Returning null requests the stable low-power path. */
+/** Optional host override; null or a null result makes this chrome use its platform renderer. */
 val LocalGlassBrush = staticCompositionLocalOf<((WorkspacePalette) -> Brush?)?> { null }
 
-/** Skia RuntimeEffect source for a bounded edge highlight, not a background blur.
- * Host binds extent in physical pixels and tint/backdrop as premultiplied RGBA.
- * No time uniform: an idle chat never needs a frame clock for its surfaces.
+/**
+ * Refraction of the workspace's own procedural tint field, not a captured framebuffer.
+ * This shader is static: the surface pays no per-frame sampling or timer cost while idle.
  */
 const val GlassSkSL = """
 uniform float2 extent;
-uniform half4 tint;
-uniform half4 backdrop;
+uniform float4 tint;
+uniform float4 backdrop;
+uniform float density;
+
+float field(float2 p) {
+    float2 a = (p - float2(0.16, 0.32)) * float2(1.5, 0.7);
+    float2 b = (p - float2(0.89, -0.05)) * float2(2.1, 1.1);
+    return 0.27 * exp(-3.1 * dot(a, a)) + 0.14 * exp(-3.0 * dot(b,b));
+}
 half4 main(float2 xy) {
-    float y = clamp(xy.y / max(1.0, extent.y), 0.0, 1.0);
-    float edge = (1.0 - smoothstep(0.0, 2.0, xy.y));
-    return mix(backdrop, tint, half(0.025 + 0.065 * (1.0 - y) + 0.08 * edge));
+    float2 p = clamp(xy / max(float2(1.0), extent), 0.0, 1.0);
+    float bevel = exp(-xy.y / max(1.0, 8.0*density));
+    float bottom = exp(-(extent.y - xy.y) / max(1.0, 3.0*density));
+    float2 ray = p + float2(0.035 * bevel * sin(p.x * 9.0), 0.16 * bevel);
+    float glass = 0.11 * (1.0 - p.y) + field(ray);
+    half3 base = mix(half3(backdrop.rgb), half3(tint.rgb), half(glass));
+    return half4(mix(base, half3(1.0), half(0.11 * bevel + 0.025 * bottom)), 1.0);
 }
 """
 
+internal val PreferPortableGlass = staticCompositionLocalOf { false }
+
+internal expect fun renderGlassShader(size: Size, scale: Float, tint: Color, surface: Color): Shader?
+
 @Composable
-internal fun Modifier.workspaceBar():Modifier {
-    val p=workspacePalette.current
-    if(workspaceStyle.current!=BeyGramStyle.LiquidGlass) return background(p.surface)
-    val brush = LocalGlassBrush.current?.invoke(p) ?: Brush.verticalGradient(
-        listOf(androidx.compose.ui.graphics.lerp(p.surface,p.accent,0.12f),p.surface))
-    return background(brush)
+internal fun Modifier.workspaceBar(): Modifier {
+    val p = workspacePalette.current
+    if (workspaceStyle.current != BeyGramStyle.LiquidGlass) return background(p.surface)
+    val custom = LocalGlassBrush.current
+    val portable = PreferPortableGlass.current
+    return drawWithCache {
+        if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
+        val tint = p.accent
+        val surface = p.surface
+        val shader = if (!portable && custom == null) renderGlassShader(size, density, tint, surface) else null
+        val override = custom?.invoke(p)
+        val native = shader?.let { ShaderBrush(it) }
+        val base = Brush.verticalGradient(
+            0f to lerp(surface, tint, 0.21f),
+            0.22f to lerp(surface, tint, 0.14f),
+            1f to lerp(surface, tint, 0.06f),
+        )
+        val ambient = Brush.radialGradient(
+            colors = listOf(tint.copy(alpha = 0.14f), Color.Transparent),
+            center = Offset(size.width * 0.18f, 0f),
+            radius = size.width * 0.6f,
+        )
+        onDrawBehind {
+            when {
+                override != null -> drawRect(override)
+                native != null -> drawRect(native)
+                else -> {
+                    drawRect(base)
+                    drawRect(ambient)
+                }
+            }
+            drawLine(Color.White.copy(alpha = 0.18f), Offset(0f, 0.5f), Offset(size.width, 0.5f))
+            drawLine(p.line.copy(alpha = 0.85f),
+                Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f))
+        }
+    }
 }

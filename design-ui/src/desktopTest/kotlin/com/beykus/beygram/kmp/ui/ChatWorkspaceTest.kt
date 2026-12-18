@@ -2,12 +2,16 @@ package com.beykus.beygram.kmp.ui
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNotEquals
 import org.jetbrains.skia.RuntimeEffect
 
 @OptIn(ExperimentalTestApi::class)
@@ -94,6 +98,31 @@ class ChatWorkspaceTest {
 
     @Test fun sharedGlassProgramCompilesWithSkia() {
         RuntimeEffect.makeForShader(GlassSkSL).close()
+        assertNotNull(renderGlassShader(Size(320f, 65f), 1f, Color.Magenta, Color.Black)).close()
+    }
+
+    @Test fun realWorkspaceDrawsNativeGlassAndPortableGlassDifferently() = runDesktopComposeUiTest(1120,760) {
+        var portable by mutableStateOf(false)
+        setContent {
+            CompositionLocalProvider(PreferPortableGlass provides portable) {
+                BeyGramTheme(BeyGramThemeMode.Amoled,BeyGramStyle.LiquidGlass) {
+                    ChatWorkspace(ChatWorkspaceState(listOf(one,two),42,
+                        listOf(UiMessage(1,"Catch the light across the controls.",false),
+                               UiMessage(2,"Same layout, two real rendering paths.",true)),
+                        UiTrack("First Light","Studio session",false)),
+                        ChatWorkspaceActions({},{},{_,_->}))
+                }
+            }
+        }
+        val skia=onRoot().captureToImage()
+        runOnIdle { portable = true }
+        val fallback=onRoot().captureToImage()
+        val a=IntArray(1); val b=IntArray(1)
+        skia.readPixels(a,startX=740,startY=8,width=1,height=1)
+        fallback.readPixels(b,startX=740,startY=8,width=1,height=1)
+        assertNotEquals(a[0],b[0],"Native shader must change actual chrome pixels")
+        writeFrame("desktop-skia-main-1120x760",skia)
+        writeFrame("desktop-portable-glass-1120x760",fallback)
     }
 
     private fun writeFrame(name:String, frame:ImageBitmap) {

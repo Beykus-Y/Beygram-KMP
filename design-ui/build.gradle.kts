@@ -15,7 +15,12 @@ kotlin {
     iosArm64()
     iosSimulatorArm64()
     jvmToolchain(21)
+    applyDefaultHierarchyTemplate()
+
     sourceSets {
+        val skiaMain by creating { dependsOn(commonMain.get()) }
+        val desktopMain by getting { dependsOn(skiaMain) }
+        val iosMain by getting { dependsOn(skiaMain) }
         commonMain.dependencies {
             api("org.jetbrains.compose.runtime:runtime:1.13.0")
             api("org.jetbrains.compose.ui:ui:1.13.0")
