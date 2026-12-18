@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.storage.StorageAndSessionsGateway
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -221,6 +222,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                 runCatching { document.discardUnsubmittedCopy() }
             }
         }
+    }
+    val storageAndSessions: StorageAndSessionsGateway by lazy {
+        StorageAndSessionsGateway(databaseDirectory) { fn -> td.send(fn) }
     }
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
