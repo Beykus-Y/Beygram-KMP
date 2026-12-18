@@ -37,7 +37,7 @@ fun VoiceRecorderWorkspaceBar(
     onSent: () -> Unit = {},
 ) {
     val root = voiceRouteRoot(gateway.voiceAccountRoot ?: return, chatId)
-    if (!enabled || chatId == 0L) return
+    if (!enabled || !supportsVoiceCapture || chatId == 0L) return
     key(gateway, root, chatId) {
         RecorderForRoute(chatId, gateway, root, modifier, labels, onSent)
     }
@@ -89,7 +89,7 @@ private fun RecorderForRoute(
                 scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     try {
                         gateway.sendVoiceNote(chatId, selected).fold(
-                            onSuccess = { onSent() },
+                            onSuccess = { if (live) onSent() },
                             onFailure = {
                                 if (it is VoiceSubmissionUnknown) {
                                     if (live) errorText = "Submission status unknown. Check the chat before trying again."

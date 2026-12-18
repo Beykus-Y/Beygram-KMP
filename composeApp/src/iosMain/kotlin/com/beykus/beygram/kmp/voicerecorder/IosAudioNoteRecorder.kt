@@ -40,3 +40,5 @@ actual fun rememberMicrophonePermissionState(): Pair<Boolean, () -> Unit> = fals
 
 internal actual fun ownedOpusDraft(root: String, path: String) = false
 internal actual fun discardOwnedDraft(root: String, path: String) = Unit
+
+internal actual val supportsVoiceCapture: Boolean get() = false

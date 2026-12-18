@@ -121,3 +121,5 @@ internal expect fun discardOwnedDraft(root: String, path: String)
 
 internal fun voiceRouteRoot(account: String, chatId: Long) = "$account/voice-routes/$chatId"
 internal class VoiceSubmissionUnknown : Exception("Submission status unknown; check the chat before recording again")
+
+internal expect val supportsVoiceCapture: Boolean

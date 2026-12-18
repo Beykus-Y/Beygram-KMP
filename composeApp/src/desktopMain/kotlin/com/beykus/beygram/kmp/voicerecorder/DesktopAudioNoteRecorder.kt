@@ -263,3 +263,5 @@ actual fun rememberPlatformVoiceRecorder(
 
 @Composable
 actual fun rememberMicrophonePermissionState(): Pair<Boolean, () -> Unit> = true to {}
+
+internal actual val supportsVoiceCapture: Boolean get() = true

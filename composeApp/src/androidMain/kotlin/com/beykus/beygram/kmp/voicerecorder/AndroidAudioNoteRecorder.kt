@@ -275,3 +275,5 @@ actual fun rememberMicrophonePermissionState(): Pair<Boolean, () -> Unit> {
     )
     return granted to { launcher.launch(Manifest.permission.RECORD_AUDIO) }
 }
+
+internal actual val supportsVoiceCapture: Boolean get() = Build.VERSION.SDK_INT >= 29
