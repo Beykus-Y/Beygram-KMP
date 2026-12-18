@@ -5,7 +5,9 @@ package com.beykus.beygram.kmp.ui
 internal fun avatarInitials(title: String): String = title.trim().split(Regex("\\s+")).take(2)
     .joinToString("") { firstInitialCluster(it).uppercase() }.ifBlank { "?" }
 
-internal fun firstInitialCluster(text: String): String {
+internal expect fun firstInitialCluster(text: String): String
+
+internal fun firstInitialClusterPortable(text: String): String {
     if (text.isEmpty()) return ""
     fun point(i: Int): Int {
         val high = text[i].code

@@ -8,11 +8,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 
-@Composable internal fun WorkspaceMessageMeta(message: UiMessage) {
+@Composable internal fun ColumnScope.WorkspaceMessageMeta(message: UiMessage) {
     val sent = message.outgoing && message.status == UiMessageStatus.Sent
     if (message.timeLabel.isBlank() && !sent) return
     val p = workspacePalette.current
-    Row(Modifier.fillMaxWidth().padding(top=3.dp), horizontalArrangement=Arrangement.End,
+    Row(Modifier.align(Alignment.End).padding(top=3.dp), horizontalArrangement=Arrangement.End,
         verticalAlignment = Alignment.CenterVertically) {
         if (message.timeLabel.isNotBlank()) Text(message.timeLabel,color=p.muted,
             style=MaterialTheme.typography.labelSmall)

@@ -5,3 +5,21 @@ Android and Windows/JVM show chat avatars (initials when not available), photo t
 TDLib requests are isolated to the application's own account storage, coalesced by file, and limited to four concurrent transfers. Automatic previews are low priority and capped at 2 MiB; explicit photos at 8 MiB, documents and audio at 32 MiB. Unknown sizes are still bounded by the native offset/limit and by local file length; decoder dimensions/pixel count are checked separately. Cancel or close stops the transfer once no consumer remains. The private cache contains no exported paths or links. Secret, protected, ephemeral and unverified media are not downloaded. In-flight views and cached grants are revoked when content is known to have changed, been deleted, or become inaccessible.
 
 CI installs/opens the ordinary app without an account. It additionally runs a typed TDLib protocol fixture and offline UI fixtures with generated images and download progress. This does not establish real catalogue/network performance, delivery or physical-device acceptance.
+
+
+### In-chat voice notes (Android and Desktop)
+
+Voice playback starts only from the Play button of an eligible message. No download on open,
+no shared/exported path, no new account/permission. The transfer remains bound to that
+message's current authorization, and loses the ability to load or play if access vanishes.
+One note at a time; when a note starts it pauses existing music, and opening another chat or
+the music route releases the note. Android audio-focus loss/background pauses without auto-resume.
+This build plays ordinary Ogg Opus mapping-0 notes (up to 2 MiB / two minutes). Desktop uses
+Concentus Opus (BSD 3-Clause) + the installed Java Sound mixer; it does not require VLC, FFmpeg or
+a downloaded executable. FFmpeg is only the provenance of the committed original test tone.
+No tested iOS voice backend: the existing unsupported-media behavior remains.
+
+Timeline pages request at most 51 native rows, deduplicate around the oldest stable key,
+and retain at most 250 messages without silently evicting the displayed newest end in order to
+load older ones. Status is marked Read only for server-accepted outgoing messages covered by
+TDLib's `lastReadOutboxMessageId`; this never sends a read action. The clock uses local time.

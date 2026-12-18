@@ -73,28 +73,28 @@ private class VoiceSession(private val deck: ChatVoicePlayer, private val scope:
             if (token != generation) return@launch
             try {
                 var ready = false
-                gateway.transferMedia(model).takeWhile { update ->
-                    if (token != generation) return@takeWhile false
-                    when (update) {
-                        is ChatMediaTransfer.Downloading -> true
+                gateway.transferMedia(model).collectLatest { result ->
+                    if (token != generation) return@collectLatest
+                    when (result) {
+                        is ChatMediaTransfer.Downloading -> Unit
                         is ChatMediaTransfer.Cached -> {
                             if (!ready) {
-                                val audio = checkNotNull(update.voiceBytes)
+                                val audio = checkNotNull(result.voiceBytes)
                                 require(audio.size in 1..VOICE_LIMIT)
                                 withTimeout(15_000) { deck.load(audio) }
                                 ensureActive()
-                                if (token != generation) return@takeWhile false
+                                if (token != generation) return@collectLatest
                                 pauseMusic()
                                 check(deck.resume())
                                 ready = true
                                 loaded = true
                                 update()
                             }
-                            true // Observe access loss as long as the note can still play.
+                            // Keep observing access loss as long as the note can still play.
                         }
-                        else -> { fail(); false }
+                        else -> fail()
                     }
-                }.collect()
+                }
             } catch (e: TimeoutCancellationException) { if (token == generation) fail() }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { if (token == generation) fail() }
