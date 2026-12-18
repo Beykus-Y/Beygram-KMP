@@ -1,5 +1,17 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.folders.ChatFolderLoadState
+import com.beykus.beygram.kmp.folders.ChatFoldersGateway
+import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
+import com.beykus.beygram.kmp.folders.ChatListFilterTarget
+import com.beykus.beygram.kmp.folders.FolderChatItem
+import com.beykus.beygram.kmp.folders.TdChatFoldersController
+import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
+import com.beykus.beygram.kmp.search.GlobalSearchChatItem
+import com.beykus.beygram.kmp.search.GlobalSearchFilter
+import com.beykus.beygram.kmp.search.GlobalSearchGateway
+import com.beykus.beygram.kmp.search.GlobalSearchPage
+import com.beykus.beygram.kmp.search.TdGlobalSearchController
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -8,7 +20,8 @@ import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram, ChatMediaGateway {
+class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) :
+    Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val td = TdClient.create(native, lifetime)
@@ -26,6 +39,8 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage) },
     )
+    private val foldersController = TdChatFoldersController(td, lifetime, ::rememberChat) { issued(it.avatarRef()) }
+    private val searchController = TdGlobalSearchController(td, ::rememberChat) { issued(it.avatarRef()) }
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
         td.authorizationState.value is AuthorizationStateReady &&
@@ -92,6 +107,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                     }
                     else -> Unit
                 }
+                foldersController.handleUpdate(update)
             }
         }
     }
@@ -222,6 +238,26 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             }
         }
     }
+    override val chatFolders: StateFlow<ChatFoldersSnapshot> get() = foldersController.chatFolders
+    override val activeChatList: StateFlow<ChatListFilterTarget> get() = foldersController.activeChatList
+    override val folderChats: StateFlow<Map<Int, List<FolderChatItem>>> get() = foldersController.folderChats
+    override val activeChats: StateFlow<List<FolderChatItem>> get() = foldersController.activeChats
+    override val folderLoadStates: StateFlow<Map<Int, ChatFolderLoadState>> get() = foldersController.folderLoadStates
+    override suspend fun selectChatList(target: ChatListFilterTarget) = foldersController.selectChatList(target)
+    override suspend fun loadMoreFolderChats(folderId: Int, limit: Int) = foldersController.loadMoreFolderChats(folderId, limit)
+    override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
+
+    override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
+        searchController.searchGlobalChats(query, limit)
+    override suspend fun searchGlobalPublicChats(query: String): Result<GlobalSearchPage<GlobalSearchChatItem>> =
+        searchController.searchGlobalPublicChats(query)
+    override suspend fun searchGlobalMessages(
+        query: String,
+        offset: String,
+        filter: GlobalSearchFilter,
+        limit: Int,
+    ): Result<GlobalMessageSearchPage> = searchController.searchGlobalMessages(query, offset, filter, limit)
+
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
