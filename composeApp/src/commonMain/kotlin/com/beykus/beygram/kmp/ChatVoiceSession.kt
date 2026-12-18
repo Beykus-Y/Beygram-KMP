@@ -19,7 +19,9 @@ internal interface ChatVoicePlayer {
 @Composable internal expect fun rememberChatVoicePlayer(): ChatVoicePlayer?
 internal val LocalChatPlaybackActive = staticCompositionLocalOf { true }
 internal val LocalPauseMusicForVoice = staticCompositionLocalOf<() -> Unit> { {} }
+internal val LocalResumeMusicAfterVoice = staticCompositionLocalOf<() -> Unit> { {} }
 internal val LocalChatAudioArbiter = staticCompositionLocalOf<ChatAudioArbiter?> { null }
+internal val LocalChatMediaBarSlot = compositionLocalOf<(@Composable () -> Unit)?> { null }
 
 /** Called on the composition dispatcher. A superseded chat cannot unregister the new one. */
 internal class ChatAudioArbiter {
@@ -30,38 +32,89 @@ internal class ChatAudioArbiter {
 }
 
 @Composable
-internal fun ChatVoiceScope(gateway: Telegram, chat: Long?, content: @Composable () -> Unit) {
+internal fun ChatVoiceScope(
+    gateway: Telegram,
+    chat: Long?,
+    chatTitle: String = "",
+    onJumpToMessage: (Long) -> Unit = {},
+    content: @Composable () -> Unit,
+) {
     val media = gateway as? ChatMediaGateway
     val enabled = LocalChatPlaybackActive.current
     val pauseMusic = LocalPauseMusicForVoice.current
+    val resumeMusic = LocalResumeMusicAfterVoice.current
     val arbiter = LocalChatAudioArbiter.current
-    val controls = if (media == null || chat == null || !enabled) null else key(gateway, chat) {
+    var playbackSpeed by remember(gateway, chat) { mutableStateOf(1f) }
+    val session = if (media == null || chat == null || !enabled) null else key(gateway, chat) {
         val player = rememberChatVoicePlayer()
         if (player == null) null else {
             val scope = rememberCoroutineScope()
-            val session = remember(player) { VoiceSession(player, scope, media) }
-            DisposableEffect(session, arbiter) {
-                arbiter?.attach(session, session::stop)
-                player.onForegroundLost(session::stop)
-                onDispose { player.onForegroundLost(null); arbiter?.detach(session); session.stop() }
+            val s = remember(player) { VoiceSession(player, scope, media, onReleaseFocus = resumeMusic) }
+            DisposableEffect(s, arbiter) {
+                arbiter?.attach(s, s::stopForMusic)
+                player.onForegroundLost(s::stop)
+                onDispose { player.onForegroundLost(null); arbiter?.detach(s); s.stop() }
             }
-            LaunchedEffect(session, session.state.playing) {
-                while (session.state.playing) { delay(120); session.tick() }
+            LaunchedEffect(s, s.state.playing) {
+                while (s.state.playing) { delay(120); s.tick() }
             }
-            UiVoiceControls(session.active, session.state) { ref ->
-                if (ref.chat == chat && ref.message != null) {
-                    val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.Voice, ref.bytes,
-                        ref.width, ref.height, ref.allowed, ref.message, ref.revision)
-                    session.toggle(ref, model, pauseMusic)
-                }
+            s
+        }
+    }
+    val controls = session?.let { s ->
+        UiVoiceControls(s.active, s.state) { ref ->
+            if (ref.chat == chat && ref.message != null) {
+                val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.Voice, ref.bytes,
+                    ref.width, ref.height, ref.allowed, ref.message, ref.revision)
+                s.toggle(ref, model, pauseMusic)
             }
         }
     }
-    CompositionLocalProvider(LocalChatVoiceControls provides controls, content = content)
+    val activeVoice = session?.active
+    val mediaBarSlot: (@Composable () -> Unit)? = if (session != null && activeVoice != null && activeVoice.message != null) {
+        {
+            SlimChatMediaBar(
+                state = UiChatMediaBarState(
+                    messageId = activeVoice.message!!,
+                    senderName = chatTitle.ifBlank { "Чат" },
+                    kind = ChatMediaBarKind.Voice,
+                    playing = session.state.playing,
+                    positionMs = session.state.positionMs,
+                    durationMs = session.state.durationMs,
+                    speed = playbackSpeed,
+                ),
+                onTogglePlay = {
+                    val model = ChatMediaRef(
+                        activeVoice.chat, activeVoice.file, ChatMediaKind.Voice, activeVoice.bytes,
+                        activeVoice.width, activeVoice.height, activeVoice.allowed, activeVoice.message, activeVoice.revision,
+                    )
+                    session.toggle(activeVoice, model, pauseMusic)
+                },
+                onCycleSpeed = {
+                    playbackSpeed = when {
+                        playbackSpeed < 1.4f -> 1.5f
+                        playbackSpeed < 1.9f -> 2f
+                        else -> 1f
+                    }
+                },
+                onJumpToMessage = onJumpToMessage,
+                onClose = { session.stop() },
+            )
+        }
+    } else null
+    CompositionLocalProvider(
+        LocalChatVoiceControls provides controls,
+        LocalChatMediaBarSlot provides mediaBarSlot,
+        content = content,
+    )
 }
 
-internal class VoiceSession(private val deck: ChatVoicePlayer, private val scope: CoroutineScope,
-    private val gateway: ChatMediaGateway) {
+internal class VoiceSession(
+    private val deck: ChatVoicePlayer,
+    private val scope: CoroutineScope,
+    private val gateway: ChatMediaGateway,
+    private val onReleaseFocus: () -> Unit = {},
+) {
     var active by mutableStateOf<UiMediaRef?>(null)
         private set
     var state by mutableStateOf(UiVoiceState())
@@ -79,7 +132,7 @@ internal class VoiceSession(private val deck: ChatVoicePlayer, private val scope
         if (ref == active && state.loading) { stop(); return }
         if (ref == active && loaded) {
             if (state.playing) {
-                try { deck.pause(); update() } catch (_: Exception) { fail() }
+                try { deck.pause(); update(); onReleaseFocus() } catch (_: Exception) { fail() }
             } else {
                 val token = generation
                 state = state.copy(loading = true)
@@ -137,9 +190,14 @@ internal class VoiceSession(private val deck: ChatVoicePlayer, private val scope
     private fun update() {
         val ref = checkNotNull(currentRef)
         if (!gateway.voiceStillAllowed(ref)) { fail(); return }
+        val wasPlaying = state.playing
         val sample = deck.snapshot()
-        state = UiVoiceState(playing = sample.playing || sample.starting,
+        val nowPlaying = sample.playing || sample.starting
+        state = UiVoiceState(playing = nowPlaying,
             positionMs = sample.positionMs, durationMs = sample.durationMs)
+        if (wasPlaying && !nowPlaying && sample.durationMs > 0L && sample.positionMs >= sample.durationMs) {
+            onReleaseFocus()
+        }
         if (sample.playing && sample.positionMs > 0 && !announced) {
             announced = true
             mark = scope.launch {
@@ -155,8 +213,16 @@ internal class VoiceSession(private val deck: ChatVoicePlayer, private val scope
         generation++
         loaded = false; checking?.cancel(); mark?.cancel(); transfer?.cancel(); deck.clear()
         state = UiVoiceState(error = true)
+        onReleaseFocus()
+    }
+    fun stopForMusic() {
+        stopInternal(releaseFocus = false)
     }
     fun stop() {
+        stopInternal(releaseFocus = true)
+    }
+    private fun stopInternal(releaseFocus: Boolean) {
+        val hadActive = active != null || loaded || state.playing
         generation++
         transfer?.cancel(); transfer = null
         checking?.cancel(); checking = null
@@ -165,5 +231,6 @@ internal class VoiceSession(private val deck: ChatVoicePlayer, private val scope
         deck.clear()
         active = null
         state = UiVoiceState()
+        if (releaseFocus && hadActive) onReleaseFocus()
     }
 }

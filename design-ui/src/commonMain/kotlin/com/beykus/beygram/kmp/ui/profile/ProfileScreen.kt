@@ -23,7 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
+import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
+import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -149,19 +150,29 @@ fun ProfileScreen(
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
-    val clipboard = LocalClipboardManager.current
+    val safeCopy = rememberSafeClipboardCopy()
     val scope = rememberCoroutineScope()
     var copiedKey by remember(profile.chatId) { mutableStateOf<String?>(null) }
+    var copyError by remember(profile.chatId) { mutableStateOf<String?>(null) }
     var mediaOpen by remember(profile.chatId) { mutableStateOf(false) }
     var activeTab by remember(profile.chatId) { mutableStateOf(selectedTab) }
     var fullPhotoRef by remember(profile.chatId) { mutableStateOf<UiMediaRef?>(null) }
 
     fun copyValue(key: String, value: String) {
-        clipboard.setText(AnnotatedString(value))
-        copiedKey = key
-        scope.launch {
-            delay(1500)
-            if (copiedKey == key) copiedKey = null
+        if (safeCopy(value)) {
+            copiedKey = key
+            copyError = null
+            scope.launch {
+                delay(1500)
+                if (copiedKey == key) copiedKey = null
+            }
+        } else {
+            copiedKey = null
+            copyError = CLIPBOARD_BUSY_MESSAGE
+            scope.launch {
+                delay(2200)
+                if (copyError == CLIPBOARD_BUSY_MESSAGE) copyError = null
+            }
         }
     }
 
@@ -191,6 +202,14 @@ fun ProfileScreen(
                 size = 32.dp,
                 glyphSize = 15.dp,
                 tooltip = "Закрыть",
+            )
+        }
+        copyError?.let { msg ->
+            Text(
+                msg,
+                color = p.muted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
             )
         }
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))

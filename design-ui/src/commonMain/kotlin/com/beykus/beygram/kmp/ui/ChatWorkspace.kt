@@ -88,6 +88,9 @@ fun ChatWorkspace(
     val railTop = hooks.folderRailTopSlot ?: localChrome.railTop
     val railBottom = hooks.folderRailBottomSlot ?: localChrome.railBottom
     val chatTopPlayer = hooks.chatTopPlayerSlot ?: localChrome.chatTopPlayer
+    val chatListBottomDock = localChrome.chatListBottomDock
+    val activeRightPanel = hooks.rightInspectorSlot ?: localChrome.rightPanel
+    val activeRightWidth = if (hooks.rightInspectorSlot != null) DesktopMetrics.inspectorWidth else localChrome.rightPanelWidth
     val hasRail = hooks.folderRailSlot != null || railTop != null || railBottom != null
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -96,7 +99,7 @@ fun ChatWorkspace(
         val split = isTwoPane(maxWidth.value)
         val gap = geometry.panelGap
         val panelShape = RoundedCornerShape(geometry.panelRadius)
-        val listWidth = if (hooks.rightInspectorSlot != null) 300.dp else DesktopMetrics.chatListWidth
+        val listWidth = if (activeRightPanel != null) 300.dp else DesktopMetrics.chatListWidth
         Column(Modifier.fillMaxSize().padding(if (gap > 0.dp) gap else 0.dp)) {
             state.errorText?.let {
                 Text(
@@ -127,23 +130,28 @@ fun ChatWorkspace(
                 }
                 if (split || state.selectedChatId == null) {
                     val baseModifier = if (split) Modifier.width(listWidth) else Modifier.weight(1f)
-                    Box(
+                    Column(
                         baseModifier.fillMaxHeight().then(
                             if (gap > 0.dp) Modifier.workspaceSurface(panelShape, p.panel, elevated = true)
                             else Modifier.background(p.panel),
                         ),
                     ) {
-                        val override = hooks.chatListOverride
-                        if (override != null) override(Modifier.fillMaxSize())
-                        else ChatList(
-                            state = state,
-                            open = actions.openChat,
-                            loadMore = actions.loadMoreChats,
-                            labels = labels,
-                            modifier = Modifier.fillMaxSize(),
-                            hooks = hooks,
-                            showFolderTabs = !hasRail,
-                        )
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            val override = hooks.chatListOverride
+                            if (override != null) override(Modifier.fillMaxSize())
+                            else ChatList(
+                                state = state,
+                                open = actions.openChat,
+                                loadMore = actions.loadMoreChats,
+                                labels = labels,
+                                modifier = Modifier.fillMaxSize(),
+                                hooks = hooks,
+                                showFolderTabs = !hasRail,
+                            )
+                        }
+                        if (chatListBottomDock != null) {
+                            chatListBottomDock.invoke()
+                        }
                     }
                     if (split && gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
                 }
@@ -177,10 +185,10 @@ fun ChatWorkspace(
                             }
                         }
                     }
-                    if (hooks.rightInspectorSlot != null) {
+                    if (activeRightPanel != null) {
                         if (gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
-                        Box(Modifier.width(DesktopMetrics.inspectorWidth).fillMaxHeight()) {
-                            hooks.rightInspectorSlot.invoke()
+                        Box(Modifier.width(activeRightWidth).fillMaxHeight()) {
+                            activeRightPanel.invoke()
                         }
                     }
                 } else {

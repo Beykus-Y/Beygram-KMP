@@ -45,7 +45,8 @@ internal data class QueueTrack(
     val bgMixEligible: Boolean = media is MusicMedia.Local,
     val resolve: (suspend () -> MusicMedia?)? = null,
 ) {
-    suspend fun resolveMedia(): MusicMedia? = media ?: resolve?.invoke()
+    suspend fun resolveMedia(forceFresh: Boolean = false): MusicMedia? =
+        if (forceFresh) (resolve?.invoke() ?: media) else (media ?: resolve?.invoke())
 }
 
 internal class MusicSession(
@@ -54,6 +55,7 @@ internal class MusicSession(
     private val beforePlayback: () -> Unit = {},
     private val onLikeChanged: ((QueueTrack, Boolean) -> Unit)? = null,
     private val bgMixEngine: BgMixEngine? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     var title by mutableStateOf("")
     var artist by mutableStateOf("")
@@ -95,7 +97,15 @@ internal class MusicSession(
     private val likedKeys = mutableSetOf<String>()
     private var bgMixAttemptedKey: String? = null
     private var preparation: Job? = null
+    private var seekJob: Job? = null
     private var generation = 0L
+    private var handledEndGeneration = -1L
+    private var reconnectAttempts = 0
+    private var lastKnownPositionMs = 0L
+    private var lastKnownDurationMs = 0L
+    private var resumeAfterVoiceFlag = false
+    private var retiringFromStop = false
+    val playbackGeneration: Long get() = generation
 
     val available get() = deck != null
     val streamSupported get() = deck?.supportsCatalogStreams == true
@@ -104,7 +114,9 @@ internal class MusicSession(
     val currentTrack: QueueTrack? get() = queue.getOrNull(queueIndex)
     val ended: Boolean
         get() = status.durationMs > 0L && !status.playing && !status.starting &&
-            status.positionMs >= status.durationMs && !busy && error.isEmpty()
+            !status.earlyEof &&
+            (status.endedNaturally || (status.positionMs >= status.durationMs && !isEarlyStreamEof(status.positionMs, status.durationMs))) &&
+            !busy && error.isEmpty()
     val hasNext: Boolean
         get() {
             if (queue.size <= 1 || orderPos !in order.indices) return false
@@ -139,7 +151,7 @@ internal class MusicSession(
     }
 
     fun playQueue(tracks: List<QueueTrack>, startIndex: Int = 0) {
-        if (deck == null || busy || tracks.isEmpty()) return
+        if (deck == null || retiringFromStop || tracks.isEmpty()) return
         val normalized = tracks.mapIndexed { index, track ->
             if (track.key.isBlank()) track.copy(key = "q-$index-${track.title}") else track
         }
@@ -155,56 +167,126 @@ internal class MusicSession(
         beginTrack(normalized[start], autoplay = true)
     }
 
-    private fun beginTrack(track: QueueTrack, autoplay: Boolean = true) {
+    private fun beginTrack(track: QueueTrack, autoplay: Boolean = true, resumeFromMs: Long = 0L, isReconnect: Boolean = false) {
         val output = deck ?: return
-        if (busy) return
+        if (retiringFromStop) return
         val active = ++generation
+        preparation?.cancel()
+        seekJob?.cancel()
+        if (!isReconnect) {
+            reconnectAttempts = 0
+            lastKnownPositionMs = 0L
+            lastKnownDurationMs = track.durationMs ?: 0L
+            resumeAfterVoiceFlag = false
+        }
         busy = true; advancing = false; error = ""; seeking = false
         title = track.title
         artist = track.artist
         artworkUrl = track.artworkUrl
-        status = DeckState(0, 0, false)
+        status = DeckState(resumeFromMs, track.durationMs ?: lastKnownDurationMs, false, starting = true)
         liked = track.key in likedKeys
-        resetBgMixForTrack()
+        if (!isReconnect) resetBgMixForTrack()
         preparation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val media = withTimeout(25_000) { track.resolveMedia() }
-                    ?: throw IllegalStateException("No playable source")
+                val media = if (!isReconnect && track.media != null) {
+                    track.media
+                } else {
+                    withTimeout(25_000) {
+                        withContext(ioDispatcher) { track.resolveMedia(forceFresh = isReconnect) }
+                    }
+                } ?: throw IllegalStateException("No playable source")
+                if (generation != active) return@launch
                 withTimeout(25_000) { output.load(media) }
+                if (generation != active) return@launch
+                if (resumeFromMs > 1_000L && output.supportsSeek) {
+                    runCatching { withTimeout(15_000) { output.seekTo(resumeFromMs) } }
+                }
+                if (generation != active) return@launch
                 beforePlayback()
                 if (autoplay) output.resume()
+                if (generation != active) return@launch
                 status = output.snapshot()
+                if (status.durationMs > 0L) lastKnownDurationMs = status.durationMs
                 advancing = status.playing || status.starting
             } catch (_: TimeoutCancellationException) {
-                output.clear(); error = "Audio preparation timed out. Try again."
+                if (generation == active) {
+                    output.clear()
+                    error = "Превышено время ожидания загрузки аудио. Попробуйте снова."
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                output.clear(); error = "Could not play this audio. Check the output device or choose a supported file."
+                if (generation == active) {
+                    output.clear()
+                    error = if (isReconnect) {
+                        "Поток прервался и не удалось переподключиться. Нажмите Воспроизвести."
+                    } else {
+                        "Could not play this audio. Check the output device or choose a supported file."
+                    }
+                }
             } finally {
-                // If Stop cancelled a pending native load, retire its output before admitting a new load.
-                if (generation != active) output.clear()
-                busy = false
-                if (generation == active) updateBgMixState()
+                if (generation != active && retiringFromStop) {
+                    output.clear()
+                    retiringFromStop = false
+                    busy = false
+                } else if (generation == active) {
+                    busy = false
+                    updateBgMixState()
+                }
             }
         }
     }
 
     fun tick() {
         if (busy || title.isBlank() || error.isNotEmpty()) return
+        val active = generation
         val wasAdvancing = advancing
-        try {
-            status = deck?.snapshot() ?: return
-            advancing = status.playing || status.starting
+        val snap: DeckState = try {
+            deck?.snapshot() ?: return
         } catch (_: Exception) {
-            advancing = false; deck?.clear(); status = DeckState(0, 0, false)
+            if (generation != active) return
+            val track = currentTrack
+            val dur = lastKnownDurationMs.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+            if (wasAdvancing && track != null && isEarlyStreamEof(lastKnownPositionMs, dur) && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+                reconnectAttempts++
+                beginTrack(track, autoplay = true, resumeFromMs = lastKnownPositionMs, isReconnect = true)
+                return
+            }
+            advancing = false; deck?.clear(); status = DeckState(lastKnownPositionMs, dur, false)
             error = "Audio output stopped."
             updateBgMixState()
             return
         }
-        if (wasAdvancing && !status.playing && !status.starting && status.durationMs > 0L &&
-            status.positionMs >= status.durationMs && !busy && error.isEmpty()
+        if (generation != active) return
+        status = snap
+        if (snap.positionMs > 0L) lastKnownPositionMs = snap.positionMs
+        if (snap.durationMs > 0L) lastKnownDurationMs = snap.durationMs
+        advancing = snap.playing || snap.starting
+
+        val effectiveDuration = snap.durationMs.takeIf { it > 0L } ?: currentTrack?.durationMs ?: lastKnownDurationMs
+        val droppedEarly = snap.earlyEof || (
+            wasAdvancing && !snap.playing && !snap.starting && isEarlyStreamEof(snap.positionMs, effectiveDuration)
+        )
+        if (droppedEarly) {
+            val track = currentTrack
+            if (track != null && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+                reconnectAttempts++
+                beginTrack(track, autoplay = true, resumeFromMs = snap.positionMs, isReconnect = true)
+                return
+            }
+            advancing = false
+            deck?.pause()
+            error = "Поток прервался (${playerClock(snap.positionMs)} / ${playerClock(effectiveDuration)}). Нажмите Воспроизвести."
+            updateBgMixState()
+            return
+        }
+
+        val endThreshold = if (effectiveDuration > 10_000L) effectiveDuration - 1_500L else effectiveDuration
+        if (wasAdvancing && !snap.playing && !snap.starting && effectiveDuration > 0L &&
+            (snap.endedNaturally || snap.positionMs >= endThreshold) &&
+            !busy && error.isEmpty() && handledEndGeneration != active
         ) {
+            handledEndGeneration = active
             handleTrackEnded()
             return
         }
@@ -234,7 +316,7 @@ internal class MusicSession(
     }
 
     fun next() {
-        if (busy || queue.isEmpty()) return
+        if (queue.isEmpty()) return
         if (queue.size <= 1) {
             if (repeatMode != PlaybackRepeatMode.Off || ended) {
                 currentTrack?.let { beginTrack(it, autoplay = true) }
@@ -260,7 +342,7 @@ internal class MusicSession(
     }
 
     fun previous() {
-        if (busy || queue.isEmpty()) return
+        if (queue.isEmpty()) return
         val current = currentTrack ?: return
         if (status.positionMs >= 3_000L) {
             if (supportsSeek) { seekTo(0L); return }
@@ -284,7 +366,7 @@ internal class MusicSession(
     }
 
     fun playAt(index: Int) {
-        if (busy || index !in queue.indices) return
+        if (index !in queue.indices) return
         val existingPos = order.indexOf(index)
         if (existingPos >= 0) {
             queueIndex = index
@@ -298,13 +380,21 @@ internal class MusicSession(
     }
 
     fun toggle() {
-        if (busy || error.isNotEmpty()) return
+        if (busy) return
+        if (error.isNotEmpty()) {
+            val track = currentTrack ?: return
+            beginTrack(track, autoplay = true, resumeFromMs = lastKnownPositionMs, isReconnect = true)
+            return
+        }
         try {
             val output = deck ?: return
             if (output.snapshot().playing) {
+                resumeAfterVoiceFlag = false
+                advancing = false
                 output.pause()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.pause() } }
             } else {
+                resumeAfterVoiceFlag = false
                 beforePlayback(); output.resume()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.play() } }
             }
@@ -321,8 +411,9 @@ internal class MusicSession(
         val duration = status.durationMs
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         seeking = true
+        seekJob?.cancel()
         val active = generation
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        seekJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val ok = withTimeout(25_000) { output.seekTo(target) }
                 if (generation == active) {
@@ -399,18 +490,44 @@ internal class MusicSession(
         if (busy) { stop(); return }
         if (title.isNotBlank() && error.isBlank()) {
             try {
-                deck?.pause()
-                if (bgMixActive) scope.launch { runCatching { bgMixEngine?.pause() } }
-                tick()
+                val wasPlaying = deck?.snapshot()?.playing == true || status.playing || status.starting
+                if (wasPlaying) {
+                    resumeAfterVoiceFlag = true
+                    deck?.pause()
+                    if (bgMixActive) scope.launch { runCatching { bgMixEngine?.pause() } }
+                    tick()
+                }
             } catch (_: Exception) {
                 advancing = false; error = "Audio output is unavailable."
             }
         }
     }
 
+    fun resumeAfterVoice() {
+        if (!resumeAfterVoiceFlag) return
+        resumeAfterVoiceFlag = false
+        if (busy || title.isBlank() || error.isNotEmpty()) return
+        try {
+            val output = deck ?: return
+            if (!output.snapshot().playing) {
+                beforePlayback()
+                output.resume()
+                if (bgMixActive) scope.launch { runCatching { bgMixEngine?.play() } }
+                tick()
+            }
+        } catch (_: Exception) {
+            advancing = false; error = "Audio output is unavailable."
+        }
+    }
+
     fun stop() {
         ++generation
         val running = preparation
+        seekJob?.cancel()
+        resumeAfterVoiceFlag = false
+        reconnectAttempts = 0
+        lastKnownPositionMs = 0L
+        lastKnownDurationMs = 0L
         advancing = false; seeking = false; title = ""; artist = ""; artworkUrl = null
         status = DeckState(0, 0, false); error = ""
         queue = emptyList(); queueIndex = -1; order = emptyList(); orderPos = -1; liked = false
@@ -418,11 +535,18 @@ internal class MusicSession(
         bgMixAttemptedKey = null; bgMixBlockReason = BgMixHandoverBlockReason.Disabled
         if (bgMixEngine != null) scope.launch { runCatching { bgMixEngine.close() } }
         if (running != null && !running.isCompleted) {
+            retiringFromStop = true
             busy = true
-            running.cancel() // its finally runs on the owning dispatcher and opens the gate
+            running.cancel()
         } else {
-            deck?.clear(); busy = false
+            retiringFromStop = false
+            deck?.clear()
+            busy = false
         }
+    }
+
+    companion object {
+        internal const val MAX_RECONNECT_ATTEMPTS = 2
     }
 
     private fun resetBgMixForTrack() {
@@ -510,6 +634,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     drawerProfile: DesktopDrawerProfile? = null,
     onOpenSaved: (() -> Unit)? = null,
     onOpenContacts: (() -> Unit)? = null,
+    onPlayerPanelOpened: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
@@ -517,7 +642,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
         background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
         Surface(color=c.background, contentColor=c.onBackground) {
-            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,content)
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,content)
         }
     }
 }
@@ -528,6 +653,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     drawerProfile: DesktopDrawerProfile?,
     onOpenSaved: (() -> Unit)?,
     onOpenContacts: (() -> Unit)?,
+    onPlayerPanelOpened: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -536,13 +662,19 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val arbiter=remember { ChatAudioArbiter() }
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
     var music by remember(sessionKey) { mutableStateOf(false) }
+    var playerSidePanelOpen by remember(sessionKey) { mutableStateOf(false) }
     var playerExpanded by remember(sessionKey) { mutableStateOf(false) }
     var drawerOpen by remember(sessionKey) { mutableStateOf(false) }
     val nightToggle = LocalAppearanceNightToggle.current
     val darkTheme = p.background.luminance() < 0.5f
     DisposableEffect(s,sessionKey) { onDispose { s.stop() } }
     LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
-    LaunchedEffect(s.title) { if (s.title.isBlank()) playerExpanded = false }
+    LaunchedEffect(s.title) {
+        if (s.title.isBlank()) {
+            playerSidePanelOpen = false
+            playerExpanded = false
+        }
+    }
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
     val railTop: (@Composable () -> Unit)? = if (openSettings != null) {
@@ -593,13 +725,35 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             }
         }
     }
-    val chatTopPlayer: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
-        { MiniMusicPlayer(s, onExpand = { playerExpanded = true }) }
+    val chatListBottomDock: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
+        {
+            ChatListMusicDock(
+                session = s,
+                panelOpen = playerSidePanelOpen,
+                onTogglePanel = {
+                    val next = !playerSidePanelOpen
+                    playerSidePanelOpen = next
+                    if (next) onPlayerPanelOpened?.invoke()
+                },
+            )
+        }
+    } else null
+    val rightPlayerPanel: (@Composable () -> Unit)? = if (playerSidePanelOpen && s.title.isNotBlank()) {
+        {
+            DesktopPlayerSidePanel(
+                session = s,
+                onExpandFocus = { playerExpanded = true },
+                onClose = { playerSidePanelOpen = false },
+            )
+        }
     } else null
     val desktopSlots = DesktopChromeSlots(
         railTop = railTop,
         railBottom = railBottom,
-        chatTopPlayer = chatTopPlayer,
+        chatTopPlayer = null,
+        chatListBottomDock = chatListBottomDock,
+        rightPanel = rightPlayerPanel,
+        rightPanelWidth = 380.dp,
     )
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -612,6 +766,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     LocalDesktopChrome provides desktopSlots,
                     LocalChatPlaybackActive provides !music,
                     LocalPauseMusicForVoice provides s::pauseForVoice,
+                    LocalResumeMusicAfterVoice provides s::resumeAfterVoice,
                     LocalChatAudioArbiter provides arbiter,
                     content = content,
                 )

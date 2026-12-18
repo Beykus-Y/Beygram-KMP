@@ -34,12 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -48,6 +46,8 @@ import com.beykus.beygram.kmp.music.lyrics.LyricsDocument
 import com.beykus.beygram.kmp.music.lyrics.LyricsLine
 import com.beykus.beygram.kmp.music.lyrics.LyricsLoadState
 import com.beykus.beygram.kmp.music.lyrics.LyricsMode
+import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
+import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
@@ -69,12 +69,14 @@ fun LyricsPanel(
 ) {
     val p = workspaceColors()
     val geometry = workspaceGeometry()
-    val clipboard = LocalClipboardManager.current
+    val safeCopy = rememberSafeClipboardCopy()
     var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1_800)
+    var copyError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copied, copyError) {
+        if (copied || copyError != null) {
+            delay(2_200)
             copied = false
+            copyError = null
         }
     }
     val copyText = remember(state) {
@@ -105,8 +107,13 @@ fun LyricsPanel(
             if (copyText != null) {
                 TextButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(copyText))
-                        copied = true
+                        if (safeCopy(copyText)) {
+                            copied = true
+                            copyError = null
+                        } else {
+                            copied = false
+                            copyError = CLIPBOARD_BUSY_MESSAGE
+                        }
                     },
                     modifier = Modifier.testTag("lyricsCopy"),
                 ) {
@@ -118,6 +125,14 @@ fun LyricsPanel(
                     )
                 }
             }
+        }
+        copyError?.let { msg ->
+            Text(
+                msg,
+                color = p.muted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("lyricsCopyError"),
+            )
         }
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         Box(Modifier.fillMaxSize()) {
