@@ -48,8 +48,12 @@ class ChatMediaAppAndroidTest {
         runOnIdle { check(4 in gateway.requests && 5 !in gateway.requests) }
     }
 }
-private class ${className} : Telegram, ChatMediaGateway {
-    private val picture:ByteArray = ${png}
+private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
+    private val picture:ByteArray = ByteArrayOutputStream().also { out ->
+        val bitmap=Bitmap.createBitmap(80,60,Bitmap.Config.ARGB_8888)
+        try { bitmap.eraseColor(android.graphics.Color.rgb(40,72,155)); bitmap.compress(Bitmap.CompressFormat.PNG,100,out) }
+        finally { bitmap.recycle() }
+    }.toByteArray()
     private fun ref(id:Int,kind:ChatMediaKind,allowed:Boolean=true) = ChatMediaRef(42,id,kind,100,80,60,allowed)
     private val avatar = ref(1,ChatMediaKind.Avatar)
     private val full = ref(2,ChatMediaKind.Photo)
