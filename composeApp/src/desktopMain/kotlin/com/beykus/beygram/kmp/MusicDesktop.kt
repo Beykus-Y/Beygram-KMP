@@ -12,9 +12,20 @@ import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
 internal actual fun newMusicHttpEngine(): HttpClientEngine? = CIO.create()
+internal class JvmStartGate(private val now:()->Long = System::nanoTime) {
+    private var requested: Long? = null
+    fun start() { requested=now() }
+    fun reset() { requested=null }
+    fun waiting(running:Boolean,ended:Boolean):Boolean {
+        if(running||ended) reset()
+        val at=requested ?: return false
+        check(now()-at<4_000_000_000L) { "Mixer did not start" }
+        return true
+    }
+}
 internal class JvmMusicDeck : MusicDeck {
     private var clip: Clip? = null
-    private var requestedAt=0L
+    private val startup=JvmStartGate()
     override val supportsCatalogStreams = false
     override suspend fun load(media: MusicMedia) {
         require(media !is MusicMedia.Stream) { "HLS decoding isn't available on this desktop backend" }
@@ -41,15 +52,14 @@ internal class JvmMusicDeck : MusicDeck {
             pending = null
         } finally { pending?.close() }
     }
-    override fun resume() { clip?.let { if(it.framePosition >= it.frameLength) it.framePosition=0; requestedAt=System.nanoTime(); it.start() } }
-    override fun pause() { requestedAt=0;clip?.stop() }
+    override fun resume() { clip?.let { if(it.framePosition >= it.frameLength) it.framePosition=0; startup.start(); it.start() } }
+    override fun pause() { startup.reset();clip?.stop() }
     override fun snapshot() = clip?.let {
         val active=it.isRunning
-        if(active||it.framePosition>=it.frameLength) requestedAt=0
-        check(requestedAt==0L || System.nanoTime()-requestedAt<4_000_000_000L) { "Mixer did not start" }
-        DeckState(it.microsecondPosition/1000,it.microsecondLength/1000,active,requestedAt!=0L)
+        DeckState(it.microsecondPosition/1000,it.microsecondLength/1000,active,
+            startup.waiting(active,it.framePosition>=it.frameLength))
     } ?: DeckState(0,0,false)
-    override fun clear() { requestedAt=0;clip?.close(); clip = null }
+    override fun clear() { startup.reset();clip?.close(); clip = null }
 }
 @Composable internal actual fun rememberMusicDeck(): MusicDeck? = remember { WindowsVlcDeck.open() ?: JvmMusicDeck() }
 @Composable internal actual fun rememberAudioPicker(onAudio: (String, MusicMedia.Local) -> Unit): (() -> Unit)? {

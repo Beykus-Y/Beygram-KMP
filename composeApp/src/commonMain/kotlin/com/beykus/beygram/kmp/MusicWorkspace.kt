@@ -61,7 +61,7 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
             val output=deck ?: return
             if(output.snapshot().playing) output.pause() else output.resume()
             tick()
-        } catch (_: Exception) { error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
+        } catch (_: Exception) { advancing=false; error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
     }
     fun stop() {
         ++generation
@@ -116,7 +116,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),
                         modifier=Modifier.testTag("musicClock"),style=MaterialTheme.typography.caption,maxLines=1)
                 } }
-                if(s.error.isBlank()) TextButton(onClick=s::toggle,enabled=!s.busy) { Text(if(s.busy) "Loading…" else if(s.status.playing) "Pause" else "Resume") }
+                if(s.error.isBlank()) TextButton(onClick=s::toggle,enabled=!s.busy&&!s.status.starting) { Text(if(s.busy||s.status.starting) "Loading…" else if(s.status.playing) "Pause" else "Resume") }
                 TextButton(onClick=s::stop) { Text("Close") }
             }
         }

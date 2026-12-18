@@ -31,15 +31,15 @@ class MobileAppTest {
         onNodeWithText("Back to BeyGram").performClick()
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
         onNodeWithText("Pause").performClick()
-        val paused = onNodeWithTag("musicClock").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+        val paused = onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
         Thread.sleep(1300)
         onNodeWithText(paused).assertIsDisplayed()
         onNodeWithText("Resume").performClick()
         waitUntil(10_000) {
-            onNodeWithTag("musicClock").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
+            onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
         }
         onNodeWithText("Close").performClick()
-        onNodeWithTag("musicClock").assertDoesNotExist()
+        onNodeWithTag("musicClock",useUnmergedTree=true).assertDoesNotExist()
     }
 
     @Test fun launcherWorkspaceOpensChatAndUsesExplicitSend(): Unit = with(compose) {

@@ -32,6 +32,23 @@ class MusicSessionTest {
         session.play("B","",MusicMedia.Demo)
         assertEquals(2,deck.loads); assertEquals("B",session.title); assertEquals(1,deck.cleared)
     }
+    @Test fun toggleFailureRetiresPollingAndOutput() = runTest {
+        val deck=object: MusicDeck {
+            override val supportsCatalogStreams=false
+            override suspend fun load(media:MusicMedia) {}
+            override fun resume() {}
+            override fun pause() { error("fixture output disconnected") }
+            override fun snapshot()=DeckState(240,1000,true)
+            override fun clear() {}
+        }
+        val s=MusicSession(deck,this)
+        s.play("Fixture","",MusicMedia.Demo)
+        assertTrue(s.advancing)
+        s.toggle()
+        assertFalse(s.advancing)
+        assertTrue(s.error.isNotEmpty())
+    }
+
     @Test fun gatedLyricsNeverTreatsAuthenticationAsPublicEvidence() {
         val track=Track(TrackId(Provider.SOUNDCLOUD,"1"),"title","artist")
         assertNull(track.publicLyricsIdentity())

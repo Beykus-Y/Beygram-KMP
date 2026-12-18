@@ -29,6 +29,8 @@ jobs:
           pactl set-default-sink music_test
           printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > "$HOME/.asoundrc"
           pactl list short sinks
+      - name: Verify provider parsing and privacy fixtures
+        run: ./gradlew :music-core:desktopTest
       - name: Exercise actual JVM Clip from Compose, pause in chat, resume
         env: { BEYGRAM_MUSIC_SOUND_PROOF: '1', BEYGRAM_MUSIC_EVIDENCE: '${{ github.workspace }}/music-desktop.png' }
         run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests '*DesktopAppTest.nativeAudioMiniPlayerSurvivesReturningToChat' --stacktrace
@@ -95,6 +97,16 @@ jobs:
         shell: pwsh
         env: { BEYGRAM_HLS_DIR: '${{ runner.temp }}/audio-hls', BEYGRAM_WINDOWS_HLS_PROOF: '1', BEYGRAM_MUSIC_SOUND_PROOF: '1', BEYGRAM_MUSIC_EVIDENCE: '${{ github.workspace }}/music-windows.png' }
         run: .\gradlew.bat :composeApp:desktopTest --tests '*MusicWindowsTest*' --tests '*DesktopAppTest.nativeAudioMiniPlayerSurvivesReturningToChat' --stacktrace
+      - name: Show counts and native PCM outcome from synthetic fixtures
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem composeApp/build/test-results/desktopTest -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue | ForEach-Object {
+            $report = [xml](Get-Content $_.FullName -Raw)
+            Write-Host "$($report.testsuite.name) tests=$($report.testsuite.tests) skipped=$($report.testsuite.skipped) failed=$($report.testsuite.failures)"
+            Write-Host $report.testsuite.'system-out'
+            $report.testsuite.testcase.failure | ForEach-Object { if ($_) { Write-Host $_.message } }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: windows-audio-proof, path: "music-windows.png\ncomposeApp/build/test-results/desktopTest/**/*.xml", retention-days: 5 }
