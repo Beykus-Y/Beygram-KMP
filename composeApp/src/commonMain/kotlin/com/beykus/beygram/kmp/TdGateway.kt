@@ -17,6 +17,7 @@ import com.beykus.beygram.kmp.stickers.RawMediaTransfer
 import com.beykus.beygram.kmp.stickers.RichMediaMessage
 import com.beykus.beygram.kmp.stickers.StickerAndVideoNoteGateway
 import com.beykus.beygram.kmp.stickers.TdStickerAndVideoNoteController
+import com.beykus.beygram.kmp.storage.StorageAndSessionsGateway
 import com.beykus.beygram.kmp.voicerecorder.RecordedVoiceNote
 import com.beykus.beygram.kmp.voicerecorder.TdVoiceNoteSender
 import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
@@ -502,6 +503,10 @@ class TdGateway internal constructor(
         val revision = effectiveRevision(chatId, message.id)
         fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
         return summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
+    }
+
+    val storageAndSessions: StorageAndSessionsGateway by lazy {
+        StorageAndSessionsGateway(databaseDirectory) { fn -> td.send(fn) }
     }
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
