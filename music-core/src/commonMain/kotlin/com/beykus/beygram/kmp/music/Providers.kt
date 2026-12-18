@@ -53,10 +53,11 @@ class MusicTransport(client: HttpClient) {
                     else -> {
                         val max = 512 * 1024
                         if ((r.contentLength() ?: 0) > max) return@execute Lookup.Invalid(status)
-                        val data = ByteArray(max + 1)
+                        var data = ByteArray(((r.contentLength() ?: 8192L) + 1L).coerceIn(256L, (max + 1).toLong()).toInt())
                         val ch = r.bodyAsChannel()
                         var count = 0
-                        while (count < data.size) {
+                        while (count <= max) {
+                            if (count == data.size) data = data.copyOf(minOf(data.size * 2, max + 1))
                             val read = ch.readAvailable(data, count, minOf(8192, data.size - count))
                             if (read < 0) break
                             count += read

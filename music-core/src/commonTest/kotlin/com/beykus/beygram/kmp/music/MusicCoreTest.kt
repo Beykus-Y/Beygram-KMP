@@ -10,6 +10,22 @@ class MusicCoreTest {
     private val a = Track(TrackId(Provider.YANDEX, "1"), "First", "Artist")
     private val b = Track(TrackId(Provider.SOUNDCLOUD, "1"), "Second", "Artist")
 
+    @Test fun mixRequiresMeasuredAlignmentAndNativeAvailability() {
+        assertFalse(BgMixAlignmentResult(false, emptyList()).safeToHandOver)
+        assertFalse(BgMixAlignmentResult(false, listOf(Long.MIN_VALUE)).safeToHandOver)
+        assertTrue(BgMixAlignmentResult(false, listOf(-300)).safeToHandOver)
+        assertNull(openBgMix(BgMixFactory { null }))
+    }
+
+    @Test fun lrclibKeepsRealWordTimingsAndOffsets() {
+        val lines = Lyrics(null, "[offset:100]\n[00:01.10]<00:01.10>Hi <00:01.60>there<00:02.10>", false).timedLines()
+        assertEquals("Hi there", lines.single().text)
+        assertEquals(1000L, lines.single().startMs)
+        assertEquals(listOf(1000L, 1500L), lines.single().words.map { it.startMs })
+        assertEquals(2000L, lines.single().words.last().endMs)
+        assertTrue(Lyrics("Plain only", null, false).timedLines().isEmpty())
+    }
+
     @Test fun queueRejectsStalePagesAndKeepsPlayingSelection() {
         val q = PlaybackQueue()
         val old = q.replace(42, listOf(a))
