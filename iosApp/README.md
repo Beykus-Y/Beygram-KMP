@@ -3,3 +3,24 @@
 The iPhone/iPad host embeds the existing shared Compose workspace and its TDLib framework. It has a separate app identifier (`com.beykus.beygram.kmp.ios`). Storage is app-private and excluded from iCloud backup; it does not migrate or access another client's login.
 
 This lane produces an **unsigned device archive for installer QA**, not an App Store, TestFlight, or directly installable distribution. It must not import certificate or provisioning-profile material or embed service credentials. See the dedicated `ios-ipa.yml` workflow for evidence of the exact build. A simulator build or archive inspection does not prove installation, physical audio output or login on an iPhone.
+
+## Build locally on macOS
+
+Use Java 21 and Xcode; no special account, provisioning profile or certificate is needed. From the repository root:
+
+```sh
+bash gradlew :composeApp:linkReleaseFrameworkIosArm64
+xcodebuild -project iosApp/BeyGram.xcodeproj -scheme BeyGram -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath ./build/ios-host \
+  KMP_FRAMEWORK_DIR="$PWD/composeApp/build/bin/iosArm64/releaseFramework" \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+bash iosApp/scripts/package-device.sh build/ios-host/Build/Products/Release-iphoneos/BeyGram.app build/ipa
+```
+
+The `BeyGram-unsigned-iphoneos-arm64` Actions artifact contains `BeyGram.ipa`, `SHA256SUMS`, `REVISION` and device binary validation. There is no signing identity, distribution profile, credential embedding or auto-publication. The Simulator builds its *own* framework and app; it does not install this device IPA.
+
+## Native audio
+
+`iosMain` contains the Compose deck and native AVPlayer transport. The Swift shell installs the transport and security-scoped Files picker once. The existing music UI drives a real native clock for the original Afterglow demo and user-selected audio. The playback category is activated on explicit Play, not launch; leaving the app does not intentionally stop music. Loss of route/interruption pauses audio and requires explicit resume. Closing releases the session, player item, temporary input and any security-scoped grant. The common catalogue’s iOS Ktor engine remains unavailable; no alternative credential/network route is used. Physical speakers, interruptions, Bluetooth and a live Telegram account need separate acceptance.
+
+Chat media reads are account-scoped, bounded and based on an opened regular file. The native voice fixture is a repository-generated public test tone, not a Telegram message or user recording. Production chat voice integration depends on the common chat voice controller; see PR evidence for its exact integration status.

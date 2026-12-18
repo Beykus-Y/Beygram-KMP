@@ -27,6 +27,25 @@ final class TransportTests: XCTestCase {
         XCTAssertFalse(deck.isPlaying())
     }
 
+    func testMediaReadIsBoundToCurrentAccountAndSizeLimit() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let account = base.appendingPathComponent("account")
+        try fm.createDirectory(at: account, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let own = account.appendingPathComponent("voice.ogg")
+        let foreign = base.appendingPathComponent("other.ogg")
+        let alias = account.appendingPathComponent("link")
+        try Data([1, 2, 3]).write(to: own)
+        try Data([4, 5, 6]).write(to: foreign)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: foreign)
+        XCTAssertEqual(ScopedChatFile.read(root: account.path, path: own.path, cap: 3, readBody: true), Data([1,2,3]))
+        XCTAssertEqual(ScopedChatFile.read(root: account.path, path: own.path, cap: 3, readBody: false), Data())
+        XCTAssertNil(ScopedChatFile.read(root: account.path, path: own.path, cap: 2, readBody: true))
+        XCTAssertNil(ScopedChatFile.read(root: account.path, path: foreign.path, cap: 3, readBody: true))
+        XCTAssertNil(ScopedChatFile.read(root: account.path, path: alias.path, cap: 3, readBody: true))
+        XCTAssertNil(ScopedChatFile.read(root: account.path, path: account.path, cap: 3, readBody: true))
+    }
     @MainActor private func waitFor(_ predicate: () -> Bool) async throws {
         let end = ProcessInfo.processInfo.systemUptime + 12
         while ProcessInfo.processInfo.systemUptime < end {

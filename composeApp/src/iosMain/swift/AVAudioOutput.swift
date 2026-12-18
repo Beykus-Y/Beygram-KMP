@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Darwin
 import BeyGramKmp
 
 /// Built into the Swift host alongside the Kotlin iosMain actual. All calls and notifications
@@ -138,4 +139,43 @@ final class AVAudioOutput: NSObject, AppleAudioOutput {
         ended = false
     }
     deinit { closeAudio() }
+}
+
+enum ScopedChatFile {
+    /// Resolve TDLib's /var ↔ /private/var alias once, then walk under the held directory with
+    /// openat(O_NOFOLLOW) at every component. Size limits apply to the opened fd, including growth.
+    static func read(root: String, path: String, cap: Int, readBody: Bool) -> Data? {
+        guard root.hasPrefix("/"), path.hasPrefix("/"), !root.utf8.contains(0), !path.utf8.contains(0),
+              cap > 0, cap <= 32 * 1024 * 1024 else { return nil }
+        let base = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+        let child = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = base + "/"
+        guard base != "/", child.hasPrefix(prefix) else { return nil }
+        let parts = child.dropFirst(prefix.count).split(separator: "/")
+        guard !parts.isEmpty, parts.count <= 64 else { return nil }
+        var fd = Darwin.open(base, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        for (i, part) in parts.enumerated() {
+            guard part != ".", part != ".." else { return nil }
+            let flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (i == parts.count - 1 ? 0 : O_DIRECTORY)
+            let next = String(part).withCString { bg_open_entry(fd, $0, flags) }
+            guard next >= 0 else { return nil }
+            Darwin.close(fd); fd = next
+        }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              (1...Int64(cap)).contains(info.st_size) else { return nil }
+        guard readBody else { return Data() }
+        var output = Data(); output.reserveCapacity(Int(info.st_size))
+        var bytes = [UInt8](repeating: 0, count: min(64 * 1024, cap + 1))
+        while true {
+            let count = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if count == 0 { break }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0, count <= cap - output.count else { return nil }
+            output.append(contentsOf: bytes.prefix(count))
+        }
+        return output.count == Int(info.st_size) ? output : nil
+    }
 }

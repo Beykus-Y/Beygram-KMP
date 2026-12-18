@@ -10,6 +10,9 @@ final class AppleAudioHostBridge: NSObject, AppleAudioHost, UIDocumentPickerDele
         super.init()
         AVAudioOutput.discardStaleInputs()
     }
+    func checkedFile(root: String, path: String, maxBytes: Int32, read: Bool) -> Data? {
+        ScopedChatFile.read(root: root, path: path, cap: Int(maxBytes), readBody: read)
+    }
     func makeOutput() -> AppleAudioOutput {
         AVAudioOutput { [weak self] key in
             guard let c = self?.lastChoice, c.0 == key else { return nil }
