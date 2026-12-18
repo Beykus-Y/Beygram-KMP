@@ -7,13 +7,18 @@ import java.util.UUID
 /** Canonicalize both the account and its expected relative location; reject symlinked entries. */
 private fun ownedFile(account: String, path: String): File? = runCatching {
     val route = File(account).absoluteFile
-    if (route.canonicalFile != route) return null
-    val root = File(route, "voice-drafts")
+    val routes = route.parentFile ?: return null
+    val base = routes.parentFile?.canonicalFile ?: return null
+    if (routes.name != "voice-routes" || route.name.toLongOrNull()?.toString() != route.name) return null
     val file = File(path).absoluteFile
     val session = file.parentFile ?: return null
-    if (session.parentFile != root || session.name != UUID.fromString(session.name).toString() ||
-        file.name != "voice-note.ogg" || file.canonicalFile != file || !file.isFile) return null
-    file
+    if (session.name != UUID.fromString(session.name).toString() || file.name != "voice-note.ogg") return null
+    // The trusted account root may itself use a legitimate OS alias (Windows RUNNER~1,
+    // Darwin /var). Only canonicalize that anchor; reject redirection of its children.
+    val expected = File(base, "voice-routes").resolve(route.name).resolve("voice-drafts")
+        .resolve(session.name).resolve("voice-note.ogg")
+    if (file.canonicalFile != expected || expected.canonicalFile != expected || !expected.isFile) return null
+    expected
 }.getOrNull()
 
 internal actual fun ownedOpusDraft(root: String, path: String): Boolean {
