@@ -65,9 +65,32 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
             implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
         }
-        androidMain.dependencies { implementation("androidx.activity:activity-compose:1.12.4"); implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0"); implementation("io.ktor:ktor-client-cio:3.3.3") }
-        val desktopMain by getting { dependencies { implementation(compose.desktop.currentOs); implementation("io.ktor:ktor-client-cio:3.3.3"); implementation("net.java.dev.jna:jna:5.17.0") } }
-        desktopMain.dependencies { implementation("io.github.jaredmdobson:concentus:1.0.2") }
+        androidMain.dependencies {
+            implementation("androidx.activity:activity-compose:1.12.4")
+            implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+            implementation("io.ktor:ktor-client-cio:3.3.3")
+        }
+        val desktopMain by getting { dependencies {
+            implementation(compose.desktop.currentOs)
+            implementation("io.ktor:ktor-client-cio:3.3.3")
+            implementation("net.java.dev.jna:jna:5.17.0")
+            implementation("io.github.jaredmdobson:concentus:1.0.2")
+            implementation("ws.schild:jave-core:4.2.0")
+            runtimeOnly("org.slf4j:slf4j-nop:2.0.18")
+            // Bundle only this host's FFmpeg executable (JAVE resource jar); other OS builds get their own.
+            val audioOs = System.getProperty("os.name").lowercase()
+            val audioArch = System.getProperty("os.arch").lowercase()
+            val audioNative = when {
+                audioOs.contains("windows") && audioArch in setOf("amd64", "x86_64") -> "jave-nativebin-win64"
+                audioOs.contains("windows") && audioArch == "aarch64" -> "jave-nativebin-win-arm64"
+                audioOs.contains("linux") && audioArch in setOf("amd64", "x86_64") -> "jave-nativebin-linux64"
+                audioOs.contains("linux") && audioArch == "aarch64" -> "jave-nativebin-linux-arm64"
+                audioOs.contains("mac") && audioArch in setOf("amd64", "x86_64") -> "jave-nativebin-osx64"
+                audioOs.contains("mac") && audioArch == "aarch64" -> "jave-nativebin-osxm1"
+                else -> null
+            }
+            if (audioNative != null) runtimeOnly("ws.schild:$audioNative:4.2.0")
+        } }
         val desktopTest by getting
         desktopTest.dependencies { implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0") }
         commonTest.dependencies {
