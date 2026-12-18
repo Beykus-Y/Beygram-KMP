@@ -45,7 +45,7 @@ class UpdateActivity : Activity() {
         }
     }
     private fun checkRelease() = task("Checking GitHub Releases…") {
-        val r=withContext(Dispatchers.IO) { ReleaseCatalog.latest() }
+        val r=runInterruptible(Dispatchers.IO) { ReleaseCatalog.latest() }
         val me=installed()
         when {
             r==null -> ready("No stable release has been published.")
@@ -58,11 +58,14 @@ class UpdateActivity : Activity() {
         }
     }
     private fun download(r:ReleaseCatalog.Release) = task("Downloading and verifying…") {
-        val file=withContext(Dispatchers.IO) {
+        val file=runInterruptible(Dispatchers.IO) {
             val folder=File(cacheDir,"verified-updates"); check(folder.mkdirs()||folder.isDirectory)
             // Only our private, expired, self-named downloads are pruned. Never touch application data.
             folder.listFiles()?.filter { it.name.matches(Regex("release-[0-9]+\\.apk")) &&
                 System.currentTimeMillis()-it.lastModified()>24L*60*60*1000 }?.forEach { it.delete() }
+            val existing=folder.listFiles() ?: error("Update cache unavailable.")
+            check(existing.sumOf { it.length() } + r.apk.size <= 512L*1024*1024) { "Recent APKs already occupy the update cache. Retry later." }
+            check(folder.usableSpace > r.apk.size + 16L*1024*1024) { "Not enough private storage for a verified update." }
             val apk=File.createTempFile("release-",".apk",folder)
             try {
                 apk.outputStream().use { ReleaseCatalog.download(r.apk,it) }
@@ -75,20 +78,7 @@ class UpdateActivity : Activity() {
     private fun installed():PackageInfo = packageManager.getPackageInfo(packageName, if (Build.VERSION.SDK_INT>=28)
         PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
 
-    @android.annotation.TargetApi(28)
-    private fun verify(apk:File,r:ReleaseCatalog.Release) {
-        check(Build.VERSION.SDK_INT>=28 && (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE)==0)
-        val candidate=packageManager.getPackageArchiveInfo(apk.absolutePath,PackageManager.GET_SIGNING_CERTIFICATES)
-            ?: error("Invalid APK.")
-        val me=installed()
-        check(candidate.packageName==packageName && candidate.versionName==r.tag.removePrefix("v") &&
-            candidate.longVersionCode>me.longVersionCode) { "APK package or version does not match the release." }
-        check(candidate.applicationInfo?.let { (it.flags and ApplicationInfo.FLAG_DEBUGGABLE)==0 }==true) { "Debug APK refused." }
-        val current=me.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-        check(current.isNotEmpty() && candidate.signingInfo?.apkContentsSigners?.toSet()==current) {
-            "Signing identity differs from the installed app. Nothing will be installed; do not uninstall."
-        }
-    }
+    private fun verify(apk:File,r:ReleaseCatalog.Release) = AndroidApkTrust.verify(this,apk,r.tag)
     private fun offerInstall(r:ReleaseCatalog.Release,apk:File) {
         show("Verified "+r.tag+". Android will ask for your confirmation.", "Open system installer") {
             try {
@@ -97,16 +87,20 @@ class UpdateActivity : Activity() {
                     show("Allow this app as an installation source in Android Settings, then return here.",
                         "Open Android Settings") {
                         offerInstall(r,apk)
-                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName)))
+                        try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+packageName))) }
+                        catch (_:Exception) { ready("Android did not expose a source-permission screen. No update was installed.") }
                     }
                 } else {
-                    verify(apk,r)
-                    val content=FileProvider.getUriForFile(this,packageName+".updates.files",apk)
-                    val install=Intent(Intent.ACTION_INSTALL_PACKAGE).setData(content).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    val handler=packageManager.resolveActivity(install,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)
-                        ?: error("System package installer unavailable.")
-                    install.setClassName(handler.activityInfo.packageName,handler.activityInfo.name)
-                    startActivity(install)
+                    task("Checking APK before opening the system installer…") {
+                        runInterruptible(Dispatchers.IO) { verify(apk,r) }
+                        val content=FileProvider.getUriForFile(this,packageName+".updates.files",apk)
+                        val install=Intent(Intent.ACTION_INSTALL_PACKAGE).setData(content).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val handler=packageManager.resolveActivity(install,PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY)
+                            ?: error("System package installer unavailable.")
+                        install.setClassName(handler.activityInfo.packageName,handler.activityInfo.name)
+                        startActivity(install)
+                        ready("Android is handling the install. Your existing app was not removed.")
+                    }
                 }
             } catch (e:Exception) { ready(e.localizedMessage?.take(160) ?: "Unable to open installer.") }
         }

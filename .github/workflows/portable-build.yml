@@ -15,11 +15,13 @@ on:
       - '.github/scripts/package-windows.ps1'
       - '.github/scripts/prove-ota-launcher-version.ps1'
       - '.github/scripts/launch-android.sh'
+      - '.github/scripts/prove-ota-android.sh'
   pull_request:
     paths:
       - .github/workflows/portable-build.yml
       - .github/scripts/package-windows.ps1
       - .github/scripts/prove-ota-launcher-version.ps1
+      - .github/scripts/prove-ota-android.sh
       - docs/portable-builds.md
       - composeApp/build.gradle.kts
       - composeApp/src/desktopMain/**
@@ -61,7 +63,7 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
       - name: Build debug and unsigned release APKs
-        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleRelease --stacktrace
+        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleRelease :androidApp:assembleDebugAndroidTest --stacktrace
       - name: Enable KVM on the disposable hosted emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kmp-kvm.rules
@@ -73,7 +75,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: bash .github/scripts/launch-android.sh
+          script: bash .github/scripts/launch-android.sh && bash .github/scripts/prove-ota-android.sh
       - name: Stage the exact tested debug APK plus unsigned APK and hashes
         run: |
           set -euo pipefail
