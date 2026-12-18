@@ -115,14 +115,18 @@ def seal_payload(age, recipient, payload, output):
              "Encrypted output verification failed.")
 
 
-def run_info(checkout, target):
-    env = os.environ
+def check_hosted_identity(env):
     # Second fail-closed check alongside the workflow's job conditions.
     need(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
          and env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_REF") == "refs/heads/main"
          and env.get("GITHUB_REF_PROTECTED") == "true" and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
          and env.get("GITHUB_ACTOR") == "Beykus-Y" and env.get("GITHUB_TRIGGERING_ACTOR") == "Beykus-Y",
          "Owner export is allowed only in the reviewed protected-main dispatch.")
+
+
+def run_info(checkout, target):
+    env = os.environ
+    check_hosted_identity(env)
     sha = env.get("KMP_EXPORT_COMMIT", "")
     need(signing.COMMIT.fullmatch(sha) and sha == env.get("GITHUB_SHA")
          and sha == signing.checkout_sha(checkout), "Export checkout is not the reviewed main commit.")
@@ -178,7 +182,8 @@ def package_windows_image(repo, out):
 
 def assemble(checkout, work, meta):
     verify_metadata(work, meta)
-    archive, project, gradle = [work / name for name in ("source.tar", "checkout", "gradle")]
+    archive, project, gradle, build_temp = [
+        work / name for name in ("source.tar", "checkout", "gradle", "tmp")]
     payload = work / "payload.partial"
     try:
         env = without_runner_controls()
@@ -189,6 +194,9 @@ def assemble(checkout, work, meta):
             source.extractall(project, filter="data")
         archive.unlink()
         env["GRADLE_USER_HOME"] = str(gradle)
+        build_temp.mkdir(mode=0o700)
+        for key in ("TMPDIR", "TMP", "TEMP"):
+            env[key] = str(build_temp)
         env[signing.EMBED] = meta["embedded"]
         if meta["embedded"] == "1":
             env.update(signing.load_values(None, signing.TELEGRAM))
@@ -208,7 +216,7 @@ def assemble(checkout, work, meta):
         (work / "receipt.json").write_text(json.dumps(dict(meta, payload_sha256=signing.digest(payload))), encoding="utf-8")
     finally:
         archive.unlink(missing_ok=True)
-        for path in (project, gradle):
+        for path in (project, gradle, build_temp):
             if path.exists():
                 shutil.rmtree(path)
 
@@ -243,6 +251,7 @@ def finish(work, output, recipient, meta):
 
 def cleanup():
     # Deletion is restricted to this workflow's fixed scratch name on its disposable runner.
+    check_hosted_identity(os.environ)
     root = Path(os.environ.get("RUNNER_TEMP", ""))
     need(root.is_absolute() and root.is_dir(), "Private runner work directory is unavailable.")
     work = root / WORKSPACE
@@ -253,6 +262,16 @@ def cleanup():
 
 
 def self_test():
+    fixture_env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
+        "GITHUB_WORKFLOW_REF": WORKFLOW_REF, "GITHUB_ACTOR": "Beykus-Y", "GITHUB_TRIGGERING_ACTOR": "Beykus-Y"}
+    check_hosted_identity(fixture_env)
+    for name in fixture_env:
+        try:
+            check_hosted_identity(dict(fixture_env, **{name: "wrong"}))
+        except signing.BuildError:
+            continue
+        raise signing.BuildError("Hosted identity check accepted invalid input.")
     with tempfile.TemporaryDirectory(prefix="kmp-age-fixture-") as raw:
         temp = Path(raw)
         age, gen = install_age(temp / "age")
@@ -282,7 +301,7 @@ def self_test():
             raise signing.BuildError("Ciphertext opened with the wrong fixture key.")
         signing.run((age, "-d", "-i", key, "-o", decoded, cipher), message="Fixture recipient could not decrypt the bundle.")
         need(decoded.read_bytes() == strict_zip.read_bytes(), "Decrypted fixture bundle is not byte-identical.")
-    print("Approved fixture decrypted byte-for-byte; wrong key, malformed recipient and wrong fingerprint rejected.")
+    print("Approved fixture decrypted byte-for-byte; wrong key, recipient, fingerprint and workflow identity rejected.")
 
 
 def main():
