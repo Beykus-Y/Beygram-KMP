@@ -11,3 +11,5 @@ The workflow builds and opens the actual Windows window and disposable Android A
 ### Native provenance
 
 The wrapper consumes [td-pack v1.8.71](https://github.com/td-kmp/td-pack/releases/tag/v1.8.71), with TDLib source [fb93d534](https://github.com/tdlib/td/commit/fb93d53452290a7d3baa471e0e527e2a81e3411d). The Android reference app's [audited native baseline](https://github.com/Beykus-Y/BeyGram/blob/407181bfc94060d0f286cd0d39ad3eb658a21388/docs/tdlib-reproducibility.md) uses a different upstream commit, [12 commits later](https://github.com/tdlib/td/compare/fb93d53452290a7d3baa471e0e527e2a81e3411d...d18edaa2992e9caf2968d44b5fb8bec52ebd1e66). Both report 1.8.71; this is **not** an existing-account database migration test or a promise of binary compatibility.
+
+For anonymous CI artifacts, owner-local embedded identity, and signing without a public signed upload, see [the build and signing guide](docs/kmp-trusted-builds.md).
