@@ -26,9 +26,9 @@ data class ChatLabels(val chats:String, val back:String, val select:String, val 
     val loading:String, val failedSend:String, val unread:(Int)->String) {
     companion object {
         val English = ChatLabels("Chats","Back","Select a chat","No chats yet","No messages yet",
-            "Message","Send","Play","Pause","Loading","Couldn’t send. Your draft is saved; try again.") { "$it unread" }
+            "Message","Send","Play","Pause","Loading","Couldn’t send. Your text is still here; try again.") { "$it unread" }
         val Russian = ChatLabels("Чаты","Назад","Выберите чат","Чатов пока нет","Сообщений пока нет",
-            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка","Не удалось отправить. Черновик сохранён, попробуйте ещё раз.") { "Непрочитанных: $it" }
+            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка","Не удалось отправить. Текст остался в поле.") { "Непрочитанных: $it" }
     }
 }
 
@@ -62,12 +62,12 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
                             failed.remove(id)
                             scope.launch {
                                 try {
-                                    actions.sendMessage(id, draft.trim())
+                                    actions.sendMessage(id, draft)
                                     if (drafts[id] == draft) drafts.remove(id)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
-                                    failed[id] = true
+                                    if (drafts[id] == draft) failed[id] = true
                                 } finally {
                                     pending.remove(id)
                                 }
