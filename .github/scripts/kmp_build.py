@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess as sp
 import sys
+import time
 import tarfile
 import tempfile
 import zipfile
@@ -205,6 +206,31 @@ def export_private(output, files, sha):
     (output / "SHA256SUMS.txt").write_text("\n".join(hashes) + "\n", encoding="ascii")
 
 
+def remove_disposable_tree(path):
+    need(not path.is_symlink(), "Refusing to delete an unexpected linked workspace.")
+    if not path.exists():
+        return
+    if os.name != "nt":
+        shutil.rmtree(path)
+        return
+    # JDK images may carry write-protected files, and Windows scanner/process handles can
+    # outlive WaitForExit briefly. Retry boundedly without leaving a plaintext package behind.
+    def retry_readonly(action, filename, exc):
+        if not isinstance(exc, PermissionError) or os.path.islink(filename):
+            raise exc
+        os.chmod(filename, 0o700)
+        action(filename)
+    for attempt in range(7):
+        try:
+            if path.exists():
+                shutil.rmtree(path, onexc=retry_readonly)
+            return
+        except OSError:
+            if attempt == 6:
+                raise
+            time.sleep(min(2.0, 0.3 * (attempt + 1)))
+
+
 def package_windows_image(checkout, repo, work, out, sha):
     # Reuse the canonical portable packaging, exact native launch, and dependency checks.
     # A git archive itself has no .git; permit this manifest lookup against the reviewed checkout.
@@ -238,9 +264,9 @@ def package_windows_image(checkout, repo, work, out, sha):
              sums.read_text(encoding="ascii").strip() == digest(archive) + "  " + archive.name,
              "Windows packager integrity receipt did not match its ZIP.")
         shutil.move(archive, out)
-        print("Canonical Windows ZIP was natively launched and its exact digest verified.")
+        print("Canonical Windows ZIP was natively launched and its exact digest verified.", flush=True)
     finally:
-        shutil.rmtree(smoke)
+        remove_disposable_tree(smoke)
 
 
 

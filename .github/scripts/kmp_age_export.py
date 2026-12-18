@@ -209,7 +209,7 @@ def assemble(checkout, work, meta):
         archive.unlink(missing_ok=True)
         for path in (project, gradle, build_temp):
             if path.exists():
-                shutil.rmtree(path)
+                signing.remove_disposable_tree(path)
 
 
 def wrap_bundle(out, payload, name, sha):
@@ -250,7 +250,7 @@ def cleanup():
     work = root / WORKSPACE
     need(not work.is_symlink(), "Refusing to delete an unexpected linked workspace.")
     if work.is_dir():
-        shutil.rmtree(work)
+        signing.remove_disposable_tree(work)
     need(not work.exists(), "Private runner workspace was not cleaned.")
 
 
@@ -410,7 +410,12 @@ def main():
     except signing.BuildError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    except (OSError, ValueError, UnicodeError, KeyError, tarfile.TarError, zipfile.BadZipFile):
+    except (OSError, ValueError, UnicodeError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        # Keep all hosted owner-run diagnostics redacted. Only the deliberately synthetic PR route
+        # can expose a Python failure location; no owner credentials are mapped to that job.
+        if args.action == "package-fixture" and not any(os.environ.get(k) for k in signing.TELEGRAM + signing.SIGNING + signing.PROVIDER):
+            import traceback
+            traceback.print_exc()
         print("Encrypted export input or filesystem validation failed.", file=sys.stderr)
         return 1
     return 0
