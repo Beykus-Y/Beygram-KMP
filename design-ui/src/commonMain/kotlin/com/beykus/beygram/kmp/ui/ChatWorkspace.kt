@@ -1,0 +1,163 @@
+package com.beykus.beygram.kmp.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+data class ChatLabels(val chats:String, val back:String, val select:String, val noChats:String,
+    val noMessages:String, val message:String, val send:String, val play:String, val pause:String,
+    val loading:String, val unread:(Int)->String) {
+    companion object {
+        val English = ChatLabels("Chats","Back","Select a chat","No chats yet","No messages yet",
+            "Message","Send","Play","Pause","Loading") { "$it unread" }
+        val Russian = ChatLabels("Чаты","Назад","Выберите чат","Чатов пока нет","Сообщений пока нет",
+            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка") { "Непрочитанных: $it" }
+    }
+}
+
+@Composable
+fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifier:Modifier=Modifier,
+                  labels:ChatLabels=ChatLabels.English) {
+    val p = workspacePalette.current
+    val drafts = remember { mutableStateMapOf<Long,String>() }
+    BoxWithConstraints(modifier.fillMaxSize().background(p.background)) {
+        val split = isTwoPane(maxWidth.value)
+        val rail = (maxWidth * 0.34f).coerceIn(260.dp,396.dp)
+        Column(Modifier.fillMaxSize()) {
+            state.errorText?.let { Text(it, Modifier.fillMaxWidth().padding(12.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }, color=MaterialTheme.colorScheme.error) }
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (split || state.selectedChatId == null) {
+                    ChatList(state, actions.openChat, labels, if (split) Modifier.width(rail) else Modifier.fillMaxWidth())
+                }
+                if (split) Spacer(Modifier.fillMaxHeight().width(1.dp).background(p.line))
+                val id = state.selectedChatId
+                if (id != null) key(id) {
+                    val draft = drafts[id].orEmpty()
+                    ThreadPane(id, state, labels, !split, draft, { drafts[id] = it }, actions.closeChat) {
+                        if (canSubmit(draft, state.sendEnabled)) {
+                            actions.sendMessage(id, draft.trim())
+                            drafts.remove(id)
+                        }
+                    }
+                } else if (split) {
+                    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                        Text(labels.select,color=p.muted)
+                    }
+                }
+            }
+            state.track?.let { MiniPlayer(it, actions.togglePlayback, labels) }
+        }
+    }
+}
+
+@Composable
+private fun ChatList(state:ChatWorkspaceState, open:(Long)->Unit, labels:ChatLabels, modifier:Modifier) {
+    val p=workspacePalette.current
+    Column(modifier.fillMaxHeight().background(p.surface)) {
+        Text(labels.chats, Modifier.padding(horizontal=20.dp,vertical=16.dp),
+            style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,color=p.text)
+        if (state.chats.isEmpty()) Text(if(state.loading) labels.loading else labels.noChats,
+            Modifier.padding(20.dp),color=p.muted)
+        LazyColumn(contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)) {
+            items(state.chats,key={it.id}) { chat ->
+                val active = chat.id==state.selectedChatId
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(if(active) p.selection else p.surface)
+                    .clickable { open(chat.id) }.semantics { selected=active }
+                    .padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).background(p.selection,CircleShape),
+                        contentAlignment=Alignment.Center) {
+                        Text(chat.title.trim().firstOrNull()?.toString().orEmpty(),color=p.accentInk,
+                            fontWeight=FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        OneLine(chat.title, true)
+                        if(chat.lastMessage.isNotBlank()) OneLine(chat.lastMessage,false)
+                    }
+                    if(chat.unreadCount>0) {
+                        val unread=labels.unread(chat.unreadCount)
+                        Text(if(chat.unreadCount>99) "99+" else chat.unreadCount.toString(),
+                            Modifier.padding(start=6.dp).background(p.accent,CircleShape)
+                                .clearAndSetSemantics {contentDescription=unread}
+                                .padding(horizontal=7.dp,vertical=2.dp),color=p.onAccent,
+                            style=MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OneLine(text:String, emphasis:Boolean) {
+    val p=workspacePalette.current
+    Text(text,color=if(emphasis) p.text else p.muted,
+        style=if(emphasis) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodySmall,
+        maxLines=1,overflow=TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, back:Boolean,
+    draft:String, edit:(String)->Unit, goBack:()->Unit, send:()->Unit) {
+    val p=workspacePalette.current
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            if(back) TextButton(onClick=goBack){ Text(labels.back) }
+            OneLine(state.chats.firstOrNull { it.id==id }?.title.orEmpty(),true)
+        }
+        val scroll=rememberLazyListState()
+        val reversed=remember(state.messages){state.messages.asReversed()}
+        val atNewest = scroll.firstVisibleItemIndex==0
+        LaunchedEffect(reversed.firstOrNull()?.id) { if(atNewest && reversed.isNotEmpty()) scroll.scrollToItem(0) }
+        if(reversed.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+            Text(if(state.loading) labels.loading else labels.noMessages,color=p.muted)
+        } else LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=scroll,reverseLayout=true,
+            contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            items(reversed,key={it.id}) { msg ->
+                Box(Modifier.fillMaxWidth(),contentAlignment=if(msg.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Text(msg.text,Modifier.widthIn(max=510.dp)
+                        .background(if(msg.outgoing)p.outgoing else p.surface,RoundedCornerShape(16.dp))
+                        .padding(horizontal=14.dp,vertical=9.dp),color=p.text,style=MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+            OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
+                if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
+                    && canSubmit(draft,state.sendEnabled)) {send();true} else false
+            },placeholder={Text(labels.message)},maxLines=5,shape=RoundedCornerShape(22.dp))
+            TextButton(onClick=send, enabled=canSubmit(draft,state.sendEnabled)) {Text(labels.send)}
+        }
+    }
+}
+
+@Composable
+fun MiniPlayer(track:UiTrack, toggle:()->Unit, labels:ChatLabels=ChatLabels.English) {
+    val p=workspacePalette.current
+    Row(Modifier.fillMaxWidth().workspaceBar().padding(horizontal=12.dp,vertical=6.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).background(p.selection,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) {
+            Text("♫",color=p.accentInk)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) { OneLine(track.title,true);OneLine(track.artist,false) }
+        TextButton(onClick=toggle) {Text(if(track.playing) labels.pause else labels.play)}
+    }
+}
