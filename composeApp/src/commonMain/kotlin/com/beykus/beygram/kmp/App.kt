@@ -12,9 +12,13 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 
 @Composable
-fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
+fun App(gateway: Telegram, documentChooser: DocumentChooser? = null, appearanceStore: AppearanceStore? = null) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
-    key(gateway) { MusicFrame(login == LoginStep.Ready) { TelegramSurface(gateway, documentChooser, login) } }
+    AppearanceHost(appearanceStore) { openAppearance ->
+        key(gateway) {
+            MusicFrame(login == LoginStep.Ready, openAppearance) { TelegramSurface(gateway, documentChooser, login) }
+        }
+    }
 }
 @Composable private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?, login: LoginStep) {
     var nativeVersion by remember { mutableStateOf("") }
@@ -58,7 +62,7 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
     }
     if (login == LoginStep.Ready) {
         val chat = selected
-        BeyGramTheme {
+        run {
             Column(Modifier.fillMaxSize()) {
                 if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
                 if (chat != null && documentChooser != null) key(chat.id) {
@@ -103,7 +107,7 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
         }
         return
     }
-    MaterialTheme {
+    run {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("BeyGram KMP", style = MaterialTheme.typography.h5)

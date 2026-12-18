@@ -56,7 +56,7 @@ fun AppearanceHost(
             value = appearance,
             change = {
                 appearance = it
-                notSaved = store != null && runCatching { store.write(it.encode()) }.isFailure
+                notSaved = store?.let { disk -> runCatching { disk.write(it.encode()) }.isFailure } ?: false
             },
             dismiss = { open = false },
             notSaved = notSaved,
@@ -76,7 +76,7 @@ private fun AppearanceSettings(
         val shape = MaterialTheme.shapes.large
         Surface(Modifier.widthIn(max = 460.dp).fillMaxWidth(), shape = shape, color = p.surface) {
             Column {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Column(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Panel).padding(16.dp)) {
                     Text("Appearance", color = p.text, style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(4.dp))
                     Text("Applies to this device only.", color = p.text, style = MaterialTheme.typography.bodyMedium)

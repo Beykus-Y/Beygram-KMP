@@ -15,13 +15,14 @@ private val workspaceEffect by lazy {
     }
 }
 
-internal actual fun renderGlassShader(size: Size, scale: Float, tint: Color, surface: Color): Shader? {
+internal actual fun renderGlassShader(size: Size, scale: Float, tint: Color, surface: Color, treatment: Float): Shader? {
     val program = workspaceEffect ?: return null
     return try {
         val builder = RuntimeShaderBuilder(program)
         try {
             builder.uniform("extent", size.width, size.height)
             builder.uniform("density", scale)
+            builder.uniform("treatment", treatment)
             builder.uniform("tint", tint.red, tint.green, tint.blue, tint.alpha)
             builder.uniform("backdrop", surface.red, surface.green, surface.blue, surface.alpha)
             builder.makeShader().asComposeShader()

@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -96,7 +95,7 @@ private fun ChatList(state:ChatWorkspaceState, open:(Long)->Unit, labels:ChatLab
         LazyColumn(contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)) {
             items(state.chats,key={it.id}) { chat ->
                 val active = chat.id==state.selectedChatId
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
                     .background(if(active) p.selection else p.surface)
                     .clickable { open(chat.id) }.semantics { selected=active }
                     .padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -153,7 +152,7 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
             items(reversed,key={it.id}) { msg ->
                 Box(Modifier.fillMaxWidth(),contentAlignment=if(msg.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
                     Column(Modifier.widthIn(max=510.dp)
-                        .background(if(msg.outgoing)p.outgoing else p.surface,RoundedCornerShape(16.dp))
+                        .background(if(msg.outgoing)p.outgoing else p.surface,MaterialTheme.shapes.medium)
                         .padding(horizontal=14.dp,vertical=9.dp)) {
                         msg.media?.let { WorkspaceMediaBubble(it) }
                         if (msg.text.isNotBlank()) Text(msg.text,color=p.text,style=MaterialTheme.typography.bodyLarge)
@@ -173,7 +172,7 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
             OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
                 if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
                     && canSubmit(draft,enabled)) {send();true} else false
-            },placeholder={Text(labels.message, color=p.text)},maxLines=5,shape=RoundedCornerShape(22.dp))
+            },placeholder={Text(labels.message, color=p.text)},maxLines=5,shape=MaterialTheme.shapes.large)
             TextButton(onClick=send, enabled=canSubmit(draft,enabled)) {Text(labels.send)}
         }
     }
@@ -182,13 +181,13 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
 @Composable
 fun MiniPlayer(track:UiTrack, toggle:()->Unit, labels:ChatLabels=ChatLabels.English) {
     val p=workspacePalette.current
-    Row(Modifier.fillMaxWidth().workspaceBar().padding(horizontal=12.dp,vertical=6.dp),
+    Row(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Player).padding(horizontal=12.dp,vertical=6.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).background(p.selection,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) {
+        Box(Modifier.size(44.dp).background(p.selection,MaterialTheme.shapes.small),contentAlignment=Alignment.Center) {
             Text("♫",color=p.accentInk)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) { OneLine(track.title,true);OneLine(track.artist,false) }
-        TextButton(onClick=toggle) {Text(if(track.playing) labels.pause else labels.play)}
+        TextButton(onClick=toggle) {Text(if(track.playing) labels.pause else labels.play, color=p.accentInk)}
     }
 }
