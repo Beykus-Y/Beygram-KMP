@@ -1,0 +1,66 @@
+name: Owner encrypted-export fixture (no secrets)
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/kmp_age_export.py'
+      - '.github/scripts/kmp_build.py'
+      - '.github/scripts/package-windows.ps1'
+      - '.github/scripts/launch-android.sh'
+      - '.github/workflows/kmp-owner-export.yml'
+      - '.github/workflows/kmp-age-proof.yml'
+permissions:
+  contents: read
+concurrency:
+  group: kmp-encrypted-export-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify-ciphertext:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, target: android}
+          - {runner: windows-latest, target: windows}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 33
+    env:
+      FIXTURE_TARGET: ${{ matrix.target }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Confirm pinned age round trip and rejection gates
+        run: python .github/scripts/kmp_age_export.py self-test
+      - name: Install Android signing tools and enable KVM on hosted emulator
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then sdkmanager 'build-tools;36.0.0'; fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kmp-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build, native-package, sign where applicable, seal, decrypt and verify a real package
+        run: |
+          set -euo pipefail
+          if [[ "$FIXTURE_TARGET" == android ]]; then
+            python .github/scripts/kmp_age_export.py package-fixture --target android --stage-emulator-fixture
+          else
+            python .github/scripts/kmp_age_export.py package-fixture --target windows
+          fi
+      - name: Install the decrypted signed fixture APK and verify its actual logged-out native launcher
+        if: matrix.target == 'android'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          script: bash .github/scripts/launch-android.sh "$RUNNER_TEMP/kmp-age-fixture-decrypted.apk"
+      - name: Remove the disposable signed APK from emulator staging
+        if: always() && matrix.target == 'android'
+        run: rm -f -- "$RUNNER_TEMP/kmp-age-fixture-decrypted.apk"

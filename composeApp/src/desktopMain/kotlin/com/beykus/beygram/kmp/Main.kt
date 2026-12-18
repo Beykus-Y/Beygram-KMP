@@ -23,7 +23,9 @@ fun main(args: Array<String>) {
     try {
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
-                App(gateway, if (smoke) null else DesktopDocuments, appearance)
+                CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides !smoke) {
+                    App(gateway, if (smoke) null else DesktopDocuments, appearance)
+                }
                 if (smoke) LaunchedEffect(Unit) {
                     val version = withTimeout(30_000) { gateway.start() }
                     check(version == "1.8.71") { "Unexpected TDLib version" }

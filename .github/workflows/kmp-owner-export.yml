@@ -1,0 +1,91 @@
+name: Owner-encrypted KMP packages (ciphertext only)
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact reviewed protected-main SHA
+        type: string
+        required: true
+      recipient_fingerprint:
+        description: Independently computed SHA-256 of the verified one-use hybrid age recipient (no newline)
+        type: string
+        required: true
+      embed_telegram:
+        description: Embed our extractable Telegram app ID/hash (not Telegram account credentials)
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: kmp-protected-main-owner-export
+  cancel-in-progress: false
+jobs:
+  seal:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.repository == 'Beykus-Y/Beygram-KMP' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      inputs.reviewed_commit == github.sha
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, target: android, bundle: BeyGram-KMP-Android-signed.zip.age}
+          - {runner: windows-latest, target: windows, bundle: BeyGram-KMP-Windows-x64.zip.age}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    environment: beygram-kmp-owner-export
+    env:
+      KMP_EXPORT_COMMIT: ${{ inputs.reviewed_commit }}
+      KMP_EXPORT_FINGERPRINT: ${{ inputs.recipient_fingerprint }}
+      KMP_EXPORT_EMBED: ${{ inputs.embed_telegram && '1' || '0' }}
+      KMP_EXPORT_TARGET: ${{ matrix.target }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Validate owner run and pinned encryption tool before mapping secrets
+        env:
+          KMP_EXPORT_RECIPIENT: ${{ vars.KMP_OWNER_AGE_RECIPIENT }}
+        run: python .github/scripts/kmp_age_export.py prepare --target "$KMP_EXPORT_TARGET"
+      - name: Ensure the official Android signing tool is installed
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then sdkmanager 'build-tools;36.0.0'; fi
+      - name: Build exact reviewed input in disposable scratch with caching disabled
+        env:
+          KMP_EXPORT_RECIPIENT: ${{ vars.KMP_OWNER_AGE_RECIPIENT }}
+          TELEGRAM_API_ID: ${{ inputs.embed_telegram && secrets.TELEGRAM_API_ID || '' }}
+          TELEGRAM_API_HASH: ${{ inputs.embed_telegram && secrets.TELEGRAM_API_HASH || '' }}
+        run: python .github/scripts/kmp_age_export.py assemble --target "$KMP_EXPORT_TARGET"
+      - name: Sign, verify and seal only the Android release package to the verified owner
+        if: matrix.target == 'android'
+        env:
+          KMP_EXPORT_RECIPIENT: ${{ vars.KMP_OWNER_AGE_RECIPIENT }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: python .github/scripts/kmp_age_export.py finish --target "$KMP_EXPORT_TARGET"
+      - name: Seal only the Windows portable package to the verified owner
+        if: matrix.target == 'windows'
+        env:
+          KMP_EXPORT_RECIPIENT: ${{ vars.KMP_OWNER_AGE_RECIPIENT }}
+        run: python .github/scripts/kmp_age_export.py finish --target "$KMP_EXPORT_TARGET"
+      - name: Erase private inputs, credentials, tool scratch and all plaintext packages before upload
+        if: always()
+        run: python .github/scripts/kmp_age_export.py cleanup
+      - name: Upload the single verified .age ciphertext
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: owner-sealed-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/beygram-owner-export-ciphertext/${{ matrix.bundle }}
+          retention-days: 1
+          if-no-files-found: error
