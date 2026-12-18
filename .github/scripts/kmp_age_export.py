@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seal KMP test packages for one independently verified owner X25519 recipient."""
+"""Seal KMP test packages for one independently verified owner hybrid ML-KEM-768 + X25519 recipient."""
 import argparse
 import hashlib
 import json
@@ -29,7 +29,8 @@ AGE_PINS = {
     "windows": ("age-v1.4.0-windows-amd64.zip", 20272849,
                 "127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f"),
 }
-RECIPIENT = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# Hybrid scheme: 1216 raw key bytes, padded to 1946 Bech32 digits, plus six checksum digits.
+RECIPIENT = re.compile(r"age1pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 RUN_NUMBER = re.compile(r"[0-9]{1,24}")
 AGE_HEADER = b"age-encryption.org/v1\n"
@@ -48,7 +49,7 @@ need = signing.need
 
 def recipient_checked(recipient, fingerprint):
     need(RECIPIENT.fullmatch(recipient) and FINGERPRINT.fullmatch(fingerprint),
-         "Expected a canonical age X25519 public recipient and its lowercase SHA-256.")
+         "Expected a canonical age v1.4 hybrid public recipient and its lowercase SHA-256.")
     need(hashlib.sha256(recipient.encode("ascii")).hexdigest() == fingerprint,
          "The approved recipient fingerprint does not match the environment.")
     return recipient

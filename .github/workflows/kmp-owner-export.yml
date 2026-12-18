@@ -7,7 +7,7 @@ on:
         type: string
         required: true
       recipient_fingerprint:
-        description: Independently computed SHA-256 of the verified one-use public age recipient (no newline)
+        description: Independently computed SHA-256 of the verified one-use hybrid age recipient (no newline)
         type: string
         required: true
       embed_telegram:
