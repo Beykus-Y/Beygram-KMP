@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.ghost.*
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -7,11 +8,23 @@ import io.xbot.tdlib.client.TdClient
 import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
 
-class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram, ChatMediaGateway {
+@OptIn(ExperimentalTime::class)
+private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
+
+class TdGateway internal constructor(
+    private val databaseDirectory: String,
+    native: TdLib,
+    private val ghostController: GhostModeController = GhostModeController(),
+) : Telegram, ChatMediaGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
+    constructor(databaseDirectory: String, ghostController: GhostModeController) : this(databaseDirectory, NativeTdLib, ghostController)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val td = TdClient.create(native, lifetime)
+    private val ghostGateway = GhostModeGateway(TdPrivacyOps(td)) { ghostController.config }
+    private val archive = GhostMessageArchive()
     private val documents = DocumentUploads()
     private val revokedMediaChats = MutableStateFlow<Set<Long>>(emptySet())
     private val allowedChats = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
@@ -83,17 +96,61 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                     }
                     is UpdateMessageSendSucceeded -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
                     is UpdateMessageSendFailed -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
-                    is UpdateMessageContent -> revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
-                    is UpdateMessageEdited -> revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
+                    is UpdateNewMessage -> if (archiveActive() && !update.message.isOutgoing) {
+                        archive.remember(update.message.chatId, listOf(update.message.toGhostSnapshot()))
+                    }
+                    is UpdateMessageContent -> {
+                        revokeMessages(update.chatId, listOf(update.messageId), deleted = false)
+                        if (archiveActive()) archive.onEdited(update.chatId, update.messageId, update.newContent.chatBody(), nowMillis())
+                    }
+                    is UpdateMessageEdited -> {
+                        revokeMessages(update.chatId, listOf(update.messageId), deleted = false)
+                        if (archiveActive()) archive.onEdited(update.chatId, update.messageId, nowMillis())
+                    }
                     is UpdateDeleteMessages -> if (!update.fromCache) {
                         // Non-permanent here can mean the chat no longer has access to the message.
-                        revokeMessages(update.chatId,update.messageIds,deleted = true)
-                        if (update.isPermanent) update.messageIds.forEach { documents.complete(UploadKey(update.chatId,it)) }
+                        revokeMessages(update.chatId, update.messageIds, deleted = true)
+                        if (ghostController.config.preserveDeletedMessages) archive.onDeleted(update.chatId, update.messageIds, nowMillis())
+                        if (update.isPermanent) update.messageIds.forEach { documents.complete(UploadKey(update.chatId, it)) }
                     }
                     else -> Unit
                 }
             }
         }
+        // Chat Memory archive keeps nothing while both preservation switches are off.
+        lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
+            ghostController.state.collect { config ->
+                if (!config.preserveDeletedMessages && !config.preserveEditedMessages) archive.clearAll()
+            }
+        }
+        // Presence: only force offline while hideOnline (or failClosed) is active. Normal config sends no SetOption,
+        // identical to the pre-Ghost gateway; turning the switch off restores online after a forced offline.
+        lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
+            var forcedOffline = false
+            combine(td.authorizationState, ghostController.state) { auth, config -> auth to config }.collect { (auth, config) ->
+                if (auth !is AuthorizationStateReady) {
+                    forcedOffline = false
+                    return@collect
+                }
+                val allowed = GhostPolicy.allows(config, GhostEffect.ONLINE, null)
+                if (!allowed) {
+                    if (!forcedOffline) {
+                        try {
+                            if (ghostGateway.setOnline(false) == GhostRequestResult.Sent) forcedOffline = true
+                        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                    }
+                } else if (forcedOffline) {
+                    try {
+                        if (ghostGateway.setOnline(true) == GhostRequestResult.Sent) forcedOffline = false
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                }
+            }
+        }
+    }
+
+    private fun archiveActive(): Boolean {
+        val config = ghostController.config
+        return config.preserveDeletedMessages || config.preserveEditedMessages
     }
 
     suspend fun restoreDocument(chat: Long, message: Long, document: LocalDocument) {
@@ -167,6 +224,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             ChatRow(id, chat.title, issued(chat.avatarRef()))
         }
     }
+    /** OpenChat only subscribes TDLib to the chat; it sends no ViewMessages/read receipt on its own. */
     override suspend fun open(chat: Long) { td.send(OpenChat(chatId = chat)) }
     override suspend fun leave(chat: Long) { td.send(CloseChat(chatId = chat)) }
     override suspend fun history(chat: Long): List<TextRow> {
@@ -179,7 +237,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             catch (_: Exception) { allowedChats.update { it + (chat to false) }; downloads.disallow(chat) }
         }
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
-        return messages.map {
+        val currentRows = messages.map {
             val status = when (it.sendingState) {
                 is MessageSendingStatePending -> TextStatus.Pending
                 is MessageSendingStateFailed -> TextStatus.Failed
@@ -193,6 +251,24 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             }
             TextRow(it.id, it.chatBody(), it.isOutgoing, status, media)
         }.asReversed()
+        val config = ghostController.config
+        val snapshots = currentRows.map { it.toGhostSnapshot() }
+        if (config.preserveDeletedMessages || config.preserveEditedMessages) archive.remember(chat, snapshots)
+        val visibleRows = archive.visible(chat, snapshots, config)
+        val currentById = currentRows.associateBy { it.id }
+        return visibleRows.map { row ->
+            val current = currentById[row.id]
+            TextRow(
+                id = row.id,
+                body = row.body,
+                outgoing = row.outgoing,
+                status = row.status.toTextStatus(),
+                media = if (row.deleted) null else current?.media,
+                deleted = row.deleted,
+                edited = row.edited,
+                originalBody = row.originalBody,
+            )
+        }
     }
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)
@@ -222,6 +298,14 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             }
         }
     }
+    override val ghost: GhostModeController get() = ghostController
+    override suspend fun sendTyping(chat: Long, typing: Boolean): GhostRequestResult =
+        ghostGateway.sendTyping(chat, if (typing) ChatActionTyping else ChatActionCancel)
+    override suspend fun markRead(chat: Long, ids: List<Long>, forceRead: Boolean): GhostRequestResult =
+        ghostGateway.markRead(chat, ids, forceRead)
+    override suspend fun setOnline(online: Boolean): GhostRequestResult = ghostGateway.setOnline(online)
+    override suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult =
+        ghostGateway.openContent(chat, messageId)
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }

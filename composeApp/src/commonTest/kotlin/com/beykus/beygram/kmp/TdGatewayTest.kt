@@ -13,13 +13,15 @@ import kotlin.test.*
 import kotlin.time.Duration
 
 /** TDLib's documented JSON interface, exercised below the real wrapper's request routing/serialization. */
-private class ScriptedTd(
+internal class ScriptedTd(
     private val queueSends: Boolean = false,
     private val fullLogin: Boolean = false,
     private val requirePassword: Boolean = false,
     private val rejectFirstDocument: Boolean = false,
 ) : TdLib {
     private var documentSubmissions = 0
+    private var fixtureText = "fixture"
+    private val deletedIds = mutableSetOf<Long>()
     private data class Outbox(val id: Int, val text: String, val status: TextStatus)
     private val outbox = MutableStateFlow<Outbox?>(null)
 
@@ -34,7 +36,7 @@ private class ScriptedTd(
         put("receiver_id",buildJsonObject { put("@type","messageSenderUser"); put("user_id",9) })
         put("content",buildJsonObject {
             put("@type","messageText")
-            put("text",buildJsonObject { put("@type","formattedText"); put("text",row?.text ?: "fixture") })
+            put("text",buildJsonObject { put("@type","formattedText"); put("text",row?.text ?: fixtureText) })
         })
         when (row?.status) {
             TextStatus.Pending -> put("sending_state",buildJsonObject { put("@type","messageSendingStatePending") })
@@ -74,6 +76,34 @@ private class ScriptedTd(
             put("@client_id",1); put("@type","updateAuthorizationState"); put("authorization_state",auth)
         }.toString())
     }
+    private fun emit(event: JsonObject) {
+        val routed = JsonObject(event + ("@client_id" to JsonPrimitive(1)))
+        check(events.trySend(routed.toString()).isSuccess)
+    }
+    fun emitDelete(chatId: Long = 42, ids: List<Long>, fromCache: Boolean = false, permanent: Boolean = true) {
+        if (permanent && !fromCache) deletedIds += ids
+        emit(buildJsonObject {
+            put("@type","updateDeleteMessages"); put("chat_id",chatId)
+            put("message_ids",buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            put("is_permanent",permanent); put("from_cache",fromCache)
+        })
+    }
+    fun emitContent(chatId: Long = 42, id: Long = 7, text: String) {
+        if (id == 7L) fixtureText = text
+        emit(buildJsonObject {
+            put("@type","updateMessageContent"); put("chat_id",chatId); put("message_id",id)
+            put("new_content",buildJsonObject {
+                put("@type","messageText")
+                put("text",buildJsonObject { put("@type","formattedText"); put("text",text) })
+            })
+        })
+    }
+    fun emitEdited(chatId: Long = 42, id: Long = 7, editDate: Int = 1) {
+        emit(buildJsonObject {
+            put("@type","updateMessageEdited"); put("chat_id",chatId); put("message_id",id)
+            put("edit_date",editDate); put("reply_markup",JsonNull)
+        })
+    }
     override fun createClientId() = 1
     override fun send(clientId: Int, request: String) {
         val json = Json.parseToJsonElement(request).jsonObject
@@ -98,7 +128,7 @@ private class ScriptedTd(
                 }
                 "getChatHistory" -> {
                     put("@type","messages")
-                    put("messages",buildJsonArray { add(message(outbox.value)) })
+                    put("messages",buildJsonArray { if (7L !in deletedIds) add(message(outbox.value)) })
                 }
                 "sendMessage" -> if (fullLogin) {
                     val input = json.getValue("input_message_content").jsonObject

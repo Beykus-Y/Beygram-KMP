@@ -54,11 +54,13 @@ internal fun Message.mediaSummary(allowed: Boolean): ChatMediaSummary? {
     }
 }
 
-internal fun Message.chatBody(): String = when (val native = content) {
-    is MessageText -> native.text.text
-    is MessagePhoto -> native.caption.text
-    is MessageAudio -> native.caption.text
-    is MessageVoiceNote -> native.caption.text
-    is MessageDocument -> native.caption.text
+internal fun MessageContent.chatBody(): String = when (this) {
+    is MessageText -> text.text
+    is MessagePhoto -> caption.text
+    is MessageAudio -> caption.text
+    is MessageVoiceNote -> caption.text
+    is MessageDocument -> caption.text
     else -> "[Media]"
 }
+
+internal fun Message.chatBody(): String = content.chatBody()

@@ -5,6 +5,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = "BeyGram-KMP"
 include(":composeApp", ":androidApp")
-for (name in listOf("music-core","design-ui")) {
+for (name in listOf("music-core","ghost-core","design-ui")) {
     if (file("$name/build.gradle.kts").isFile) include(":$name")
 }
