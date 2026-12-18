@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp.android
 
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Build
 import android.view.View
@@ -44,6 +45,12 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun setLightSystemBars(light: Boolean) {
+        // The themed root paints an opaque surface behind the bars. Do not layer Android's default
+        // contrast scrim over that surface in three-button navigation on edge-to-edge API levels.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O..34) {
+            window.navigationBarColor = if (light) Color.WHITE else Color.BLACK
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
