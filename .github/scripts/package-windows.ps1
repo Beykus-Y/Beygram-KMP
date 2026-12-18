@@ -10,9 +10,10 @@ if (!(Test-Path (Join-Path $image 'runtime')) -or !(Test-Path (Join-Path $image 
     throw 'Expected bundled runtime and app payload'
 }
 # Preserve the third-party decoder notice next to the executable and in the desktop app JAR.
-$decoder = @(Get-ChildItem (Join-Path $image 'app') -Recurse -File -Filter 'concentus-1.0.2.jar')
-if ($decoder.Count -ne 1 -or (Get-FileHash $decoder[0].FullName).Hash.ToLowerInvariant() -ne '3584da8a1ac7e0814a03ce3c1b1e70250bf7b07668bc39eea1048796d6471ce3') {
-    throw 'Unexpected Concentus dependency in portable image'
+$decoder = @(Get-ChildItem (Join-Path $image 'app') -Recurse -File -Filter 'concentus-1.0.2*.jar')
+if ($decoder.Count -ne 1) { throw "Expected one Concentus JAR in the portable image, found $($decoder.Count)" }
+if ((Get-FileHash -LiteralPath $decoder[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3584da8a1ac7e0814a03ce3c1b1e70250bf7b07668bc39eea1048796d6471ce3') {
+    throw "Concentus JAR integrity check failed for $($decoder[0].Name)"
 }
 Copy-Item composeApp/src/desktopMain/resources/META-INF/LICENSE-concentus-1.0.2.txt (Join-Path $image 'LICENSE-concentus-1.0.2.txt')
 $out = New-Item -ItemType Directory -Force -Path 'out/windows'
