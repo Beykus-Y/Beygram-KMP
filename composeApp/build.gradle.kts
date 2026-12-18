@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.kotlin.multiplatform.library")
@@ -34,4 +35,13 @@ kotlin {
         }
     }
 }
-compose.desktop.application { mainClass = "com.beykus.beygram.kmp.MainKt" }
+compose.desktop.application {
+    mainClass = "com.beykus.beygram.kmp.MainKt"
+    nativeDistributions {
+        targetFormats(TargetFormat.Msi)
+        packageName = "BeyGram-KMP"
+        packageVersion = "0.1.0"
+        // createDistributable makes the portable app image without building an MSI or requiring WiX.
+        modules("java.desktop", "java.logging", "java.net.http", "java.naming", "java.management", "jdk.unsupported", "jdk.crypto.ec")
+    }
+}
