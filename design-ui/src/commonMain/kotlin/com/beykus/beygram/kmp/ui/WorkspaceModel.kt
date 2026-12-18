@@ -16,8 +16,9 @@ data class ChatWorkspaceState(
 data class ChatWorkspaceActions(
     val openChat: (Long) -> Unit,
     val closeChat: () -> Unit,
-    val sendMessage: (Long, String) -> Unit,
+    /** Complete only when the transport accepts this send; throw to retain a retryable draft. */
+    val sendMessage: suspend (Long, String) -> Unit,
     val togglePlayback: () -> Unit = {},
 )
-internal fun canSubmit(text: String, enabled: Boolean) = enabled && text.isNotBlank()
+internal fun canSubmit(text: String, enabled: Boolean) = enabled && text.isNotBlank() && text.length <= 4096
 internal fun isTwoPane(widthDp: Float) = widthDp >= 760f

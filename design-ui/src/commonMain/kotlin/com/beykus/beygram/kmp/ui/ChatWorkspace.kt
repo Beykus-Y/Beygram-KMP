@@ -18,15 +18,17 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 data class ChatLabels(val chats:String, val back:String, val select:String, val noChats:String,
     val noMessages:String, val message:String, val send:String, val play:String, val pause:String,
-    val loading:String, val unread:(Int)->String) {
+    val loading:String, val failedSend:String, val unread:(Int)->String) {
     companion object {
         val English = ChatLabels("Chats","Back","Select a chat","No chats yet","No messages yet",
-            "Message","Send","Play","Pause","Loading") { "$it unread" }
+            "Message","Send","Play","Pause","Loading","Couldn’t send. Your draft is saved; try again.") { "$it unread" }
         val Russian = ChatLabels("Чаты","Назад","Выберите чат","Чатов пока нет","Сообщений пока нет",
-            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка") { "Непрочитанных: $it" }
+            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка","Не удалось отправить. Черновик сохранён, попробуйте ещё раз.") { "Непрочитанных: $it" }
     }
 }
 
@@ -35,6 +37,9 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
                   labels:ChatLabels=ChatLabels.English) {
     val p = workspacePalette.current
     val drafts = remember { mutableStateMapOf<Long,String>() }
+    val pending = remember { mutableStateMapOf<Long,Boolean>() }
+    val failed = remember { mutableStateMapOf<Long,Boolean>() }
+    val scope = rememberCoroutineScope()
     BoxWithConstraints(modifier.fillMaxSize().background(p.background)) {
         val split = isTwoPane(maxWidth.value)
         val rail = (maxWidth * 0.34f).coerceIn(260.dp,396.dp)
@@ -49,10 +54,24 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
                 val id = state.selectedChatId
                 if (id != null) key(id) {
                     val draft = drafts[id].orEmpty()
-                    ThreadPane(id, state, labels, !split, draft, { drafts[id] = it }, actions.closeChat) {
-                        if (canSubmit(draft, state.sendEnabled)) {
-                            actions.sendMessage(id, draft.trim())
-                            drafts.remove(id)
+                    val enabled = state.sendEnabled && pending[id] != true
+                    ThreadPane(id, state, labels, !split, draft, enabled, failed[id] == true,
+                        { drafts[id] = it; failed.remove(id) }, actions.closeChat) {
+                        if (canSubmit(draft, enabled) && pending[id] != true) {
+                            pending[id] = true
+                            failed.remove(id)
+                            scope.launch {
+                                try {
+                                    actions.sendMessage(id, draft.trim())
+                                    if (drafts[id] == draft) drafts.remove(id)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    failed[id] = true
+                                } finally {
+                                    pending.remove(id)
+                                }
+                            }
                         }
                     }
                 } else if (split) {
@@ -115,7 +134,7 @@ private fun OneLine(text:String, emphasis:Boolean) {
 
 @Composable
 private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, back:Boolean,
-    draft:String, edit:(String)->Unit, goBack:()->Unit, send:()->Unit) {
+    draft:String, enabled:Boolean, failed:Boolean, edit:(String)->Unit, goBack:()->Unit, send:()->Unit) {
     val p=workspacePalette.current
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -138,12 +157,13 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
                 }
             }
         }
+        if(failed) Text(labels.failedSend,Modifier.padding(horizontal=12.dp).semantics { liveRegion=LiveRegionMode.Polite },color=MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
             OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
                 if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
-                    && canSubmit(draft,state.sendEnabled)) {send();true} else false
+                    && canSubmit(draft,enabled)) {send();true} else false
             },placeholder={Text(labels.message)},maxLines=5,shape=RoundedCornerShape(22.dp))
-            TextButton(onClick=send, enabled=canSubmit(draft,state.sendEnabled)) {Text(labels.send)}
+            TextButton(onClick=send, enabled=canSubmit(draft,enabled)) {Text(labels.send)}
         }
     }
 }

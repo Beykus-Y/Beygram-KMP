@@ -57,6 +57,25 @@ class ChatWorkspaceTest {
         writeFrame("desktop-1120x700",onRoot().captureToImage())
     }
 
+    @Test fun rejectedSendKeepsDraftAndRetryClearsItOnlyAfterSuccess() = runDesktopComposeUiTest(390,844) {
+        var attempts=0
+        setContent {
+            BeyGramTheme {
+                ChatWorkspace(ChatWorkspaceState(listOf(one),42,emptyList()),ChatWorkspaceActions({},{},{_,_ ->
+                    attempts++
+                    if(attempts==1) error("Offline fixture")
+                }))
+            }
+        }
+        onNode(hasSetTextAction()).performTextInput("Keep me")
+        onNodeWithText("Send").performClick()
+        onNodeWithText(ChatLabels.English.failedSend).assertIsDisplayed()
+        onNodeWithText("Keep me").assertExists()
+        onNodeWithText("Send").performClick()
+        onNodeWithText("Send").assertIsNotEnabled()
+        runOnIdle { assertEquals(2,attempts) }
+    }
+
     @Test fun sharedGlassProgramCompilesWithSkia() {
         RuntimeEffect.makeForShader(GlassSkSL).close()
     }
