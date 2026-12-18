@@ -45,7 +45,7 @@ class ChatWorkspaceTest {
         }
         onNodeWithText("Pinned chat").assertExists()
         onNodeWithText("Фото").assertExists()
-        onNodeWithContentDescription("Pinned").assertExists()
+        onNodeWithContentDescription("Закреплено").assertExists()
         // Short list is already near the end, so the scroll pagination callback runs.
         waitUntil(timeoutMillis = 3_000) { loadedMore > 0 }
     }
@@ -62,14 +62,14 @@ class ChatWorkspaceTest {
         }
         onNodeWithText(one.title).performClick()
         onNodeWithText(two.title).assertDoesNotExist()
-        onNodeWithContentDescription("Voice message").assertIsDisplayed()
+        onNodeWithContentDescription("Голосовое сообщение").assertIsDisplayed()
         onNode(hasSetTextAction()).performTextInput("  Ready  ")
-        onNodeWithContentDescription("Send").performClick()
+        onNodeWithContentDescription("Отправить").performClick()
         runOnIdle { assertEquals(listOf(42L to "  Ready  "),emitted) }
-        onNodeWithContentDescription("Send").assertDoesNotExist()
-        onNodeWithContentDescription("Voice message").assertIsDisplayed()
+        onNodeWithContentDescription("Отправить").assertDoesNotExist()
+        onNodeWithContentDescription("Голосовое сообщение").assertIsDisplayed()
         writeFrame("phone-390x844",onRoot().captureToImage())
-        onNodeWithContentDescription("Back").performClick()
+        onNodeWithContentDescription("Назад").performClick()
         onNodeWithText(two.title).assertExists()
     }
 
@@ -83,13 +83,13 @@ class ChatWorkspaceTest {
                     ChatWorkspaceActions({id=it},{id=null},{_,_->},{playing=!playing}))
             }
         }
-        onNodeWithText("Select a chat").assertExists()
+        onNodeWithText("Выберите чат").assertExists()
         onNodeWithText(one.title).performClick()
         onNodeWithText(two.title).assertExists()
         onNodeWithText("Same room, bigger canvas.").assertIsDisplayed()
-        onNodeWithContentDescription("Back").assertDoesNotExist()
-        onNodeWithContentDescription("Play").performClick()
-        onNodeWithContentDescription("Pause").assertIsDisplayed()
+        onNodeWithContentDescription("Назад").assertDoesNotExist()
+        onNodeWithContentDescription("Воспроизвести").performClick()
+        onNodeWithContentDescription("Пауза").assertIsDisplayed()
         writeFrame("desktop-1120x700",onRoot().captureToImage())
     }
 
@@ -104,11 +104,11 @@ class ChatWorkspaceTest {
             }
         }
         onNode(hasSetTextAction()).performTextInput("Keep me")
-        onNodeWithContentDescription("Send").performClick()
+        onNodeWithContentDescription("Отправить").performClick()
         onNodeWithText(ChatLabels.English.failedSend).assertIsDisplayed()
         onNodeWithText("Keep me").assertExists()
-        onNodeWithContentDescription("Send").performClick()
-        onNodeWithContentDescription("Voice message").assertIsDisplayed()
+        onNodeWithContentDescription("Отправить").performClick()
+        onNodeWithContentDescription("Голосовое сообщение").assertIsDisplayed()
         runOnIdle { assertEquals(2,attempts) }
     }
 
@@ -137,7 +137,7 @@ class ChatWorkspaceTest {
         var portable by mutableStateOf(false)
         setContent {
             CompositionLocalProvider(PreferPortableGlass provides portable) {
-                BeyGramTheme(BeyGramThemeMode.Dark,BeyGramStyle.LiquidGlass) {
+                BeyGramTheme(BeyGramThemeMode.Dark,BeyGramStyle.MaterialClassic) {
                     ChatWorkspace(ChatWorkspaceState(listOf(one,two),42,
                         listOf(UiMessage(1,"Catch the light across the controls.",false),
                                UiMessage(2,"Same layout, two real rendering paths.",true)),
@@ -162,8 +162,8 @@ class ChatWorkspaceTest {
         var mode by mutableStateOf(BeyGramThemeMode.Light)
         var portable by mutableStateOf(false)
         var labels by mutableStateOf(ChatLabels.English)
-        val colors = listOf(BeyGramThemeMode.Light to warmLight,
-            BeyGramThemeMode.Dark to warmDark, BeyGramThemeMode.Amoled to warmDark)
+        val colors = listOf(BeyGramThemeMode.Light to glassLight,
+            BeyGramThemeMode.Dark to glassDark, BeyGramThemeMode.Amoled to glassDark)
         setContent {
             CompositionLocalProvider(PreferPortableGlass provides portable) {
                 BeyGramTheme(mode,BeyGramStyle.LiquidGlass) {
@@ -174,7 +174,7 @@ class ChatWorkspaceTest {
         }
         for ((variant,palette) in colors) for (isPortable in listOf(false,true)) {
             runOnIdle { mode=variant; portable=isPortable; labels=ChatLabels.English }
-            val back=onNodeWithContentDescription("Back",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
+            val back=onNodeWithContentDescription("Назад",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             val placeholder=onNodeWithText("Сообщение...",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             val page=onRoot().captureToImage()
             runOnIdle { labels=ChatLabels.English.copy(back="",message="") }

@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.ui.folders
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,7 +45,9 @@ import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
 import com.beykus.beygram.kmp.ui.DesktopMetrics
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.workspacePalette
+import com.beykus.beygram.kmp.ui.workspaceSurface
 
 internal fun folderRailGlyph(title: String, isMain: Boolean): DesktopGlyph {
     if (isMain) return DesktopGlyph.Chat
@@ -58,11 +61,6 @@ internal fun folderRailGlyph(title: String, isMain: Boolean): DesktopGlyph {
     }
 }
 
-/**
- * Vertical folder list of the 68dp desktop rail. Items are 56dp tall, show a 20dp icon with a
- * compact unread badge over its corner and a 3dp active bar at the left edge. The parent paints
- * the rail background and hosts the pinned top/bottom controls.
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FolderRail(
@@ -75,6 +73,7 @@ fun FolderRail(
 ) {
     if (tabs.isEmpty()) return
     val p = workspacePalette.current
+    val geometry = workspaceGeometry()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 4.dp),
@@ -89,8 +88,9 @@ fun FolderRail(
             val interaction = remember(tab.id) { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
             val pressed by interaction.collectIsPressedAsState()
+            val shape = RoundedCornerShape(geometry.railItemRadius)
             val bg = when {
-                active -> p.activeRow.copy(alpha = if (hovered) 0.86f else 1f)
+                active -> p.activeRow
                 pressed -> p.line
                 hovered -> p.hover
                 else -> Color.Transparent
@@ -99,7 +99,17 @@ fun FolderRail(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(DesktopMetrics.railItemHeight)
-                    .background(bg)
+                    .padding(
+                        horizontal = if (geometry.classic) 0.dp else 4.dp,
+                        vertical = if (geometry.classic) 0.dp else 2.dp,
+                    )
+                    .then(
+                        when {
+                            active && geometry.glass -> Modifier.workspaceSurface(shape, bg, elevated = true)
+                            active || hovered || pressed -> Modifier.clip(shape).background(bg, shape)
+                            else -> Modifier
+                        },
+                    )
                     .hoverable(interaction)
                     .combinedClickable(
                         interactionSource = interaction,
@@ -114,7 +124,7 @@ fun FolderRail(
                         if (unread != null) stateDescription = labels.unread(unread)
                     },
             ) {
-                if (active) {
+                if (active && geometry.classic) {
                     Box(
                         Modifier
                             .align(Alignment.CenterStart)
@@ -170,7 +180,7 @@ fun FolderRail(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 3.dp),
+                        modifier = Modifier.padding(horizontal = 1.dp),
                     )
                 }
             }

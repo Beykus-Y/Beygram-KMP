@@ -59,12 +59,12 @@ internal fun rememberAttachmentActions(
                 catch (e: CancellationException) { throw e }
                 catch (e: DocumentSelectionException) {
                     error = when (e.reason) {
-                        DocumentError.Empty -> "The file is empty."
-                        DocumentError.TooLarge -> "This test build supports files up to 32 MB."
-                        DocumentError.OutboxFull -> "Android’s attachment outbox is full. Wait for pending uploads to finish."
+                        DocumentError.Empty -> "Файл пуст."
+                        DocumentError.TooLarge -> "Эта сборка поддерживает файлы до 32 МБ."
+                        DocumentError.OutboxFull -> "Очередь вложений переполнена. Дождитесь завершения загрузок."
                     }
                 }
-                catch (_: Exception) { error = "Could not read the selected file. Choose it again." }
+                catch (_: Exception) { error = "Не удалось прочитать выбранный файл. Выберите его снова." }
                 finally { pending = false }
             }
         }
@@ -76,7 +76,7 @@ internal fun rememberAttachmentActions(
                 TextButton(enabled = !pending, onClick = {
                     if (!attempted) selected.discardUnsubmittedCopy()
                     document = null; attempted = false; uncertain = false; error = null
-                }) { Text("Remove file") }
+                }) { Text("Убрать файл") }
                 TextButton(enabled = !pending && !uncertain, onClick = {
                     if (!pending && !uncertain) {
                         pending = true
@@ -87,16 +87,16 @@ internal fun rememberAttachmentActions(
                             catch (e: CancellationException) { throw e }
                             catch (_: DocumentNotQueuedException) {
                                 attempted = false
-                                error = "The file was not queued. You can retry or remove it."
+                                error = "Файл не поставлен в очередь. Можно повторить отправку или убрать его."
                             }
                             catch (_: Exception) {
                                 uncertain = true
-                                error = "Could not confirm whether the file was queued. Check the chat before sending again."
+                                error = "Не удалось подтвердить постановку файла в очередь. Проверьте чат перед повторной отправкой."
                             }
                             finally { pending = false }
                         }
                     }
-                }) { Text("Send file") }
+                }) { Text("Отправить файл") }
             }
         }
         error?.let { Text(it, color = MaterialTheme.colors.error) }

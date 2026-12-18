@@ -46,7 +46,7 @@ internal fun WorkspaceMessageMetaRow(
                 tint = if (message.read) p.accent else p.muted,
                 modifier = Modifier
                     .size(13.dp)
-                    .clearAndSetSemantics { contentDescription = if (message.read) "Read" else "Sent" },
+                    .clearAndSetSemantics { contentDescription = if (message.read) "Прочитано" else "Отправлено" },
                 strokeScale = 1.15f,
             )
         }

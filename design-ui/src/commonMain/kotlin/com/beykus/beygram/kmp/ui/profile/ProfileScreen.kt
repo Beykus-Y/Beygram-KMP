@@ -44,7 +44,9 @@ import com.beykus.beygram.kmp.ui.UiChatMedia
 import com.beykus.beygram.kmp.ui.UiMediaRef
 import com.beykus.beygram.kmp.ui.UiMediaState
 import com.beykus.beygram.kmp.ui.WorkspaceAvatar
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.workspacePalette
+import com.beykus.beygram.kmp.ui.workspaceSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -146,6 +148,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
 ) {
     val p = workspacePalette.current
+    val geometry = workspaceGeometry()
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var copiedKey by remember(profile.chatId) { mutableStateOf<String?>(null) }
@@ -162,7 +165,12 @@ fun ProfileScreen(
         }
     }
 
-    Column(modifier.fillMaxSize().background(p.panel)) {
+    Column(
+        modifier.fillMaxSize().then(
+            if (geometry.panelGap > 0.dp) Modifier.workspaceSurface(RoundedCornerShape(geometry.panelRadius), p.panel, elevated = true)
+            else Modifier.background(p.panel),
+        ),
+    ) {
         // Inspector top bar with close X.
         Row(
             Modifier.fillMaxWidth().height(44.dp).padding(start = 14.dp, end = 6.dp),
@@ -178,14 +186,14 @@ fun ProfileScreen(
             )
             DesktopIconButton(
                 glyph = DesktopGlyph.Close,
-                contentDescription = "Close profile",
+                contentDescription = "Закрыть профиль",
                 onClick = onBack,
                 size = 32.dp,
                 glyphSize = 15.dp,
                 tooltip = "Закрыть",
             )
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+        if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
 
         Column(
             Modifier
@@ -229,7 +237,7 @@ fun ProfileScreen(
                 }
             }
             val online = profile.subtitle.equals("online", ignoreCase = true)
-            val subtitle = profile.subtitle.ifBlank { if (online) "online" else "" }
+            val subtitle = if (online) "в сети" else profile.subtitle
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(1.dp))
                 Text(
@@ -374,6 +382,7 @@ private fun ProfileActionTile(
     tooltip: String? = label,
 ) {
     val p = workspacePalette.current
+    val geometry = workspaceGeometry()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -384,21 +393,18 @@ private fun ProfileActionTile(
             showTip = true
         } else showTip = false
     }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(geometry.cardRadius)
+    val fill = when {
+        pressed -> p.line
+        selected || hovered -> p.activeRow
+        else -> p.card
+    }
     Box(modifier) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .height(54.dp)
-                .clip(shape)
-                .background(
-                    when {
-                        pressed -> p.line
-                        selected || hovered -> p.activeRow
-                        else -> p.card
-                    },
-                    shape,
-                )
+                .workspaceSurface(shape, fill, outline = geometry.classic, elevated = geometry.glass)
                 .hoverable(interaction)
                 .clickable(
                     interactionSource = interaction,
@@ -478,7 +484,12 @@ private fun MetadataRow(
 @Composable
 private fun MetadataDivider() {
     val p = workspacePalette.current
-    Box(Modifier.fillMaxWidth().padding(start = 32.dp).height(1.dp).background(p.line.copy(alpha = 0.75f)))
+    val geometry = workspaceGeometry()
+    if (geometry.dividers) {
+        Box(Modifier.fillMaxWidth().padding(start = 32.dp).height(1.dp).background(p.line.copy(alpha = 0.75f)))
+    } else {
+        Spacer(Modifier.height(2.dp))
+    }
 }
 
 @Composable
@@ -487,10 +498,11 @@ private fun MediaCountsBlock(
     onOpen: (UiSharedMediaTab) -> Unit,
 ) {
     val p = workspacePalette.current
-    val shape = RoundedCornerShape(10.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(p.playerBar)) {
+    val geometry = workspaceGeometry()
+    val shape = RoundedCornerShape(geometry.cardRadius)
+    Column(Modifier.fillMaxWidth().workspaceSurface(shape, p.playerBar, outline = geometry.classic, elevated = geometry.glass)) {
         UiSharedMediaTab.entries.forEachIndexed { index, tab ->
-            if (index > 0) Box(Modifier.fillMaxWidth().padding(start = 38.dp).height(1.dp).background(p.line.copy(alpha = 0.8f)))
+            if (index > 0 && geometry.dividers) Box(Modifier.fillMaxWidth().padding(start = 38.dp).height(1.dp).background(p.line.copy(alpha = 0.8f)))
             val interaction = remember(tab) { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
             val pressed by interaction.collectIsPressedAsState()
@@ -534,7 +546,7 @@ private fun MediaContentView(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             DesktopIconButton(
                 glyph = DesktopGlyph.Back,
-                contentDescription = "Back to media list",
+                contentDescription = "К списку медиа",
                 onClick = onBack,
                 size = 28.dp,
                 glyphSize = 14.dp,

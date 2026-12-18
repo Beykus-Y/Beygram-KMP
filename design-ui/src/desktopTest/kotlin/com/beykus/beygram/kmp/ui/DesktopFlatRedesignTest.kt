@@ -82,7 +82,7 @@ class DesktopFlatRedesignTest {
         // Counts list is gone while the grid is open (no duplicate tabs/counters).
         onNodeWithText("Файлы").assertDoesNotExist()
         onNodeWithText("Музыка").assertDoesNotExist()
-        onNodeWithContentDescription("Back to media list").performClick()
+        onNodeWithContentDescription("К списку медиа").performClick()
         onNodeWithText("Файлы").assertIsDisplayed()
         onNodeWithContentDescription("Preview 1").assertDoesNotExist()
 
@@ -96,7 +96,7 @@ class DesktopFlatRedesignTest {
             assertEquals(1, calls)
             assertEquals(1, searches)
         }
-        onNodeWithContentDescription("Close profile").performClick()
+        onNodeWithContentDescription("Закрыть профиль").performClick()
         runOnIdle { assertEquals(1, back) }
     }
 

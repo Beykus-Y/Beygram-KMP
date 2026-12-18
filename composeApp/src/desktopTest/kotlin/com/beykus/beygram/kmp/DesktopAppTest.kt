@@ -15,10 +15,10 @@ class DesktopAppTest {
         org.junit.Assume.assumeTrue("requires an audio mixer for native playback",System.getenv("BEYGRAM_MUSIC_SOUND_PROOF") == "1")
         runDesktopComposeUiTest(1120,720) {
             setContent { App(DesktopFixture()) }
-        onNodeWithContentDescription("Music").performClick()
-        onNodeWithText("Play Afterglow").performClick()
-        onNodeWithContentDescription("Back to BeyGram").performClick()
-        waitUntil(timeoutMillis=18_000) { onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("Музыка").performClick()
+        onNodeWithText("Включить Afterglow").performClick()
+        onNodeWithContentDescription("Назад к BeyGram").performClick()
+        waitUntil(timeoutMillis=18_000) { onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() }
         val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
         if(evidence != null) {
             val bitmap = onRoot().captureToImage().asSkiaBitmap()
@@ -29,13 +29,13 @@ class DesktopAppTest {
             }
         }
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
-        onNodeWithContentDescription("Pause").performClick()
-        waitUntil(timeoutMillis=4_000) { onAllNodesWithContentDescription("Play").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("Пауза").performClick()
+        waitUntil(timeoutMillis=4_000) { onAllNodesWithContentDescription("Воспроизвести").fetchSemanticsNodes().isNotEmpty() }
         Thread.sleep(400)
-        onNodeWithContentDescription("Play").assertIsDisplayed()
-        onNodeWithContentDescription("Play").performClick()
-        waitUntil(timeoutMillis=10_000) { onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithContentDescription("Close").performClick()
+        onNodeWithContentDescription("Воспроизвести").assertIsDisplayed()
+        onNodeWithContentDescription("Воспроизвести").performClick()
+        waitUntil(timeoutMillis=10_000) { onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("Закрыть").performClick()
         onNodeWithTag("miniPlayer", useUnmergedTree=true).assertDoesNotExist()
         }
     }
@@ -45,14 +45,14 @@ class DesktopAppTest {
         val file = LocalDocument("/fixture/report.pdf","report.pdf")
         setContent { App(gateway, DocumentChooser { file }) }
         onNodeWithText("Inbox fixture").performClick()
-        onNodeWithContentDescription("Attach file").performClick()
+        onNodeWithContentDescription("Прикрепить файл").performClick()
         onNodeWithText("report.pdf").assertIsDisplayed()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
-        onNodeWithText("Remove file").performClick()
-        onNodeWithText("Send file").assertDoesNotExist()
+        onNodeWithText("Убрать файл").performClick()
+        onNodeWithText("Отправить файл").assertDoesNotExist()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
-        onNodeWithContentDescription("Attach file").performClick()
-        onNodeWithText("Send file").performClick()
+        onNodeWithContentDescription("Прикрепить файл").performClick()
+        onNodeWithText("Отправить файл").performClick()
         runOnIdle { assertEquals(listOf(22L to "report.pdf"),gateway.documents) }
         onNodeWithText("report.pdf").assertIsDisplayed()
     }
@@ -64,14 +64,14 @@ class DesktopAppTest {
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
         onNodeWithText("Gateway history fixture").assertIsDisplayed()
         onNode(hasSetTextAction()).performTextInput("  Exact text  ")
-        onNodeWithContentDescription("Send").performClick()
-        onNodeWithText("Sending…").assertIsDisplayed()
+        onNodeWithContentDescription("Отправить").performClick()
+        onNodeWithText("Отправляется…").assertIsDisplayed()
         runOnIdle {
             assertEquals(listOf(22L to "  Exact text  "), gateway.sends)
             gateway.delivery = TextStatus.Failed
             check(gateway.changedChats.tryEmit(22))
         }
-        onNodeWithText("Not sent").assertIsDisplayed()
+        onNodeWithText("Не отправлено").assertIsDisplayed()
         onNodeWithText("  Exact text  ").assertIsDisplayed()
     }
 }
