@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,14 +35,14 @@ internal fun ProfileWorkspaceScreen(
     val p = workspaceColors()
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var profile by remember(chatId) { mutableStateOf<UiProfile?>(null) }
-    var loadingProfile by remember(chatId) { mutableStateOf(true) }
-    var profileError by remember(chatId) { mutableStateOf<String?>(null) }
-    var selectedTab by remember(chatId) { mutableStateOf(UiSharedMediaTab.Media) }
-    val tabStates = remember(chatId) { mutableStateMapOf<UiSharedMediaTab, UiSharedMediaTabState>() }
-    val tabCursors = remember(chatId) { mutableStateMapOf<UiSharedMediaTab, Long>() }
-    var muted by remember(chatId) { mutableStateOf(false) }
-    var statusBanner by remember(chatId) { mutableStateOf<String?>(null) }
+    var profile by remember(gateway, chatId) { mutableStateOf<UiProfile?>(null) }
+    var loadingProfile by remember(gateway, chatId) { mutableStateOf(true) }
+    var profileError by remember(gateway, chatId) { mutableStateOf<String?>(null) }
+    var selectedTab by remember(gateway, chatId) { mutableStateOf(UiSharedMediaTab.Media) }
+    val tabStates = remember(gateway, chatId) { mutableStateMapOf<UiSharedMediaTab, UiSharedMediaTabState>() }
+    val tabCursors = remember(gateway, chatId) { mutableStateMapOf<UiSharedMediaTab, Long>() }
+    var muted by remember(gateway, chatId) { mutableStateOf(false) }
+    var statusBanner by remember(gateway, chatId) { mutableStateOf<String?>(null) }
 
     suspend fun loadTabPage(tab: UiSharedMediaTab, reset: Boolean) {
         val current = if (reset) UiSharedMediaTabState(loading = true) else (tabStates[tab] ?: UiSharedMediaTabState()).copy(loadingMore = true, error = null)
@@ -57,7 +56,7 @@ internal fun ProfileWorkspaceScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            tabStates[tab] = current.copy(loading = false, loadingMore = false, error = "Failed to load shared media")
+            tabStates[tab] = current.copy(loading = false, loadingMore = false, error = "Не удалось загрузить общие медиа")
         }
     }
 
@@ -66,7 +65,13 @@ internal fun ProfileWorkspaceScreen(
         profileError = null
         try {
             val info = gateway.chatProfile(chatId)
-            val counts = runCatching { gateway.sharedMediaCounts(chatId).toUiCounts() }.getOrDefault(emptyMap())
+            val counts = try {
+                gateway.sharedMediaCounts(chatId).toUiCounts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
             profile = info.toUiProfile().copy(counts = counts)
             loadingProfile = false
             loadTabPage(selectedTab, reset = true)
@@ -74,7 +79,7 @@ internal fun ProfileWorkspaceScreen(
             throw e
         } catch (_: Exception) {
             loadingProfile = false
-            profileError = "Could not load profile."
+            profileError = "Не удалось загрузить профиль."
         }
     }
 
@@ -83,13 +88,13 @@ internal fun ProfileWorkspaceScreen(
         Column(modifier.fillMaxSize().background(p.panel)) {
             Row(Modifier.fillMaxWidth().height(44.dp).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Профиль", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                DesktopIconButton(DesktopGlyph.Close, "Close profile", onBack, size = 32.dp, glyphSize = 15.dp, tooltip = "Закрыть")
+                DesktopIconButton(DesktopGlyph.Close, "Закрыть профиль", onBack, size = 32.dp, glyphSize = 15.dp, tooltip = "Закрыть")
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     loadingProfile -> CircularProgressIndicator(color = scheme.primary)
-                    profileError != null -> Text(profileError!!, color = scheme.error)
+                    profileError != null -> Text(profileError ?: "", color = scheme.error)
                 }
             }
         }
@@ -119,14 +124,28 @@ internal fun ProfileWorkspaceScreen(
             onBack()
         },
         muted = muted,
-        onCall = { statusBanner = "Voice calls are not available in this KMP build yet." },
+        onCall = { statusBanner = "Голосовые звонки пока недоступны в этой сборке KMP." },
         onSearch = {
             onBack()
             onOpenSearch()
         },
         onToggleMute = {
-            muted = !muted
-            statusBanner = if (muted) "Notifications muted for this chat." else "Notifications unmuted for this chat."
+            val next = !muted
+            statusBanner = null
+            scope.launch {
+                try {
+                    gateway.setMuted(chatId, next)
+                        .onSuccess {
+                            muted = next
+                            statusBanner = if (next) "Уведомления для этого чата отключены." else "Уведомления для этого чата включены."
+                        }
+                        .onFailure { statusBanner = "Не удалось изменить уведомления чата." }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    statusBanner = "Не удалось изменить уведомления чата."
+                }
+            }
         },
         onNotifications = onOpenNotifications,
         statusBanner = statusBanner,

@@ -46,14 +46,14 @@ private fun ProfileInfo.subtitle(): String = when (kind) {
 }
 
 fun ProfilePresence.toLabel(): String = when (this) {
-    ProfilePresence.Bot -> "Bot"
-    ProfilePresence.DeletedAccount -> "Deleted account"
-    ProfilePresence.Online -> "Online"
-    is ProfilePresence.LastSeen -> "Last seen recently"
-    ProfilePresence.Recently -> "Last seen recently"
-    ProfilePresence.LastWeek -> "Last seen last week"
-    ProfilePresence.LastMonth -> "Last seen last month"
-    ProfilePresence.LongAgo -> "Last seen a long time ago"
+    ProfilePresence.Bot -> "Бот"
+    ProfilePresence.DeletedAccount -> "Удалённый аккаунт"
+    ProfilePresence.Online -> "В сети"
+    is ProfilePresence.LastSeen -> "Был(а) недавно"
+    ProfilePresence.Recently -> "Был(а) недавно"
+    ProfilePresence.LastWeek -> "Был(а) на прошлой неделе"
+    ProfilePresence.LastMonth -> "Был(а) в прошлом месяце"
+    ProfilePresence.LongAgo -> "Был(а) давно"
 }
 
 fun ProfileMember.toUiMember(): UiProfileMember = UiProfileMember(
@@ -61,8 +61,8 @@ fun ProfileMember.toUiMember(): UiProfileMember = UiProfileMember(
     name = name,
     username = username,
     role = when (role) {
-        ProfileMemberRole.Owner -> "Owner"
-        ProfileMemberRole.Admin -> "Admin"
+        ProfileMemberRole.Owner -> "Владелец"
+        ProfileMemberRole.Admin -> "Администратор"
         ProfileMemberRole.Member -> ""
     },
     online = online,

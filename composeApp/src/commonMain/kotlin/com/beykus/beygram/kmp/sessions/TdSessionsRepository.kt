@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp.sessions
 
+import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.ConfirmSession
 import io.xbot.tdlib.api.GetActiveSessions
 import io.xbot.tdlib.api.Sessions
@@ -10,7 +11,6 @@ import io.xbot.tdlib.api.TerminateAllOtherSessions
 import io.xbot.tdlib.api.TerminateSession
 import io.xbot.tdlib.api.ToggleSessionCanAcceptCalls
 import io.xbot.tdlib.api.ToggleSessionCanAcceptSecretChats
-import kotlinx.coroutines.CancellationException
 
 interface SessionsRepository {
     suspend fun getActiveSessions(): Result<ActiveSessions>
@@ -66,12 +66,4 @@ class TdSessionsRepository internal constructor(
             )
             Unit
         }
-
-    private inline fun <T> runCatchingExceptCancellation(block: () -> T): Result<T> = try {
-        Result.success(block())
-    } catch (c: CancellationException) {
-        throw c
-    } catch (t: Throwable) {
-        Result.failure(t)
-    }
 }

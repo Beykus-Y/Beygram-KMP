@@ -5,17 +5,17 @@ import java.text.DateFormat
 import java.util.Date
 
 actual fun formatSessionTimestamp(epochSeconds: Long): String {
-    if (epochSeconds <= 0L) return "Not specified"
+    if (epochSeconds <= 0L) return "Не указано"
     return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
         .format(Date(epochSeconds * 1000L))
 }
 
 actual fun formatSessionRelativeActivity(epochSeconds: Long): String {
-    if (epochSeconds <= 0L) return "Activity unknown"
+    if (epochSeconds <= 0L) return "Активность неизвестна"
     val millis = epochSeconds * 1000L
     val now = System.currentTimeMillis()
     val relative = if (now - millis < DateUtils.MINUTE_IN_MILLIS) {
-        "just now"
+        "только что"
     } else {
         DateUtils.getRelativeTimeSpanString(
             millis,
@@ -24,5 +24,5 @@ actual fun formatSessionRelativeActivity(epochSeconds: Long): String {
             DateUtils.FORMAT_ABBREV_RELATIVE,
         ).toString()
     }
-    return "Last active: $relative"
+    return "Последняя активность: $relative"
 }

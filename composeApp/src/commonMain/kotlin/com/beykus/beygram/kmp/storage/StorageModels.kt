@@ -91,6 +91,9 @@ interface StorageRepository {
 interface StorageSettingsStore {
     val settings: StateFlow<StoragePolicySettings>
     fun update(transform: (StoragePolicySettings) -> StoragePolicySettings): Result<StoragePolicySettings>
+
+    /** Called after the user clears cached storage; stores may drop any RAM mirrors. */
+    fun onStorageCleared() {}
 }
 
 internal const val NO_CHAT_BREAKDOWN = 0

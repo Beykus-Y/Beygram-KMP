@@ -71,12 +71,15 @@ class StorageController(
                 repository.clearStorage(snapshot) { done, total ->
                     cleaningProgress = if (total == 0) 1f else done.toFloat() / total
                 }
-                    .onSuccess { freedBytes = it }
-                    .onFailure { err -> error = err.message?.takeIf { it.isNotBlank() } ?: "Failed to clear storage" }
+                    .onSuccess {
+                        freedBytes = it
+                        store.onStorageCleared()
+                    }
+                    .onFailure { err -> error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось очистить хранилище" }
             } catch (c: CancellationException) {
                 throw c
             } catch (err: Throwable) {
-                error = err.message?.takeIf { it.isNotBlank() } ?: "Failed to clear storage"
+                error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось очистить хранилище"
             } finally {
                 reconciling = true
                 cleaningProgress = null
@@ -93,7 +96,7 @@ class StorageController(
         if (!policyControlsEnabled) return
         if (store.update(transform).isFailure) {
             policyGeneration++
-            error = "Failed to save storage settings"
+            error = "Не удалось сохранить настройки хранилища"
             return
         }
         error = null
@@ -112,14 +115,14 @@ class StorageController(
                     }
                     .onFailure { err ->
                         if (generation == policyGeneration) {
-                            error = err.message?.takeIf { it.isNotBlank() } ?: "Failed to apply cache policy"
+                            error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось применить политику кэша"
                         }
                     }
             } catch (c: CancellationException) {
                 throw c
             } catch (err: Throwable) {
                 if (generation == policyGeneration) {
-                    error = err.message?.takeIf { it.isNotBlank() } ?: "Failed to apply cache policy"
+                    error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось применить политику кэша"
                 }
             } finally {
                 pendingChanges--
@@ -149,14 +152,14 @@ class StorageController(
                 }
                 .onFailure { err ->
                     if (generation == loadGeneration) {
-                        error = err.message?.takeIf { it.isNotBlank() } ?: "Failed to read storage usage"
+                        error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось получить размер хранилища"
                     }
                 }
         } catch (c: CancellationException) {
             throw c
         } catch (err: Throwable) {
             if (generation == loadGeneration) {
-                error = err.message?.takeIf { it.isNotBlank() } ?: "Failed to read storage usage"
+                error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось получить размер хранилища"
             }
         } finally {
             if (generation == loadGeneration) loading = false
