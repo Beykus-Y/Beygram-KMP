@@ -7,7 +7,13 @@ import com.beykus.beygram.kmp.ui.*
 
 internal const val VOICE_LIMIT = 2 * 1024 * 1024
 internal const val VOICE_MAX_SECONDS = 120
-internal data class VoiceSnapshot(val positionMs: Long, val durationMs: Long, val playing: Boolean, val starting: Boolean = false)
+internal data class VoiceSnapshot(
+    val positionMs: Long,
+    val durationMs: Long,
+    val playing: Boolean,
+    val starting: Boolean = false,
+    val ended: Boolean = false,
+)
 internal interface ChatVoicePlayer {
     suspend fun load(bytes: ByteArray)
     fun resume(): Boolean
@@ -15,6 +21,9 @@ internal interface ChatVoicePlayer {
     fun snapshot(): VoiceSnapshot
     fun clear()
     fun onForegroundLost(callback: (() -> Unit)?) {}
+    /** True only when the platform can actually change playback speed (no fake UI speed chip). */
+    val supportsSpeed: Boolean get() = false
+    fun setSpeed(speed: Float): Boolean = false
 }
 @Composable internal expect fun rememberChatVoicePlayer(): ChatVoicePlayer?
 internal val LocalChatPlaybackActive = staticCompositionLocalOf { true }
@@ -40,26 +49,27 @@ internal fun ChatVoiceScope(
     content: @Composable () -> Unit,
 ) {
     val media = gateway as? ChatMediaGateway
-    val enabled = LocalChatPlaybackActive.current
-    val pauseMusic = LocalPauseMusicForVoice.current
-    val resumeMusic = LocalResumeMusicAfterVoice.current
+    val pauseMusic by rememberUpdatedState(LocalPauseMusicForVoice.current)
+    val resumeMusic by rememberUpdatedState(LocalResumeMusicAfterVoice.current)
+    val currentOnJumpToMessage by rememberUpdatedState(onJumpToMessage)
     val arbiter = LocalChatAudioArbiter.current
-    var playbackSpeed by remember(gateway, chat) { mutableStateOf(1f) }
-    val session = if (media == null || chat == null || !enabled) null else key(gateway, chat) {
-        val player = rememberChatVoicePlayer()
-        if (player == null) null else {
-            val scope = rememberCoroutineScope()
-            val s = remember(player) { VoiceSession(player, scope, media, onReleaseFocus = resumeMusic) }
-            DisposableEffect(s, arbiter) {
-                arbiter?.attach(s, s::stopForMusic)
-                player.onForegroundLost(s::stop)
-                onDispose { player.onForegroundLost(null); arbiter?.detach(s); s.stop() }
-            }
-            LaunchedEffect(s, s.state.playing) {
-                while (s.state.playing) { delay(120); s.tick() }
-            }
-            s
+    // The voice session lives above chat switches: changing the open chat must not stop a playing note.
+    val player = if (media == null) null else rememberChatVoicePlayer()
+    val scope = rememberCoroutineScope()
+    var playbackSpeed by remember(gateway) { mutableStateOf(1f) }
+    val session = if (player == null || media == null) null else {
+        val s = remember(player, media, scope) {
+            VoiceSession(player, scope, media, onReleaseFocus = { resumeMusic() })
         }
+        DisposableEffect(s, player, arbiter) {
+            arbiter?.attach(s, s::stopForMusic)
+            player.onForegroundLost(s::stop)
+            onDispose { player.onForegroundLost(null); arbiter?.detach(s); s.stop() }
+        }
+        LaunchedEffect(s, s.state.playing, s.state.loading) {
+            while (s.state.playing || s.state.loading) { delay(120); s.tick() }
+        }
+        s
     }
     val controls = session?.let { s ->
         UiVoiceControls(s.active, s.state) { ref ->
@@ -83,6 +93,7 @@ internal fun ChatVoiceScope(
                     durationMs = session.state.durationMs,
                     speed = playbackSpeed,
                 ),
+                showSpeed = session.supportsSpeed,
                 onTogglePlay = {
                     val model = ChatMediaRef(
                         activeVoice.chat, activeVoice.file, ChatMediaKind.Voice, activeVoice.bytes,
@@ -91,13 +102,16 @@ internal fun ChatVoiceScope(
                     session.toggle(activeVoice, model, pauseMusic)
                 },
                 onCycleSpeed = {
-                    playbackSpeed = when {
-                        playbackSpeed < 1.4f -> 1.5f
-                        playbackSpeed < 1.9f -> 2f
-                        else -> 1f
+                    if (session.supportsSpeed) {
+                        val next = when {
+                            playbackSpeed < 1.4f -> 1.5f
+                            playbackSpeed < 1.9f -> 2f
+                            else -> 1f
+                        }
+                        if (session.setSpeed(next)) playbackSpeed = next
                     }
                 },
-                onJumpToMessage = onJumpToMessage,
+                onJumpToMessage = { messageId -> currentOnJumpToMessage(messageId) },
                 onClose = { session.stop() },
             )
         }
@@ -119,6 +133,9 @@ internal class VoiceSession(
         private set
     var state by mutableStateOf(UiVoiceState())
         private set
+    val supportsSpeed: Boolean get() = deck.supportsSpeed
+
+    fun setSpeed(speed: Float): Boolean = if (deck.supportsSpeed) deck.setSpeed(speed) else false
 
     private var transfer: Job? = null
     private var checking: Job? = null
@@ -141,7 +158,9 @@ internal class VoiceSession(
             return
         }
         val old = transfer
-        stop()
+        // Switching note A→B must not release audio focus, otherwise background music flashes on
+        // while B is downloading.
+        stopInternal(releaseFocus = false)
         val token = generation
         currentRef = model
         active = ref
@@ -195,8 +214,12 @@ internal class VoiceSession(
         val nowPlaying = sample.playing || sample.starting
         state = UiVoiceState(playing = nowPlaying,
             positionMs = sample.positionMs, durationMs = sample.durationMs)
-        if (wasPlaying && !nowPlaying && sample.durationMs > 0L && sample.positionMs >= sample.durationMs) {
+        val naturalEnd = sample.ended ||
+            (sample.durationMs > 0L && sample.positionMs >= sample.durationMs - 50L && !nowPlaying && wasPlaying)
+        if (wasPlaying && !nowPlaying && naturalEnd) {
             onReleaseFocus()
+            stopInternal(releaseFocus = false)
+            return
         }
         if (sample.playing && sample.positionMs > 0 && !announced) {
             announced = true

@@ -157,10 +157,7 @@ class StickersAndVideoNotesUiTest {
             val frame = onRoot().captureToImage()
             val px = IntArray(1)
             frame.readPixels(px, startX = 80, startY = 80, width = 1, height = 1)
-            if (px[0] != 0) true else {
-                Thread.sleep(10)
-                false
-            }
+            px[0] != 0
         }
 
         currentSticker = UiStickerData(UiStickerFormat.Tgs, file = refTgs, emoji = "✨", width = 200, height = 200)
@@ -168,17 +165,11 @@ class StickersAndVideoNotesUiTest {
         waitUntil(timeoutMillis = 15_000) {
             mainClock.advanceTimeByFrame()
             val decodedRendered = onAllNodesWithText("✨").fetchSemanticsNodes().isEmpty()
-            if (!decodedRendered) {
-                Thread.sleep(10)
-                return@waitUntil false
-            }
+            if (!decodedRendered) return@waitUntil false
             val frame = onRoot().captureToImage()
             val px = IntArray(160 * 160)
             frame.readPixels(px, startX = 0, startY = 0, width = 160, height = 160)
-            if (px.any { it != 0 }) true else {
-                Thread.sleep(10)
-                false
-            }
+            px.any { it != 0 }
         }
         val tgsFrame1 = onRoot().captureToImage()
         mainClock.advanceTimeBy(400)
@@ -195,7 +186,7 @@ class StickersAndVideoNotesUiTest {
     }
 
     @Test
-    fun videoNoteBubbleDownloadsAndTogglesPlaybackOnClick() = runDesktopComposeUiTest(260, 260) {
+    fun videoNoteBubbleOnDesktopShowsUnavailableWithoutFakePlayback() = runDesktopComposeUiTest(260, 260) {
         val videoRef = UiMediaRef(1L, 77, UiMediaKind.Document, 1024L, 360, 360, allowed = true)
         var downloadRequests = 0
         var playedCount = 0
@@ -230,15 +221,20 @@ class StickersAndVideoNotesUiTest {
         mainClock.autoAdvance = false
         mainClock.advanceTimeByFrame()
         onNodeWithText("0:12").assertIsDisplayed()
-        onNodeWithContentDescription("Video message, 0:12").performClick()
+        onNodeWithContentDescription("Видеосообщение, 0:12").performClick()
         repeat(5) { mainClock.advanceTimeBy(40) }
 
+        // Desktop has no video decoder: thumbnail bytes may be fetched, but playback is never faked
+        // and the message is never marked as played.
         assertEquals(1, downloadRequests)
-        assertEquals(1, playedCount)
-
-        // Clicking while playing pauses playback without re-downloading
-        onNodeWithContentDescription("Video message, 0:12").performClick()
+        assertEquals(0, playedCount)
+        onNodeWithText("Недоступно").assertIsDisplayed()
+        repeat(30) { mainClock.advanceTimeBy(33) }
+        onNodeWithText("Недоступно").assertIsDisplayed()
+        // Second click does not re-download nor start a fake timer.
+        onNodeWithContentDescription("Видеосообщение, 0:12").performClick()
         mainClock.advanceTimeByFrame()
         assertEquals(1, downloadRequests)
+        assertEquals(0, playedCount)
     }
 }

@@ -31,7 +31,6 @@ class DesktopAppTest {
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
         onNodeWithContentDescription("Пауза").performClick()
         waitUntil(timeoutMillis=4_000) { onAllNodesWithContentDescription("Воспроизвести").fetchSemanticsNodes().isNotEmpty() }
-        Thread.sleep(400)
         onNodeWithContentDescription("Воспроизвести").assertIsDisplayed()
         onNodeWithContentDescription("Воспроизвести").performClick()
         waitUntil(timeoutMillis=10_000) { onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() }

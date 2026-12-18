@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import com.beykus.beygram.kmp.ui.search.UiGlobalSearchLabels
 import com.beykus.beygram.kmp.ui.folders.FolderTabsBar
 import com.beykus.beygram.kmp.ui.folders.UiChatFolderTab
 import com.beykus.beygram.kmp.ui.folders.UiFolderTabLabels
@@ -49,7 +50,7 @@ class FoldersAndSearchUiTest {
                     tabs = tabs,
                     selectedFolderId = selected,
                     onSelectFolder = { selected = it },
-                    labels = UiFolderTabLabels.English,
+                    labels = UiFolderTabLabels.Russian,
                 )
             }
         }
@@ -107,6 +108,7 @@ class FoldersAndSearchUiTest {
                         onOpenMessage = { cid, mid -> openedMessage = cid to mid },
                         onLoadMoreMessages = { loadedMoreMessages++ },
                     ),
+                    labels = UiGlobalSearchLabels.English,
                 )
             }
         }

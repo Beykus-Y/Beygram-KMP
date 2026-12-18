@@ -214,13 +214,14 @@ internal fun YandexMusicPanel(
     tokensStoreOverride: YandexTokensStore? = null,
     openUrlOverride: ((String) -> Boolean)? = null,
 ) {
-    val ownedTransport = remember(transportOverride) {
-        if (transportOverride == null) newMusicHttpEngine()?.let(::MusicTransport) else null
+    val runtimeTransport = LocalMusicRuntime.current?.transport
+    val ownedTransport = remember(transportOverride, runtimeTransport) {
+        if (transportOverride == null && runtimeTransport == null) newMusicHttpEngine()?.let(::MusicTransport) else null
     }
-    val transport = transportOverride ?: ownedTransport
+    val transport = transportOverride ?: runtimeTransport ?: ownedTransport
     DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
     if (transport == null) {
-        Text("Catalog access is not available on this platform yet.")
+        Text("Каталог пока недоступен на этой платформе.")
         return
     }
     val p = workspaceColors()
@@ -251,17 +252,23 @@ internal fun YandexMusicPanel(
     }
 
     val scope = rememberCoroutineScope()
-    val oauth = remember(transport) { YandexOAuth(transport) }
     val platformTokenStore = rememberPlatformYandexTokensStore()
     val tokenStore = tokensStoreOverride ?: platformTokenStore
-    val tokensState = remember(tokenStore) { mutableStateOf(tokenStore.read()) }
-    val tokens = tokensState.value
-    fun updateTokens(next: YandexTokens?) {
-        tokensState.value = next
-        tokenStore.write(next)
+    val controller = remember(transport, config, tokenStore, scope) {
+        YandexMusicController(
+            transport = transport,
+            config = config,
+            tokenStore = tokenStore,
+            scope = scope,
+            onLogout = { session.stop() },
+        )
     }
-    val api = remember(transport, config) { YandexMusic(transport, config, { tokensState.value?.accessToken }) }
-    val radio = remember(transport) { YandexRadio(transport) { tokensState.value?.accessToken } }
+    val tokens = controller.tokens
+    val api = controller.api
+    val radio = controller.radio
+    fun updateTokens(next: YandexTokens?, newSignIn: Boolean = false) {
+        controller.updateTokens(next, newSignIn)
+    }
     val platformOpenUrl = rememberExternalUrlOpener()
     val openUrl = openUrlOverride ?: platformOpenUrl
     val deviceId = remember { newDeviceId() }
@@ -279,41 +286,15 @@ internal fun YandexMusicPanel(
         }
     }
 
-    suspend fun refreshSession(): Boolean {
-        val current = tokensState.value ?: return false
-        val refreshToken = current.refreshToken ?: return false
-        return try {
-            when (val res = withTimeout(18_000) { oauth.refresh(config, refreshToken) }) {
-                is Lookup.Found -> {
-                    updateTokens(res.value)
-                    true
-                }
-                Lookup.Unauthorized -> {
-                    updateTokens(null)
-                    false
-                }
-                else -> false
-            }
-        } catch (_: TimeoutCancellationException) {
-            false
-        }
-    }
-
-    suspend fun <T> authorized(block: suspend () -> Lookup<T>): Lookup<T> {
-        var result = withTimeout(20_000) { block() }
-        if (result is Lookup.Unauthorized) {
-            if (refreshSession()) result = withTimeout(20_000) { block() }
-        }
-        return result
-    }
+    suspend fun <T> authorized(block: suspend () -> Lookup<T>): Lookup<T> = controller.authorized(block)
 
     fun startSignIn() {
         if (authBusy || pending != null) return
         authBusy = true
         authNote = ""
-        scope.launch {
+        controller.launch("auth") {
             try {
-                when (val res = withTimeout(18_000) { oauth.requestDeviceCode(config, deviceId) }) {
+                when (val res = controller.requestDeviceCode(deviceId)) {
                     is Lookup.Found -> {
                         pending = res.value
                         authNote = ""
@@ -346,7 +327,7 @@ internal fun YandexMusicPanel(
             remainingMs -= wait
             if (remainingMs <= 0L) break
             val outcome = try {
-                oauth.pollToken(config, code.deviceCode)
+                controller.pollToken(code.deviceCode)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -354,7 +335,7 @@ internal fun YandexMusicPanel(
             }
             when (outcome) {
                 is YandexPollOutcome.Tokens -> {
-                    updateTokens(outcome.tokens)
+                    updateTokens(outcome.tokens, newSignIn = true)
                     pending = null
                     authNote = ""
                     break
@@ -512,14 +493,14 @@ internal fun YandexMusicPanel(
                         if (copied) {
                             Text(
                                 "Код скопирован в буфер обмена",
-                                color = Color(0xff1f7a3a),
+                                color = p.online,
                                 style = MaterialTheme.typography.caption,
                                 modifier = Modifier.testTag("yandexCopiedIndicator"),
                             )
                         } else if (copyError != null) {
                             Text(
                                 copyError!!,
-                                color = p.muted,
+                                color = MaterialTheme.colors.error,
                                 style = MaterialTheme.typography.caption,
                                 modifier = Modifier.testTag("yandexCopyError"),
                             )
@@ -606,8 +587,9 @@ internal fun YandexMusicPanel(
         results = emptyList(); searchBusy = false; searchNote = ""; query = ""; note = ""
     }
 
-    LaunchedEffect(tokens?.accessToken, libraryReload) {
-        val token = tokensState.value ?: return@LaunchedEffect
+    val signInGeneration = controller.signInGeneration
+    LaunchedEffect(signInGeneration, libraryReload) {
+        if (controller.tokens == null) return@LaunchedEffect
         uid = null; likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList()
         openPage = null; collectionTracks = emptyList(); collectionNote = ""
         waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
@@ -656,7 +638,7 @@ internal fun YandexMusicPanel(
         }
     }
 
-    LaunchedEffect(waveSettingsOpen, tokens?.accessToken) {
+    LaunchedEffect(waveSettingsOpen, signInGeneration) {
         if (!waveSettingsOpen || waveServerCatalog != null) return@LaunchedEffect
         try {
             val res = authorized { api.waveSettings() }
@@ -669,8 +651,8 @@ internal fun YandexMusicPanel(
     }
 
     // Smooth search: debounce typing, cancel stale queries, and let the button search immediately.
-    LaunchedEffect(tokens?.accessToken, query, searchNonce) {
-        if (tokensState.value == null) return@LaunchedEffect
+    LaunchedEffect(signInGeneration, query, searchNonce) {
+        if (controller.tokens == null) return@LaunchedEffect
         val q = query.trim()
         if (q.isEmpty()) {
             results = emptyList(); searchNote = ""; searchBusy = false
@@ -728,7 +710,7 @@ internal fun YandexMusicPanel(
         if (resolving != null) return
         resolving = track.id.id
         report("")
-        scope.launch {
+        controller.launch("resolve") {
             try {
                 val res = authorized { api.resolve(track.id) }
                 when (res) {
@@ -741,14 +723,15 @@ internal fun YandexMusicPanel(
                             QueueTrack(
                                 key = "yandex:${item.id.id}:$index",
                                 title = item.title,
-                                artist = item.artist + if (isCurrent && stream.previewOnly) " · preview" else "",
-                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id) else null,
+                                artist = item.artist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
+                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id, previewOnly = stream.previewOnly) else null,
                                 artworkUrl = item.artworkUrl,
                                 durationMs = item.durationMs,
                                 bgMixEligible = false,
+                                previewOnly = isCurrent && stream.previewOnly,
                                 resolve = {
                                     val next = authorized { api.resolve(item.id) }
-                                    if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls, trackId = item.id.id) else null
+                                    if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls, trackId = item.id.id, previewOnly = next.value.previewOnly) else null
                                 },
                             )
                         }
@@ -776,7 +759,7 @@ internal fun YandexMusicPanel(
         val wasLiked = track.id.id in likedIds
         likingId = track.id.id
         likedIds = if (wasLiked) likedIds - track.id.id else likedIds + track.id.id
-        scope.launch {
+        controller.launch("like") {
             try {
                 val res = authorized { api.setLiked(accountUid, track.id.id, !wasLiked) }
                 when (res) {
@@ -822,7 +805,7 @@ internal fun YandexMusicPanel(
         waveStarted = false
         val seeds = activeWaveSeeds()
         val history = if (clearQueue) emptyList() else waveQueue
-        scope.launch {
+        controller.launch("wave") {
             try {
                 when (val res = authorized { radio.start(seeds = seeds, queue = history) }) {
                     is Lookup.Found -> {
@@ -857,7 +840,7 @@ internal fun YandexMusicPanel(
         if (waveBusy || resolving != null) return
         waveBusy = true
         waveNote = ""
-        scope.launch {
+        controller.launch("wave") {
             try {
                 val sessionId = waveSessionId
                 suspend fun requestBatch(): Lookup<YandexWaveBatch> =
@@ -903,7 +886,8 @@ internal fun YandexMusicPanel(
         collectionTracks = emptyList()
         collectionNote = ""
         collectionBusy = true
-        scope.launch {
+        // Opening another playlist cancels the previous request instead of racing it.
+        controller.launch("playlist") {
             try {
                 when (val res = authorized { api.playlistTracks(accountUid, playlist.kind) }) {
                     is Lookup.Found -> collectionTracks = res.value
@@ -923,7 +907,7 @@ internal fun YandexMusicPanel(
     }
 
     fun logout() {
-        updateTokens(null)
+        controller.logout()
         pending = null
         authNote = ""
         resetAuthenticatedState()
@@ -1175,7 +1159,7 @@ internal fun YandexMusicPanel(
                                     Text(
                                         likedTracks.first().title + " · " + likedTracks.first().artist,
                                         style = MaterialTheme.typography.caption,
-                                        color = p.text.copy(alpha = 0.55f),
+                                        color = p.muted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1762,7 +1746,7 @@ private fun YandexTrackRow(
             )
             val duration = formatDuration(track.durationMs)
             if (duration.isNotBlank()) {
-                Text(duration, style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.52f))
+                Text(duration, style = MaterialTheme.typography.caption, color = p.muted)
             }
         }
         Box(
@@ -1787,7 +1771,7 @@ private fun YandexTrackRow(
                     when {
                         resolving -> "…"
                         isPlaying -> "Пауза"
-                        else -> "Play"
+                        else -> "Слушать"
                     },
                     color = if (enabled) p.accentInk else p.muted,
                     fontWeight = FontWeight.SemiBold,

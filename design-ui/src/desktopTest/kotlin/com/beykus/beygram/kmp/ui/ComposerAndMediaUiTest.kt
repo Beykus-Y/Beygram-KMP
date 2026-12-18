@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -147,24 +148,24 @@ class ComposerAndMediaUiTest {
             }
         }
         waitUntil(timeoutMillis = 3_000) {
-            onAllNodesWithContentDescription("Photo preview").fetchSemanticsNodes().isNotEmpty()
+            onAllNodesWithContentDescription("Фото").fetchSemanticsNodes().isNotEmpty()
         }
-        onNodeWithContentDescription("Photo preview").assertIsDisplayed()
+        onNodeWithContentDescription("Фото").assertIsDisplayed()
         onNodeWithText("Photo caption below").assertIsDisplayed()
         onNodeWithText("View photo").assertDoesNotExist()
         onNodeWithText("Photo").assertDoesNotExist()
-        val previewBounds = onNodeWithContentDescription("Photo preview").fetchSemanticsNode().boundsInRoot
+        val previewBounds = onNodeWithContentDescription("Фото").fetchSemanticsNode().boundsInRoot
         val captionBounds = onNodeWithText("Photo caption below").fetchSemanticsNode().boundsInRoot
         assertTrue(captionBounds.top >= previewBounds.bottom - 1f, "Caption must sit below the photo preview")
         runOnIdle {
             assertTrue(3 in loads, "Thumbnail should load for the preview")
             assertTrue(2 !in loads, "Full photo should wait for the viewer")
         }
-        onNodeWithContentDescription("Photo preview").performClick()
+        onNodeWithContentDescription("Фото").performClick()
         waitUntil(timeoutMillis = 3_000) {
-            onAllNodesWithContentDescription("Full photo").fetchSemanticsNodes().isNotEmpty()
+            onAllNodesWithTag("photoViewerImage").fetchSemanticsNodes().isNotEmpty()
         }
-        onNodeWithContentDescription("Full photo").assertIsDisplayed()
+        onNodeWithTag("photoViewerImage").assertIsDisplayed()
         runOnIdle { assertTrue(2 in loads, "Opening the viewer loads the full photo") }
     }
 
@@ -189,21 +190,21 @@ class ComposerAndMediaUiTest {
             }
         }
         // Idle bubble: round Play control, waveform, duration from the message.
-        onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+        onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
         onNodeWithTag("voiceNotePlayPause").assertIsDisplayed()
         onNodeWithContentDescription("Аудиодорожка").assertIsDisplayed()
         onNodeWithText("0:05").assertIsDisplayed()
-        onNodeWithText("Voice message").assertDoesNotExist()
-        onNodeWithText("Play voice note").assertDoesNotExist()
-        onNodeWithContentDescription("Play voice note").performClick()
+        onNodeWithText("Голосовое сообщение").assertDoesNotExist()
+        onNodeWithText("Воспроизвести голосовое сообщение").assertDoesNotExist()
+        onNodeWithContentDescription("Воспроизвести голосовое сообщение").performClick()
         runOnIdle { assertEquals(1, toggles) }
 
         // Playing bubble: Pause icon + position / duration clock.
         runOnIdle { voiceState = UiVoiceState(playing = true, positionMs = 1_000, durationMs = 5_000) }
         waitForIdle()
-        onNodeWithContentDescription("Pause voice note").assertIsDisplayed()
+        onNodeWithContentDescription("Пауза голосового сообщения").assertIsDisplayed()
         onNodeWithText("0:01 / 0:05").assertIsDisplayed()
-        onNodeWithContentDescription("Pause voice note").performClick()
+        onNodeWithContentDescription("Пауза голосового сообщения").performClick()
         runOnIdle { assertEquals(2, toggles) }
     }
 

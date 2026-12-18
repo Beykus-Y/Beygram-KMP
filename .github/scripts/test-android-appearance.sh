@@ -10,21 +10,31 @@ mkdir -p build/appearance-proof
 snapshot="$(mktemp)"
 trap 'rm -f "$snapshot"' EXIT
 
+# Looks up a UI element by Compose testTag exposed as Android resource-id
+# (testTagsAsResourceId = true on the app root), falling back to content-desc/text
+# (current Russian labels and legacy English ones) for older builds.
 read_bounds() {
-  local text="$1"
+  local tag="$1"
+  shift || true
+  local fallbacks=("$@")
   for i in {1..9}; do
     if adb shell uiautomator dump "$dump" >/dev/null 2>&1 && adb shell cat "$dump" > "$snapshot"; then
-      if python3 - "$snapshot" "$text" <<'PY'
+      if python3 - "$snapshot" "$tag" "${fallbacks[@]}" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1])
+tag = sys.argv[2]
+fallbacks = set(sys.argv[3:])
 for node in root.iter('node'):
-    if node.get('text') != sys.argv[2] and node.get('content-desc') != sys.argv[2]:
+    rid = node.get('resource-id') or ''
+    desc = node.get('content-desc') or ''
+    text = node.get('text') or ''
+    if not (rid == tag or rid.endswith('/' + tag) or desc in fallbacks or text in fallbacks or desc == tag or text == tag):
         continue
     coordinates = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
     if coordinates:
-        x0,y0,x1,y1 = map(int, coordinates.groups())
-        if x1>x0 and y1>y0:
-            print((x0+x1)//2, (y0+y1)//2)
+        x0, y0, x1, y1 = map(int, coordinates.groups())
+        if x1 > x0 and y1 > y0:
+            print((x0 + x1) // 2, (y0 + y1) // 2)
             sys.exit(0)
 sys.exit(1)
 PY
@@ -32,12 +42,12 @@ PY
     fi
     sleep 1
   done
-  printf 'Appearance label not found: %s\n' "$text" >&2
+  printf 'Appearance element not found: %s\n' "$tag" >&2
   return 1
 }
 tap() {
   local xy
-  xy="$(read_bounds "$1")"
+  xy="$(read_bounds "$@")"
   # This command expands two integers validated above, not arbitrary UI text.
   adb shell input tap $xy
 }
@@ -61,32 +71,32 @@ assert width >= 320 and height > width
 print(f'Captured full native emulator screen: {width}x{height}')
 PY
 }
-tap "Appearance"
-tap "AMOLED black"
+tap appearanceNavButton "Оформление" "Appearance"
+tap appearanceChoiceAmoled "AMOLED" "AMOLED black"
 assert_saved '1:Amoled:LiquidGlass'
 capture native-appearance-liquid-amoled
-tap "Done"
-read_bounds "Telegram API ID" >/dev/null
+tap appearanceDone "Готово" "Done"
+read_bounds loginField "Telegram API ID" "API ID Telegram" >/dev/null
 sleep 0.5
 capture native-launcher-amoled-system-bars
-tap "Appearance"
-tap "Material 3"
+tap appearanceNavButton "Оформление" "Appearance"
+tap appearanceStyleMaterial "Material 3"
 assert_saved '1:Amoled:Material'
-tap "Done"
+tap appearanceDone "Готово" "Done"
 adb shell am force-stop "$package"
 adb shell am start -W -n "$activity"
-tap "Appearance"
+tap appearanceNavButton "Оформление" "Appearance"
 assert_saved '1:Amoled:Material'
 # The next selection carries the loaded material style forward on the new process.
-tap "Light"
+tap appearanceChoiceLight "Светлая" "Light"
 assert_saved '1:Light:Material'
 capture native-appearance-material-light
-tap "Done"
-read_bounds "Telegram API ID" >/dev/null
+tap appearanceDone "Готово" "Done"
+read_bounds loginField "Telegram API ID" "API ID Telegram" >/dev/null
 sleep 0.5
 capture native-launcher-light-system-bars
-tap "Appearance"
-tap "Follow system"
-tap "Liquid Glass"
+tap appearanceNavButton "Оформление" "Appearance"
+tap appearanceChoiceSystem "Как в системе" "Follow system"
+tap appearanceStyleLiquidGlass "Liquid Glass"
 assert_saved '1:System:LiquidGlass'
-tap "Done"
+tap appearanceDone "Готово" "Done"

@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,13 +70,15 @@ fun VideoNoteMessageBubble(
     circleSize: Dp = 200.dp,
     timeLabel: String = "",
     outgoing: Boolean = false,
-    labels: UiVideoNoteLabels = UiVideoNoteLabels.English,
+    labels: UiVideoNoteLabels = UiVideoNoteLabels.Russian,
     onPlayed: () -> Unit = {},
     onLongPress: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
+    val playbackSupported = videoNotePlaybackSupported()
+    var unavailableNoticed by remember(videoNote.file) { mutableStateOf(false) }
 
     // Decode instant minithumbnail bytes (unless secret)
     val miniPreview by produceState<ImageBitmap?>(null, videoNote.minithumbnailBytes, videoNote.isSecret) {
@@ -139,6 +142,12 @@ fun VideoNoteMessageBubble(
 
     fun handleClick() {
         if (!canDownload) return
+        if (!playbackSupported) {
+            // Desktop/iOS have no video decoder yet: never mark as played or fake playback.
+            unavailableNoticed = true
+            if (readyMedia == null && !isDownloading) downloadAttempt++
+            return
+        }
         if (readyMedia == null) {
             if (!isDownloading) {
                 pendingPlayAfterDownload = true
@@ -160,6 +169,7 @@ fun VideoNoteMessageBubble(
     }
 
     val stateDesc = when {
+        !playbackSupported && unavailableNoticed -> labels.unavailable
         playing -> labels.playingState
         activeSession -> labels.pausedState
         isDownloading -> labels.loadingState
@@ -183,6 +193,7 @@ fun VideoNoteMessageBubble(
                     .fillMaxSize()
                     .clip(CircleShape)
                     .background(VideoNoteBackdropBrush)
+                    .testTag("videoNoteBubble")
                     .combinedClickable(
                         role = Role.Button,
                         onClickLabel = if (playing) labels.pauseAction else labels.playAction,
@@ -245,6 +256,15 @@ fun VideoNoteMessageBubble(
 
                 // Center status overlay
                 when {
+                    !playbackSupported && unavailableNoticed -> Text(
+                        text = labels.unavailable,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                     isDownloading -> CircularProgressIndicator(
                         modifier = Modifier.size(38.dp),
                         color = Color.White,

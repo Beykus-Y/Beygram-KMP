@@ -257,9 +257,9 @@ class TgNavMediaScreenshotHarness {
             }
         }
         waitForIdle()
-        onNodeWithContentDescription("Photo preview").assertIsDisplayed()
+        onNodeWithContentDescription("Фото").assertIsDisplayed()
         onNodeWithText("Референс главного экрана").assertIsDisplayed()
-        onNodeWithContentDescription("Pause voice note").assertIsDisplayed()
+        onNodeWithContentDescription("Пауза голосового сообщения").assertIsDisplayed()
         onNodeWithText("0:14 / 0:42").assertIsDisplayed()
         onNodeWithText("Вложение").assertIsDisplayed()
         onNodeWithTag("voiceRecorderInline").assertIsDisplayed()

@@ -1,10 +1,12 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -55,6 +57,7 @@ fun App(
     var selfProfile by remember(gateway) { mutableStateOf<SelfProfile?>(null) }
     val drawerNavigation = remember(gateway) { DesktopDrawerNavigation() }
     var playerPanelOpenSignal by remember(gateway) { mutableIntStateOf(0) }
+    var playerPanelCloseSignal by remember(gateway) { mutableIntStateOf(0) }
 
     LaunchedEffect(gateway, login) {
         selfProfile = if (login == LoginStep.Ready) {
@@ -77,40 +80,46 @@ fun App(
 
     AppearanceHost(appearanceStore, onLightChrome) { openAppearance ->
         key(gateway) {
-            MusicFrame(
-                sessionKey = login == LoginStep.Ready,
-                openAppearance = openAppearance,
-                openSettings = if (login == LoginStep.Ready) ({ settingsOpen = true }) else null,
-                drawerProfile = selfProfile?.let { profile ->
-                    DesktopDrawerProfile(
-                        name = profile.name.ifBlank { "BeyGram" },
-                        username = profile.username,
-                        phone = profile.phone,
-                        avatar = profile.avatar?.workspaceRef(),
-                    )
-                },
-                onOpenSaved = { drawerNavigation.requestSaved() },
-                onOpenContacts = { drawerNavigation.requestContacts() },
-                onPlayerPanelOpened = { playerPanelOpenSignal++ },
-            ) {
-                TelegramSurface(
-                    gateway,
-                    documentChooser,
-                    login,
-                    onOpenSettings = { settingsOpen = true },
-                    drawerNavigation = drawerNavigation,
-                    playerPanelOpenSignal = playerPanelOpenSignal,
-                )
-            }
-            if (settingsOpen && login == LoginStep.Ready) {
-                WorkspaceSettingsDialog(
-                    gateway = gateway,
-                    notificationPreferences = notificationPreferences,
-                    onNotificationPreferencesChange = { notificationPreferences = it },
+            // Android UI Automator (uiautomator dump) only sees testTag values as resource-id when
+            // the app root opts in to testTagsAsResourceId. Inert on Desktop/iOS.
+            Box(Modifier.fillMaxSize().appTestTagsAsResourceId()) {
+                MusicFrame(
+                    sessionKey = login == LoginStep.Ready,
                     openAppearance = openAppearance,
-                    onCheckUpdates = onCheckUpdates,
-                    onDismiss = { settingsOpen = false },
-                )
+                    openSettings = if (login == LoginStep.Ready) ({ settingsOpen = true }) else null,
+                    drawerProfile = selfProfile?.let { profile ->
+                        DesktopDrawerProfile(
+                            name = profile.name.ifBlank { "BeyGram" },
+                            username = profile.username,
+                            phone = profile.phone,
+                            avatar = profile.avatar?.workspaceRef(),
+                        )
+                    },
+                    onOpenSaved = { drawerNavigation.requestSaved() },
+                    onOpenContacts = { drawerNavigation.requestContacts() },
+                    onPlayerPanelOpened = { playerPanelOpenSignal++ },
+                    playerPanelCloseSignal = playerPanelCloseSignal,
+                ) {
+                    TelegramSurface(
+                        gateway,
+                        documentChooser,
+                        login,
+                        onOpenSettings = { settingsOpen = true },
+                        drawerNavigation = drawerNavigation,
+                        playerPanelOpenSignal = playerPanelOpenSignal,
+                        onOpenProfile = { playerPanelCloseSignal++ },
+                    )
+                }
+                if (settingsOpen && login == LoginStep.Ready) {
+                    WorkspaceSettingsDialog(
+                        gateway = gateway,
+                        notificationPreferences = notificationPreferences,
+                        onNotificationPreferencesChange = { notificationPreferences = it },
+                        openAppearance = openAppearance,
+                        onCheckUpdates = onCheckUpdates,
+                        onDismiss = { settingsOpen = false },
+                    )
+                }
             }
         }
     }
@@ -124,6 +133,7 @@ private fun TelegramSurface(
     onOpenSettings: () -> Unit = {},
     drawerNavigation: DesktopDrawerNavigation? = null,
     playerPanelOpenSignal: Int = 0,
+    onOpenProfile: () -> Unit = {},
 ) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
@@ -166,6 +176,7 @@ private fun TelegramSurface(
     var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
+    var jumpToMessageId by remember { mutableStateOf<Long?>(null) }
     var draftOverride by remember(selected?.id) { mutableStateOf<Pair<Long, String>?>(null) }
     var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
@@ -176,7 +187,7 @@ private fun TelegramSurface(
         scope.launch {
             try { job() }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error = "Request failed. Check your input or connection, then retry." }
+            catch (_: Exception) { error = "Запрос не выполнен. Проверьте данные или подключение и повторите." }
             finally { busy = false }
         }
     }
@@ -198,11 +209,11 @@ private fun TelegramSurface(
                 gateway.login.first { it != LoginStep.AppKeys && it != LoginStep.Loading }
             }
         } catch (_: TimeoutCancellationException) {
-            error = "Could not use this build’s Telegram app identity. Enter your own below."
+            error = "Не удалось использовать встроенные ключи Telegram. Введите свои ниже."
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "Could not use this build’s Telegram app identity. Enter your own below."
+            error = "Не удалось использовать встроенные ключи Telegram. Введите свои ниже."
         } finally {
             applyingIdentity = false
         }
@@ -211,7 +222,7 @@ private fun TelegramSurface(
     LaunchedEffect(gateway) {
         try { nativeVersion = gateway.start() }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { error = "Unable to start TDLib." }
+        catch (_: Exception) { error = "Не удалось запустить TDLib." }
     }
 
     LaunchedEffect(gateway, login, selected?.id) {
@@ -283,10 +294,11 @@ private fun TelegramSurface(
                 } finally { withContext(NonCancellable) { gateway.leave(current.id) } }
             }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { loading = false; error = "Could not load this view. Tap Refresh to retry." }
+        catch (_: Exception) { loading = false; error = "Не удалось загрузить экран. Нажмите «Обновить», чтобы повторить." }
     }
 
     val tdGateway = gateway as? TdGateway
+    val profiles = remember(tdGateway) { tdGateway?.profiles() }
     val interactions = remember(tdGateway) { tdGateway?.messageInteractions() }
     val richGateway = gateway as? StickerAndVideoNoteGateway
 
@@ -378,7 +390,7 @@ private fun TelegramSurface(
         }
 
         Column(Modifier.fillMaxSize()) {
-            if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
+            if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Обновить") }
 
             val openProfileId = profileChatId
             val desktopChrome = LocalDesktopChrome.current
@@ -423,10 +435,10 @@ private fun TelegramSurface(
                 folderRailBottomSlot = desktopChrome.railBottom,
                 chatTopPlayerSlot = desktopChrome.chatTopPlayer,
                 onOpenSearch = if (searchGateway != null) ({ searchOpen = true }) else null,
-                rightInspectorSlot = if (tdGateway != null && openProfileId != null) {
+                rightInspectorSlot = if (tdGateway != null && profiles != null && openProfileId != null) {
                     {
                         ProfileWorkspaceScreen(
-                            gateway = tdGateway.profiles(),
+                            gateway = profiles,
                             chatId = openProfileId,
                             onBack = { profileChatId = null },
                             onOpenSearch = {
@@ -484,7 +496,7 @@ private fun TelegramSurface(
                             onOpenMessage = { chatId, _ ->
                                 val match = rows.firstOrNull { it.id == chatId }
                                     ?: activeFolderChats.firstOrNull { it.id == chatId }?.let { ChatRow(it.id, it.title, it.avatar) }
-                                    ?: ChatRow(chatId, "Chat #$chatId")
+                                    ?: ChatRow(chatId, "Чат #$chatId")
                                 selected = match
                                 searchOpen = false
                             },
@@ -493,7 +505,11 @@ private fun TelegramSurface(
                     }
                     else -> null
                 },
-                onOpenProfile = if (tdGateway != null) ({ id -> profileChatId = id }) else null,
+                onOpenProfile = if (tdGateway != null) ({ id ->
+                    // Profile and the side player panel are mutually exclusive: a single click works.
+                    onOpenProfile()
+                    profileChatId = id
+                }) else null,
                 messageBubbleDecorator = if (interactions != null && chat != null) {
                     { msg, content ->
                         val activeReactions = reactionsByMessage[msg.id].orEmpty()
@@ -517,20 +533,22 @@ private fun TelegramSurface(
                                     UiMessageAction.Copy -> scope.launch {
                                         val copied = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
                                             ?.ifBlank { msg.text } ?: msg.text
-                                        if (copied.isNotBlank()) safeCopy(copied)
+                                        if (copied.isNotBlank() && !safeCopy(copied)) {
+                                            error = CLIPBOARD_BUSY_MESSAGE
+                                        }
                                     }
                                     UiMessageAction.Edit -> {
                                         replyTarget = null
-                                        editTarget = msg.id to UiReplyPreview("Editing", msg.text, isEdit = true)
+                                        editTarget = msg.id to UiReplyPreview("Редактирование", msg.text, isEdit = true)
                                         draftOverride = chat.id to msg.text
                                     }
                                     UiMessageAction.Forward -> {
                                         forwardMessageId = msg.id
                                     }
                                     UiMessageAction.Delete -> scope.launch {
+                                        // observeHistory / changedTimelineRows update the row; no reload++.
                                         runCatching { interactions.deleteMessage(chat.id, msg.id, forEveryone = true) }
-                                            .onSuccess { reload++ }
-                                            .onFailure { error = "Could not delete message." }
+                                            .onFailure { error = "Не удалось удалить сообщение." }
                                     }
                                 }
                             },
@@ -609,7 +627,12 @@ private fun TelegramSurface(
                 onConsumeDraftOverride = { draftOverride = null },
             )
 
-            ChatVoiceScope(gateway, chat?.id, chatTitle = chat?.title.orEmpty()) {
+            ChatVoiceScope(
+                gateway,
+                chat?.id,
+                chatTitle = chat?.title.orEmpty(),
+                onJumpToMessage = { messageId -> if (messageId > 0L) jumpToMessageId = messageId },
+            ) {
                 val activeVoiceBar = LocalChatMediaBarSlot.current
                 CompositionLocalProvider(
                     LocalChatMediaLoader provides chatMedia,
@@ -640,6 +663,7 @@ private fun TelegramSurface(
                                 )
                             },
                             sendEnabled = !loading,
+                            scrollToMessageId = jumpToMessageId,
                             loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },
                             canLoadOlder = canPage,
@@ -674,6 +698,8 @@ private fun TelegramSurface(
                                     }
                                     else -> gateway.send(id, body)
                                 }
+                                // Refresh keeps the pending row visible for gateways without
+                                // changedTimelineRows (fixtures and generic Telegram implementations).
                                 if (id == selected?.id) reload++
                             },
                             attachDocument = chooseAttachment,
@@ -713,7 +739,7 @@ private fun TelegramSurface(
                                 forwardMessageId = null
                                 scope.launch {
                                     runCatching { interactions.forwardMessage(chat.id, msgToForward, targetChatId) }
-                                        .onFailure { error = "Could not forward message." }
+                                        .onFailure { error = "Не удалось переслать сообщение." }
                                 }
                             },
                             onDismiss = { forwardMessageId = null },
@@ -726,9 +752,26 @@ private fun TelegramSurface(
     }
 
     run {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("BeyGram KMP", style = MaterialTheme.typography.h5)
+        val loginPalette = workspaceColors()
+        val loginGeometry = workspaceGeometry()
+        val loginShape = androidx.compose.foundation.shape.RoundedCornerShape(loginGeometry.cardRadius)
+        val fieldShape = androidx.compose.foundation.shape.RoundedCornerShape(loginGeometry.searchRadius)
+        val buttonShape = if (loginGeometry.roundButtons) androidx.compose.foundation.shape.CircleShape else loginShape
+        Box(Modifier.fillMaxSize().background(loginPalette.feed)) {
+            Column(
+                Modifier
+                    .align(androidx.compose.ui.Alignment.Center)
+                    .widthIn(max = 440.dp)
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .then(
+                        if (loginGeometry.panelGap > 0.dp) androidx.compose.ui.Modifier.workspaceSurface(loginShape, loginPalette.panel, elevated = loginGeometry.glass)
+                        else androidx.compose.ui.Modifier.background(loginPalette.panel),
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("BeyGram KMP", color = loginPalette.text, style = MaterialTheme.typography.h5)
                 if (nativeVersion.isNotEmpty()) Text("TDLib " + nativeVersion)
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colors.error)
                 key(login) {
@@ -736,25 +779,31 @@ private fun TelegramSurface(
                     var hash by remember { mutableStateOf("") }
                     val label = when (login) {
                         LoginStep.AppKeys -> "Telegram API ID"
-                        LoginStep.Phone -> "Phone number with country code"
-                        LoginStep.Code -> "Login code"
-                        LoginStep.Password -> "Two-step verification password"
-                        LoginStep.Loading -> "Starting TDLib"
-                        LoginStep.Closed -> "Session closed"
-                        else -> "This sign-in step is not supported yet"
+                        LoginStep.Phone -> "Номер телефона с кодом страны"
+                        LoginStep.Code -> "Код входа"
+                        LoginStep.Password -> "Пароль двухэтапной аутентификации"
+                        LoginStep.Loading -> "Запуск TDLib"
+                        LoginStep.Closed -> "Сессия закрыта"
+                        else -> "Этот шаг входа пока не поддерживается"
                     }
                     val preparing = login == LoginStep.AppKeys && appIdentity != null &&
                         (!triedIdentity || applyingIdentity)
-                    if (preparing) Text("Preparing Telegram sign-in")
+                    if (preparing) Text("Подготовка входа в Telegram")
                     else if (login in setOf(LoginStep.AppKeys, LoginStep.Phone, LoginStep.Code, LoginStep.Password)) {
                         OutlinedTextField(field, { field = it }, label = { Text(label) }, singleLine = true,
+                            shape = fieldShape,
+                            modifier = Modifier.testTag("loginField"),
                             visualTransformation = if (login == LoginStep.Code || login == LoginStep.Password) PasswordVisualTransformation() else VisualTransformation.None)
                         if (login == LoginStep.AppKeys) OutlinedTextField(hash, { hash = it },
-                            label = { Text("Telegram API hash") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                            label = { Text("Хэш API Telegram") }, modifier = Modifier.testTag("loginHashField"),
+                            shape = fieldShape,
+                            visualTransformation = PasswordVisualTransformation(), singleLine = true)
                         Button(enabled = !busy && field.isNotBlank() &&
                             (login != LoginStep.AppKeys || ((field.toIntOrNull() ?: 0) > 0 && hash.isNotBlank())),
+                            shape = buttonShape,
+                            modifier = Modifier.testTag("loginSubmit"),
                             onClick = { operation { if (login == LoginStep.AppKeys) gateway.configure(field.toInt(), hash)
-                                else gateway.authenticate(login, field) } }) { Text("Continue") }
+                                else gateway.authenticate(login, field) } }) { Text("Продолжить") }
                     } else Text(label)
                 }
                 val proxyGateway = tdGateway

@@ -21,10 +21,23 @@ private class AndroidLyricsDiskStorage(context: Context) : LyricsDiskStorage {
         runCatching {
             if (!dir.exists()) dir.mkdirs()
             val target = File(dir, "$key.json")
-            val temp = File(dir, "$key.tmp")
-            temp.writeText(value, Charsets.UTF_8)
-            if (target.exists()) target.delete()
-            temp.renameTo(target)
+            // Unique temp file per write; never delete the previous value before the new one is ready.
+            val temp = File.createTempFile(".$key-", ".tmp", dir)
+            try {
+                temp.writeText(value, Charsets.UTF_8)
+                if (temp.renameTo(target)) return@runCatching
+                // Some filesystems refuse rename over an existing file: swap through a backup.
+                val backup = File(dir, "$key.bak")
+                if (backup.exists()) backup.delete()
+                if (target.exists() && !target.renameTo(backup)) return@runCatching
+                if (!temp.renameTo(target)) {
+                    if (backup.exists()) backup.renameTo(target)
+                } else {
+                    backup.delete()
+                }
+            } finally {
+                if (temp.exists()) temp.delete()
+            }
         }
     }
 

@@ -2,17 +2,12 @@ package com.beykus.beygram.kmp.ui.videonotes
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image
+
+actual fun videoNotePlaybackSupported(): Boolean = false
 
 actual suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
@@ -34,21 +29,6 @@ actual fun VideoNotePlatformSurface(
     onError: () -> Unit,
     modifier: Modifier,
 ) {
-    val totalMs = (durationSeconds.coerceAtLeast(1) * 1000L)
-    var positionMs by remember(privatePath, videoBytes, totalMs) { mutableLongStateOf(0L) }
-    val currentOnProgress by rememberUpdatedState(onProgress)
-    val currentOnEnded by rememberUpdatedState(onEnded)
-
-    LaunchedEffect(playing, privatePath, videoBytes, totalMs) {
-        if (!playing) return@LaunchedEffect
-        while (positionMs < totalMs) {
-            delay(33L)
-            positionMs = (positionMs + 33L).coerceAtMost(totalMs)
-            currentOnProgress(positionMs, totalMs)
-        }
-        positionMs = 0L
-        currentOnEnded()
-    }
-
+    // No native video decoder on iOS yet: show the poster/unavailable state, never fake playback.
     Box(modifier = modifier)
 }

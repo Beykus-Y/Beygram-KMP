@@ -36,6 +36,7 @@ internal sealed interface MusicHttpOutcome {
         val body: String,
         val retryAfter: String? = null,
         val truncated: Boolean = false,
+        val location: String? = null,
     ) : MusicHttpOutcome
     data object RejectedToken : MusicHttpOutcome
     data object NetworkError : MusicHttpOutcome
@@ -48,7 +49,9 @@ internal sealed interface MusicHttpOutcome {
  */
 class MusicTransport(private val engine: HttpClientEngine) {
     private val http = HttpClient(engine) { followRedirects = false; expectSuccess = false }
-    fun close() { http.close(); engine.close() }
+    private var closed = false
+    val isClosed: Boolean get() = closed
+    fun close() { closed = true; http.close(); engine.close() }
 
     private fun validToken(token: String?): Boolean =
         token == null || (token.isNotBlank() && token.none { it == '\n' || it == '\r' })
@@ -113,12 +116,14 @@ class MusicTransport(private val engine: HttpClientEngine) {
             }
             val status = response.status.value
             val retryAfter = response.headers[HttpHeaders.RetryAfter]
+            val location = response.headers[HttpHeaders.Location]
             val bytes = readLimited(response, maxBytes)
-            if (bytes == null) MusicHttpOutcome.Response(status, "", retryAfter, truncated = true)
+            if (bytes == null) MusicHttpOutcome.Response(status, "", retryAfter, truncated = true, location = location)
             else MusicHttpOutcome.Response(
                 status = status,
                 body = bytes.decodeToString(0, bytes.size, throwOnInvalidSequence = false),
                 retryAfter = retryAfter,
+                location = location,
             )
         } catch (e: CancellationException) { throw e }
         catch (_: io.ktor.utils.io.errors.IOException) { MusicHttpOutcome.NetworkError }
