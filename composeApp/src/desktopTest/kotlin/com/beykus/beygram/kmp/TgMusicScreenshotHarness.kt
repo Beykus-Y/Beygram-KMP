@@ -54,6 +54,10 @@ class TgMusicScreenshotHarness {
     @Test
     fun fullPlayer1280x800() = renderFullPlayer(1280, 800)
     @Test
+    fun fullPlayerLyrics1920x1080() = renderFullPlayerLyrics(1920, 1080)
+    @Test
+    fun fullPlayerLyrics1280x800() = renderFullPlayerLyrics(1280, 800)
+    @Test
     fun musicLibrary1920x1080() = renderMusicLibrary(1920, 1080)
     @Test
     fun musicLibrary1280x800() = renderMusicLibrary(1280, 800)
@@ -73,10 +77,41 @@ class TgMusicScreenshotHarness {
         }
         waitForIdle()
         listOf("playerCollapse", "playerQueue", "playerCover", "playerSeek", "playerPosition", "playerDuration",
-            "playerShuffle", "playerPrev", "playerPlayPause", "playerNext", "playerRepeat", "playerLike", "playerVolume")
+            "playerShuffle", "playerPrev", "playerPlayPause", "playerNext", "playerRepeat", "playerLike", "playerLyrics", "playerVolume")
             .forEach { onNodeWithTag(it, useUnmergedTree = true).assertExists() }
         onNodeWithText("First Light").assertIsDisplayed()
         capture("full-player-${width}x$height-dark", onRoot().captureToImage())
+    }
+
+    private fun renderFullPlayerLyrics(width: Int, height: Int) = runDesktopComposeUiTest(width, height) {
+        val session = sampleSession()
+        val sampleLyrics = com.beykus.beygram.kmp.music.lyrics.LyricsLoadState.Ready(
+            com.beykus.beygram.kmp.music.lyrics.LyricsDocument(
+                mode = com.beykus.beygram.kmp.music.lyrics.LyricsMode.Synced,
+                lines = listOf(
+                    com.beykus.beygram.kmp.music.lyrics.LyricsLine(12_000L, "Тихий свет над ночным проспектом"),
+                    com.beykus.beygram.kmp.music.lyrics.LyricsLine(42_000L, "Эхо шагов растворяется в ритме"),
+                    com.beykus.beygram.kmp.music.lyrics.LyricsLine(70_000L, "Первый луч открывает новый горизонт"),
+                    com.beykus.beygram.kmp.music.lyrics.LyricsLine(95_000L, "И музыка держит нас на одной волне"),
+                    com.beykus.beygram.kmp.music.lyrics.LyricsLine(124_000L, "Сквозь стекло отражается город"),
+                ),
+                source = com.beykus.beygram.kmp.music.lyrics.LyricsSource.YandexMusic,
+            ),
+        )
+        setContent {
+            BeyGramTheme {
+                DarkMusicTheme {
+                    Box(Modifier.fillMaxSize()) {
+                        FullMusicPlayer(session, initialShowLyrics = true, lyricsOverride = sampleLyrics) {}
+                    }
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithTag("playerLyricsSheet").assertExists()
+        onNodeWithTag("lyricsPanel").assertExists()
+        onNodeWithText("Первый луч открывает новый горизонт").assertIsDisplayed()
+        capture("full-player-lyrics-${width}x$height-dark", onRoot().captureToImage())
     }
 
     private fun renderMusicLibrary(width: Int, height: Int) = runDesktopComposeUiTest(width, height) {

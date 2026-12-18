@@ -125,7 +125,11 @@ fun DesktopSideDrawer(
                     translationX = -size.width * (1f - progress)
                     alpha = progress
                 }
-                .workspaceSurface(RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp), p.panel, outline = true)
+                .workspaceSurface(
+                    RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp),
+                    if (geometry.glass) p.panel.copy(alpha = 0.92f) else p.panel,
+                    outline = true,
+                )
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) awaitPointerEvent()

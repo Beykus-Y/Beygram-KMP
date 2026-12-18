@@ -33,6 +33,7 @@ internal fun WorkspaceSettingsDialog(
     onNotificationPreferencesChange: (NotificationPreferences) -> Unit,
     openAppearance: () -> Unit,
     onCheckUpdates: (() -> Unit)? = null,
+    showProxyOverride: Boolean? = null,
     onDismiss: () -> Unit,
 ) {
     var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
@@ -91,7 +92,7 @@ internal fun WorkspaceSettingsDialog(
                     null -> SettingsMainContent(
                         ghost = gateway.ghost,
                         hasStorageAndSessions = storageAndSessions != null,
-                        hasProxy = tdGateway != null,
+                        hasProxy = showProxyOverride ?: (tdGateway != null),
                         notificationPreferences = notificationPreferences,
                         onNotificationPreferencesChange = onNotificationPreferencesChange,
                         onOpenStorage = { subScreen = SettingsSubScreen.Storage },

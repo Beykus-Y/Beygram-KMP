@@ -193,6 +193,7 @@ class TgStylesScreenshotHarness {
                         onNotificationPreferencesChange = { prefs = it },
                         openAppearance = {},
                         onCheckUpdates = {},
+                        showProxyOverride = true,
                         onDismiss = {},
                     )
                 }
@@ -202,6 +203,7 @@ class TgStylesScreenshotHarness {
         onNodeWithText("Настройки").assertExists()
         onNodeWithText("Режим призрака").assertExists()
         onNodeWithText("Уведомления").assertExists()
+        onNodeWithText("Прокси").assertExists()
         onNodeWithText("Проверить обновления").assertExists()
         captureActiveRoot("settings-modal-${width}x$height")
     }
