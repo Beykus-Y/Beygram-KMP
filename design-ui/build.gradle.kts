@@ -22,6 +22,11 @@ kotlin {
             implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
             implementation("org.jetbrains.compose.material3:material3:1.13.0")
         }
+        val desktopTest by getting
+        desktopTest.dependencies {
+            implementation(compose.desktop.currentOs)
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0")
+        }
         commonTest.dependencies { implementation(kotlin("test")) }
     }
 }
