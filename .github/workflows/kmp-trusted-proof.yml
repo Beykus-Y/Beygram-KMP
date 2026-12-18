@@ -1,0 +1,91 @@
+name: KMP app identity and synthetic signing
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/kmp-trusted-proof.yml'
+      - '.github/workflows/kmp-owner-signing.yml'
+      - '.github/scripts/kmp_build.py'
+      - '.github/tests/test_kmp_build.py'
+      - 'composeApp/build.gradle.kts'
+      - 'androidApp/build.gradle.kts'
+      - 'composeApp/src/**/Telegram*Identity*.kt'
+      - 'composeApp/src/commonMain/**/App.kt'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/kmp-trusted-proof.yml'
+      - '.github/workflows/kmp-owner-signing.yml'
+      - '.github/scripts/kmp_build.py'
+      - '.github/tests/test_kmp_build.py'
+      - 'composeApp/build.gradle.kts'
+      - 'androidApp/build.gradle.kts'
+      - 'composeApp/src/**/Telegram*Identity*.kt'
+      - 'composeApp/src/commonMain/**/App.kt'
+permissions:
+  contents: read
+concurrency:
+  group: kmp-identity-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  identity-and-signature-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Validate inert env parsing, signing boundaries and artifact binding
+        env: {PYTHONDONTWRITEBYTECODE: '1'}
+        run: python3 -m unittest discover -s .github/tests -p test_kmp_build.py -v
+      - name: Verify the actual Compose login screen has a manual app identity form by default
+        env:
+          BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
+          TELEGRAM_API_ID: 'not-an-application-id'
+          TELEGRAM_API_HASH: 'unused-synthetic-input'
+        run: |
+          set -euo pipefail
+          xvfb-run -a ./gradlew --no-build-cache :composeApp:desktopTest --tests '*TelegramIdentityUiTest'
+          grep -q '= null' composeApp/build/generated/telegramIdentity/com/beykus/beygram/kmp/BuildTelegramAppIdentity.kt
+          mkdir -p proof/manual
+          cp composeApp/build/test-results/desktopTest/TEST-*.xml proof/manual/
+      - name: Verify embedded app identity reaches phone or falls back on rejection
+        env:
+          KMP_IDENTITY_PROOF: embedded
+          BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '1'
+          # Intentionally fake, never sent to any service. The UI test uses a local gateway fixture.
+          TELEGRAM_API_ID: '42'
+          TELEGRAM_API_HASH: '00000000000000000000000000000000'
+        run: |
+          set -euo pipefail
+          xvfb-run -a ./gradlew --no-build-cache :composeApp:desktopTest --tests '*TelegramIdentityUiTest'
+          mkdir -p proof/embedded
+          cp composeApp/build/test-results/desktopTest/TEST-*.xml proof/embedded/
+      - name: Build a credential-free unsigned Android release for the signature fixture
+        env: {BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache :androidApp:assembleRelease
+          grep -q '= null' composeApp/build/generated/telegramIdentity/com/beykus/beygram/kmp/BuildTelegramAppIdentity.kt
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then sdkmanager 'build-tools;36.0.0'; fi
+      - name: Sign, verify and discard an APK using only an ephemeral fixture key
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d "$RUNNER_TEMP/kmp-sign-fixture.XXXXXX")"
+          trap 'rm -rf -- "$dir"' EXIT
+          keytool -genkeypair -storetype PKCS12 -alias fixture-signing -keyalg RSA -keysize 2048 -validity 1 \
+            -dname 'CN=Local disposable test only' -keystore "$dir/fixture.p12" -storepass fixture-only -keypass fixture-only
+          apk=androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk
+          python3 .github/scripts/kmp_build.py stage-input --apk "$apk" --manifest "$dir/receipt.json" --commit "$GITHUB_SHA"
+          export ANDROID_KEYSTORE_BASE64="$(base64 -w0 "$dir/fixture.p12")"
+          export ANDROID_KEYSTORE_PASSWORD=fixture-only ANDROID_KEY_ALIAS=fixture-signing ANDROID_KEY_PASSWORD=fixture-only
+          python3 .github/scripts/kmp_build.py verify-signing --apk "$apk" --manifest "$dir/receipt.json" --commit "$GITHUB_SHA"
+      - name: Preserve secret-free UI fixture JUnit evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: telegram-app-identity-fixture-reports
+          path: proof/
+          retention-days: 5
