@@ -3,6 +3,9 @@ package com.beykus.beygram.kmp.stickers
 import com.beykus.beygram.kmp.ChatMediaFile
 import com.beykus.beygram.kmp.ChatMediaKind
 import com.beykus.beygram.kmp.ChatMediaRef
+import com.beykus.beygram.kmp.PriorityLaneSemaphore
+import com.beykus.beygram.kmp.TdDownloadPriority
+import com.beykus.beygram.kmp.TdErrorClassification
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.checkedChatMediaBytes
 import com.beykus.beygram.kmp.mediaEvent
@@ -38,9 +41,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -73,10 +75,15 @@ internal class TdStickerAndVideoNoteController(
         scope = scope,
         permitted = ::isAllowed,
         request = { ref ->
+            val priority = when {
+                ref.kind == ChatMediaKind.Thumbnail -> TdDownloadPriority.THUMBNAIL
+                (ref.sizeBytes ?: 0L) in 1..MAX_IN_MEMORY_RAW_BYTES.toLong() -> TdDownloadPriority.STICKER
+                else -> TdDownloadPriority.VIDEO_NOTE
+            }
             td.send(
                 DownloadFile(
                     fileId = ref.fileId,
-                    priority = if (ref.kind == ChatMediaKind.Thumbnail) 4 else 16,
+                    priority = priority,
                     limit = ref.byteLimit.toLong() + 1,
                     synchronous = false,
                 )
@@ -225,7 +232,8 @@ private class RawMediaDownloads(
     private val fileLocks = mutableMapOf<Int, Mutex>()
     private val nativeOwners = MutableStateFlow<Map<Int, Entry>>(emptyMap())
     private val readyCache = linkedMapOf<ChatMediaRef, RawMediaTransfer.Ready>()
-    private val slots = Semaphore(MAX_CONCURRENT_RAW_DOWNLOADS)
+    private val fastLane = PriorityLaneSemaphore(MAX_CONCURRENT_RAW_DOWNLOADS)
+    private val bulkLane = PriorityLaneSemaphore(2)
 
     fun observe(ref: ChatMediaRef): Flow<RawMediaTransfer> = flow {
         if (!ref.canDownload || !permitted(ref) || ref.fileId <= 0) {
@@ -237,18 +245,27 @@ private class RawMediaDownloads(
             return@flow
         }
         val key = Key(ref.fileId, ref.byteLimit)
+        val isFast = ref.kind == ChatMediaKind.Thumbnail || (ref.sizeBytes ?: 0L) in 1..MAX_IN_MEMORY_RAW_BYTES.toLong()
+        val priority = when {
+            ref.kind == ChatMediaKind.Thumbnail -> TdDownloadPriority.THUMBNAIL
+            isFast -> TdDownloadPriority.STICKER
+            else -> TdDownloadPriority.VIDEO_NOTE
+        }
         val entry = lock.withLock {
             if (!permitted(ref)) return@withLock null
             val cached = readyCache[ref]
             val current = entries[key]?.takeUnless {
                 it.job.isCompleted && (it.state.value == RawMediaTransfer.Failed || it.state.value == RawMediaTransfer.Unavailable)
             }
-            if (current == null && key !in entries && entries.size >= 48) return@withLock null
+            if (current == null && key !in entries && entries.size >= 256) return@withLock null
             val shared = current ?: Entry(ref, fileLocks.getOrPut(ref.fileId) { Mutex() }).also { created ->
                 entries[key] = created
                 created.job = scope.launch(start = CoroutineStart.LAZY) {
                     if (cached != null) created.state.value = cached
-                    else created.fileMutex.withLock { slots.withPermit { download(created) } }
+                    else {
+                        val lane = if (isFast) fastLane else bulkLane
+                        created.fileMutex.withLock { lane.withPermit(priority) { download(created) } }
+                    }
                 }
             }
             shared.requesters.update { it + (ref to ((it[ref] ?: 0) + 1)) }

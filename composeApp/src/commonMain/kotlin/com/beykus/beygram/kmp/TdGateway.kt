@@ -69,16 +69,22 @@ class TdGateway internal constructor(
     private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
     private val voiceMarkLock = kotlinx.coroutines.sync.Mutex()
     private val mediaRevision = MutableStateFlow(0L)
+    private val _connectionState = MutableStateFlow(TdConnectionStatus.Unknown)
+    /** Current TDLib connection state derived from `UpdateConnectionState`. */
+    val connectionState: StateFlow<TdConnectionStatus> = _connectionState.asStateFlow()
     private val downloads = ChatMediaDownloads(lifetime, ::mediaAllowed,
         request = { ref -> td.send(DownloadFile(fileId = ref.fileId,
-            priority = if (ref.kind == ChatMediaKind.Avatar || ref.kind == ChatMediaKind.Thumbnail) 4 else 16,
+            priority = TdDownloadPriority.forKind(ref.kind),
             limit = ref.byteLimit.toLong() + 1, synchronous = false)).mediaEvent() },
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage || ref.isVoice) },
     )
-    private val foldersController = TdChatFoldersController(td, lifetime, ::rememberChat) {
-        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
-    }
+    private val foldersController = TdChatFoldersController(
+        td = td,
+        scope = lifetime,
+        onChatLoaded = ::rememberChat,
+        issueAvatar = { issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null))) },
+    )
     private val searchController = TdGlobalSearchController(td, ::rememberChat) {
         issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
     }
@@ -187,6 +193,11 @@ class TdGateway internal constructor(
 
     override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = downloads.observe(ref)
 
+    /** Low-priority background warm-up for visible chat avatars and message thumbnails. */
+    fun prefetchMedia(refs: Collection<ChatMediaRef>) {
+        downloads.prefetch(refs)
+    }
+
 
     init {
         // This subscription is independent of the currently visible chat.
@@ -194,6 +205,7 @@ class TdGateway internal constructor(
             td.updates.collect { update ->
                 when (update) {
                     is UpdateFile -> downloads.update(update.file.mediaEvent())
+                    is UpdateConnectionState -> _connectionState.value = update.state.toConnectionStatus()
                     is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) {
                         revokedMediaChats.update { it + update.chatId }
                         denyMediaChat(update.chatId)
@@ -328,9 +340,21 @@ class TdGateway internal constructor(
     }
     override suspend fun configure(apiId: Int, apiHash: String) {
         require(apiId > 0 && apiHash.isNotBlank())
-        td.send(SetTdlibParameters(databaseDirectory = databaseDirectory, apiId = apiId,
-            apiHash = apiHash, useMessageDatabase = true, systemLanguageCode = "en",
-            deviceModel = "BeyGram KMP", applicationVersion = "0.1.0"))
+        td.send(SetTdlibParameters(
+            useTestDc = false,
+            databaseDirectory = databaseDirectory,
+            useFileDatabase = true,
+            useChatInfoDatabase = true,
+            useMessageDatabase = true,
+            apiId = apiId,
+            apiHash = apiHash,
+            systemLanguageCode = "en",
+            deviceModel = "BeyGram KMP",
+            applicationVersion = "0.1.0",
+        ))
+        runCatching {
+            td.send(SetOption(name = "use_storage_optimizer", value = OptionValueBoolean(value = true)))
+        }
     }
     override suspend fun authenticate(step: LoginStep, value: String) {
         require(value.isNotBlank())
@@ -345,9 +369,19 @@ class TdGateway internal constructor(
         // One TDLib load step for the legacy one-shot contract; a 404 means there are no more chats.
         try { td.send(LoadChats(chatList = ChatListMain, limit = 50)) }
         catch (e: TdException) { if (e.code != 404) throw e }
-        return td.send(GetChats(chatList = ChatListMain, limit = 50)).chatIds.map { id ->
-            val chat = checkNotNull(loadMediaChat(id))
-            ChatRow(id,chat.title,issued(chat.avatarRef()?.copy(revision = effectiveRevision(id,null))))
+        val ids = td.send(GetChats(chatList = ChatListMain, limit = 50)).chatIds
+        return coroutineScope {
+            val rows = mutableListOf<ChatRow>()
+            for (chunk in ids.chunked(8)) {
+                val batch = chunk.map { id ->
+                    async {
+                        val chat = checkNotNull(loadMediaChat(id))
+                        ChatRow(id, chat.title, issued(chat.avatarRef()?.copy(revision = effectiveRevision(id, null))))
+                    }
+                }.awaitAll()
+                rows += batch
+            }
+            rows
         }
     }
     /** OpenChat only subscribes TDLib to the chat; it sends no ViewMessages/read receipt on its own. */
@@ -363,9 +397,32 @@ class TdGateway internal constructor(
 
     private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
         val requestedAt = mediaRevision.value
-        val raw = td.send(GetChatHistory(chatId = chat, fromMessageId = before,
-            limit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1)).messages
-        val messages = raw.filterNotNull()
+        val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
+        val seenIds = linkedSetOf<Long>()
+        val messages = mutableListOf<Message>()
+        var cursor = before
+        var totalRawCount = 0
+        var pagesLeft = MAX_HISTORY_FETCH_PAGES
+        while (pagesLeft > 0 && messages.size < targetLimit) {
+            val remaining = targetLimit - messages.size
+            val batchLimit = if (cursor == 0L) remaining else remaining + 1
+            val raw = td.send(GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)).messages
+            if (raw.isEmpty()) break
+            val nonNull = raw.filterNotNull()
+            val fresh = nonNull.filter { msg ->
+                (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
+            }
+            if (fresh.isEmpty()) {
+                if (pagesLeft == MAX_HISTORY_FETCH_PAGES) totalRawCount = raw.size
+                break
+            }
+            totalRawCount += raw.size
+            messages += fresh
+            val nextCursor = fresh.minOf { it.id }
+            if (cursor != 0L && nextCursor >= cursor) break
+            cursor = nextCursor
+            pagesLeft--
+        }
         val nativeChat = loadMediaChat(chat)
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough) }.asReversed()
@@ -394,7 +451,7 @@ class TdGateway internal constructor(
         } else {
             currentRows
         }
-        return HistoryPage(rows, messages.map { it.id }, raw.size)
+        return HistoryPage(rows, messages.map { it.id }, totalRawCount)
     }
 
     override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
@@ -535,4 +592,8 @@ class TdGateway internal constructor(
         notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
+
+    private companion object {
+        const val MAX_HISTORY_FETCH_PAGES = 3
+    }
 }

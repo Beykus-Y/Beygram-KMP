@@ -1,7 +1,8 @@
 package com.beykus.beygram.kmp.folders
 
 import com.beykus.beygram.kmp.ChatMediaRef
-import com.beykus.beygram.kmp.avatarRef
+import com.beykus.beygram.kmp.CoalescedPublisher
+import com.beykus.beygram.kmp.TdErrorClassification
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.previewText
 import io.xbot.tdlib.api.AuthorizationStateReady
@@ -20,14 +21,18 @@ import io.xbot.tdlib.api.Update
 import io.xbot.tdlib.api.UpdateAuthorizationState
 import io.xbot.tdlib.api.UpdateChatFolders
 import io.xbot.tdlib.api.UpdateChatLastMessage
+import io.xbot.tdlib.api.UpdateChatPhoto
 import io.xbot.tdlib.api.UpdateChatPosition
 import io.xbot.tdlib.api.UpdateChatReadInbox
 import io.xbot.tdlib.api.UpdateChatTitle
+import io.xbot.tdlib.api.UpdateNewChat
 import io.xbot.tdlib.api.UpdateUnreadChatCount
 import io.xbot.tdlib.client.TdClient
-import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,14 +46,15 @@ import kotlinx.coroutines.sync.withLock
  * Maintains server folder tabs, per-folder unread counts, per-list chat ordering,
  * and paginated `ChatListFolder` / `ChatListMain` loading through TDLib `LoadChats`.
  *
- * The cached chats are the single source for both the Main ("All") list and every folder.
- * Updates re-project the affected list without clearing the visible rows, so scrolling is stable.
+ * Uses [ChatListProjection] for incremental delta splicing and [CoalescedPublisher] to
+ * absorb burst TDLib updates without recomposition storms.
  */
 internal class TdChatFoldersController(
     private val td: TdClient,
     private val scope: CoroutineScope,
     private val onChatLoaded: (Chat) -> Unit,
     private val issueAvatar: (Chat) -> ChatMediaRef?,
+    publishDelayMs: Long = CHAT_LIST_PUBLISH_DELAY_MS,
 ) : ChatFoldersGateway {
 
     private val _chatFolders = MutableStateFlow(ChatFoldersSnapshot())
@@ -75,22 +81,29 @@ internal class TdChatFoldersController(
     private val folderLocks = mutableMapOf<Int, Mutex>()
     private val mainLock = Mutex()
 
+    private val projection = ChatListProjection()
+    private val pendingChangedIds = mutableSetOf<Long>()
+    private var pendingFullRebuild = false
+    private val publisher = CoalescedPublisher(scope, publishDelayMs) {
+        publishListsInternal()
+    }
+
     /** Size requested from `GetChats` per list, grown by one page per successful `LoadChats`. */
     private val listWindows = mutableMapOf<ChatListFilterTarget, Int>()
     private val pendingChatLoads = mutableSetOf<Long>()
 
     suspend fun handleUpdate(update: Update) {
         when (update) {
+            is UpdateNewChat -> onNewChat(update.chat)
             is UpdateChatFolders -> onChatFolders(update)
             is UpdateUnreadChatCount -> onUnreadChatCount(update)
             is UpdateChatPosition -> onChatPosition(update.chatId, update.position)
             is UpdateChatLastMessage -> onChatLastMessage(update)
             is UpdateChatTitle -> onChatTitle(update.chatId, update.title)
             is UpdateChatReadInbox -> onChatReadInbox(update.chatId, update.unreadCount)
+            is UpdateChatPhoto -> loadChatInBackground(update.chatId, forceRefresh = true)
             is UpdateAuthorizationState -> when (update.authorizationState) {
                 is AuthorizationStateReady -> {
-                    // Folder metadata can arrive while TDLib is still authorizing. Re-attempt
-                    // first-page loads that could not run before Ready; mutexes deduplicate.
                     val ids = _chatFolders.value.folders.map { it.id }
                     ids.forEach { id -> scope.launch { loadMoreFolderChats(id, limit = 100) } }
                 }
@@ -110,7 +123,7 @@ internal class TdChatFoldersController(
             }
         }
         _activeChatList.value = resolved
-        publishLists()
+        publishListsNow(fullRebuild = false)
         when (resolved) {
             ChatListFilterTarget.Main -> {
                 if (!_mainLoadState.value.loadedOnce) loadMorePage(resolved, limit = 50)
@@ -168,8 +181,8 @@ internal class TdChatFoldersController(
                 var hasMore = true
                 try {
                     td.send(LoadChats(chatList = chatList, limit = limit))
-                } catch (e: TdException) {
-                    if (e.code == 404) hasMore = false else throw e
+                } catch (e: Throwable) {
+                    if (TdErrorClassification.isNotFound(e)) hasMore = false else throw e
                 }
                 val window = cacheLock.withLock {
                     if (hasMore) {
@@ -196,27 +209,65 @@ internal class TdChatFoldersController(
 
     private suspend fun refreshChatIds(chatList: ChatList, limit: Int) {
         val ids = td.send(GetChats(chatList = chatList, limit = limit)).chatIds
-        val loaded = ids.mapNotNull { id ->
-            val chat = try {
-                td.send(GetChat(chatId = id))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                return@mapNotNull null
-            }
-            onChatLoaded(chat)
-            chat.toFolderChatItem(issueAvatar(chat))
+        val missingIds = cacheLock.withLock {
+            ids.filter { id -> !chatCache.containsKey(id) }
         }
-        var changed = false
+        val loaded = if (missingIds.isEmpty()) {
+            emptyList()
+        } else {
+            fetchChatsBounded(missingIds)
+        }
+        val changedIds = mutableSetOf<Long>()
         cacheLock.withLock {
             for (item in loaded) {
                 if (chatCache[item.id] != item) {
                     chatCache[item.id] = item
-                    changed = true
+                    changedIds += item.id
                 }
             }
+            if (changedIds.isNotEmpty()) {
+                pendingFullRebuild = true
+            }
         }
-        if (changed) publishLists()
+        if (changedIds.isNotEmpty()) {
+            publishListsNow(fullRebuild = true)
+        }
+    }
+
+    private suspend fun fetchChatsBounded(ids: List<Long>): List<FolderChatItem> = coroutineScope {
+        val result = mutableListOf<FolderChatItem>()
+        for (chunk in ids.chunked(GET_CHAT_CONCURRENCY)) {
+            val batch = chunk.map { id ->
+                async {
+                    val chat = try {
+                        td.send(GetChat(chatId = id))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        return@async null
+                    }
+                    onChatLoaded(chat)
+                    chat.toFolderChatItem(issueAvatar(chat))
+                }
+            }.awaitAll()
+            batch.filterNotNullTo(result)
+        }
+        result
+    }
+
+    private suspend fun onNewChat(chat: Chat) {
+        onChatLoaded(chat)
+        val item = chat.toFolderChatItem(issueAvatar(chat))
+        val changed = cacheLock.withLock {
+            val existing = chatCache[chat.id]
+            if (existing == item) false else {
+                val isNew = existing == null
+                chatCache[chat.id] = item
+                if (isNew) pendingFullRebuild = true else pendingChangedIds += chat.id
+                true
+            }
+        }
+        if (changed) publisher.request()
     }
 
     private suspend fun onChatFolders(update: UpdateChatFolders) {
@@ -250,6 +301,7 @@ internal class TdChatFoldersController(
                     }
                 }
             }
+            pendingFullRebuild = true
         }
 
         _chatFolders.value = ChatFoldersSnapshot(
@@ -264,7 +316,7 @@ internal class TdChatFoldersController(
         if (currentTarget is ChatListFilterTarget.Folder && currentTarget.folderId !in activeIds) {
             _activeChatList.value = ChatListFilterTarget.Main
         }
-        publishLists()
+        publishListsNow(fullRebuild = true)
 
         if (td.authorizationState.value is AuthorizationStateReady) {
             (activeIds - oldIds).forEach { id ->
@@ -302,11 +354,12 @@ internal class TdChatFoldersController(
                 val updated = existing.withSinglePosition(position)
                 if (updated != existing) {
                     chatCache[chatId] = updated
+                    pendingChangedIds += chatId
                     changed = true
                 }
             }
         }
-        if (changed) publishLists()
+        if (changed) publisher.request()
         if (loadMissing) loadChatInBackground(chatId)
     }
 
@@ -332,11 +385,12 @@ internal class TdChatFoldersController(
                     .withPositions(update.positions)
                 if (updated != existing) {
                     chatCache[update.chatId] = updated
+                    pendingChangedIds += update.chatId
                     changed = true
                 }
             }
         }
-        if (changed) publishLists()
+        if (changed) publisher.request()
         if (loadMissing) loadChatInBackground(update.chatId)
     }
 
@@ -345,9 +399,10 @@ internal class TdChatFoldersController(
             val existing = chatCache[chatId] ?: return@withLock false
             if (existing.title == title) return@withLock false
             chatCache[chatId] = existing.copy(title = title)
+            pendingChangedIds += chatId
             true
         }
-        if (changed) publishLists()
+        if (changed) publisher.request()
     }
 
     private suspend fun onChatReadInbox(chatId: Long, unreadCount: Int) {
@@ -356,14 +411,15 @@ internal class TdChatFoldersController(
             val existing = chatCache[chatId] ?: return@withLock false
             if (existing.unreadCount == unread) return@withLock false
             chatCache[chatId] = existing.copy(unreadCount = unread)
+            pendingChangedIds += chatId
             true
         }
-        if (changed) publishLists()
+        if (changed) publisher.request()
     }
 
-    private suspend fun loadChatInBackground(chatId: Long) {
+    private suspend fun loadChatInBackground(chatId: Long, forceRefresh: Boolean = false) {
         val start = cacheLock.withLock {
-            if (chatCache.containsKey(chatId)) false else pendingChatLoads.add(chatId)
+            if (!forceRefresh && chatCache.containsKey(chatId)) false else pendingChatLoads.add(chatId)
         }
         if (!start) return
         scope.launch {
@@ -380,11 +436,13 @@ internal class TdChatFoldersController(
                 val changed = cacheLock.withLock {
                     val existing = chatCache[chatId]
                     if (existing == item) false else {
+                        val isNew = existing == null
                         chatCache[chatId] = item
+                        if (isNew) pendingFullRebuild = true else pendingChangedIds += chatId
                         true
                     }
                 }
-                if (changed) publishLists()
+                if (changed) publisher.request()
             } finally {
                 cacheLock.withLock { pendingChatLoads.remove(chatId) }
             }
@@ -417,24 +475,39 @@ internal class TdChatFoldersController(
         }
     }
 
-    private suspend fun publishLists() {
-        val snapshot = _chatFolders.value
-        val activeTarget = _activeChatList.value
-        val (byFolder, active) = cacheLock.withLock {
-            val values = chatCache.values.toList()
-            val foldersMap = snapshot.folders.associate { folder ->
-                folder.id to orderedFolderChats(values, folder.id)
-            }
-            val activeList = when (activeTarget) {
-                ChatListFilterTarget.Main -> orderedMainChats(values)
-                is ChatListFilterTarget.Folder -> foldersMap[activeTarget.folderId].orEmpty()
-            }
-            foldersMap to activeList
+    private suspend fun publishListsNow(fullRebuild: Boolean) {
+        if (fullRebuild) {
+            cacheLock.withLock { pendingFullRebuild = true }
         }
-        // Equal snapshots must not re-emit: StateFlow deduplicates equal values,
-        // and skipping the assignment avoids needless recomposition of the chat list.
-        if (_folderChats.value != byFolder) _folderChats.value = byFolder
-        if (_activeChats.value != active) _activeChats.value = active
+        publisher.flushNow()
+    }
+
+    private suspend fun publishListsInternal() {
+        val folderIds = _chatFolders.value.folders.map { it.id }
+        val activeTarget = _activeChatList.value
+        val (snapshotChats, changedDelta) = cacheLock.withLock {
+            val delta = if (pendingFullRebuild) {
+                pendingFullRebuild = false
+                pendingChangedIds.clear()
+                null
+            } else {
+                val ids = pendingChangedIds.toSet()
+                pendingChangedIds.clear()
+                ids.takeIf { it.isNotEmpty() }
+            }
+            chatCache.toMap() to delta
+        }
+        val lists = projection.update(snapshotChats, folderIds, changedDelta)
+        val active = when (activeTarget) {
+            ChatListFilterTarget.Main -> lists.main
+            is ChatListFilterTarget.Folder -> lists.folders[activeTarget.folderId].orEmpty()
+        }
+        if (lists.folders !== _folderChats.value && _folderChats.value != lists.folders) {
+            _folderChats.value = lists.folders
+        }
+        if (active !== _activeChats.value && _activeChats.value != active) {
+            _activeChats.value = active
+        }
     }
 
     private suspend fun reset() {
@@ -444,7 +517,10 @@ internal class TdChatFoldersController(
             folderLocks.clear()
             listWindows.clear()
             pendingChatLoads.clear()
+            pendingChangedIds.clear()
+            pendingFullRebuild = true
         }
+        projection.clear()
         _chatFolders.value = ChatFoldersSnapshot()
         _activeChatList.value = ChatListFilterTarget.Main
         _folderChats.value = emptyMap()
@@ -455,6 +531,8 @@ internal class TdChatFoldersController(
 
     private companion object {
         const val MAX_CHAT_WINDOW = 2_000
+        const val GET_CHAT_CONCURRENCY = 8
+        const val CHAT_LIST_PUBLISH_DELAY_MS = 80L
     }
 }
 
