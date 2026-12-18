@@ -1,0 +1,29 @@
+name: OTA offline proofs
+on:
+  pull_request:
+    paths:
+      - 'update-core/**'
+      - 'composeApp/src/desktopMain/**'
+      - 'composeApp/src/desktopTest/**'
+      - 'androidApp/src/main/**'
+      - '.github/scripts/verify-ota-rollback.ps1'
+      - '.github/workflows/ota-proof.yml'
+permissions: { contents: read }
+concurrency:
+  group: ota-proof-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm staged switch, retained backup, and rollback on a synthetic smoke failure
+        shell: powershell
+        run: .github/scripts/verify-ota-rollback.ps1
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify release catalog, authenticated archive and storage
+        shell: pwsh
+        run: .\gradlew.bat :update-core:test :composeApp:desktopTest --tests '*PortableUpdatesTest' --tests '*WindowsSessionTest' --stacktrace

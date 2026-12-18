@@ -8,3 +8,4 @@ include(":composeApp", ":androidApp")
 for (name in listOf("music-core","design-ui")) {
     if (file("$name/build.gradle.kts").isFile) include(":$name")
 }
+include(":update-core")
