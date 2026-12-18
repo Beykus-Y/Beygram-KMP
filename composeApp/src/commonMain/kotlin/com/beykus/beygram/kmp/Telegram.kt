@@ -19,6 +19,7 @@ data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val st
 interface Telegram : AutoCloseable {
     val login: Flow<LoginStep>
     val changedChats: Flow<Long>
+    val changedTimelineRows: Flow<Pair<Long, Long>> get() = emptyFlow()
     val removedTimelineRows: Flow<Pair<Long, List<Long>>> get() = emptyFlow()
     suspend fun start(): String
     suspend fun configure(apiId: Int, apiHash: String)
@@ -28,6 +29,7 @@ interface Telegram : AutoCloseable {
     suspend fun history(chat: Long): List<TextRow>
     val supportsOlderHistory: Boolean get() = false
     suspend fun olderHistory(chat: Long, before: Long): List<TextRow> = emptyList()
+    suspend fun timelineRow(chat: Long, id: Long): TextRow? = null
     suspend fun leave(chat: Long)
     /** Returns after the request is accepted by TDLib, not after server confirmation. */
     suspend fun send(chat: Long, text: String)

@@ -37,6 +37,24 @@ class ChatMediaTdDesktopTest {
                 val cached = assertIs<ChatMediaTransfer.Cached>(reading.await())
                 assertNull(cached.imageBytes)
                 assertContentEquals(compressed,cached.voiceBytes)
+                assertTrue(gateway.validateVoice(voice))
+                gateway.reportVoiceStarted(voice)
+                gateway.reportVoiceStarted(voice)
+                assertEquals(1,native.marks)
+                val observing = async { gateway.transferMedia(voice).first { it == ChatMediaTransfer.Unavailable } }
+                native.downloads.receive()
+                native.protected=true
+                assertFalse(assertNotNull(gateway.history(42).single().media?.file).canDownload)
+                assertEquals(ChatMediaTransfer.Unavailable,observing.await())
+                assertFalse(gateway.validateVoice(voice))
+                native.protected=false
+                val fresh = assertNotNull(gateway.history(42).single().media?.file)
+                assertNotEquals(voice.revision,fresh.revision)
+                assertTrue(gateway.validateVoice(fresh))
+                assertFalse(gateway.validateVoice(voice))
+                assertEquals(ChatMediaTransfer.Unavailable,gateway.transferMedia(voice).first())
+                gateway.reportVoiceStarted(fresh)
+                assertEquals(1,native.marks)
             }
         } finally {
             withTimeout(4_000) { gateway.shutdown() }
@@ -128,6 +146,30 @@ private class TdMediaFixture(private val path: String, private val voiceSize: In
         })
         put("remote",buildJsonObject { put("@type","remoteFile") })
     }
+    @Volatile var marks = 0
+    private fun message() = buildJsonObject {
+        put("@type","message"); put("id",8); put("chat_id",42); put("can_be_saved",true)
+        for (k in listOf("sender_id","receiver_id")) put(k,buildJsonObject {
+            put("@type","messageSenderUser");put("user_id",9)
+        })
+        put("content",buildJsonObject {
+            if (voiceSize != null) {
+                put("@type","messageVoiceNote")
+                put("voice_note",buildJsonObject {
+                    put("@type","voiceNote"); put("duration",5); put("mime_type","audio/ogg"); put("voice",file())
+                })
+            } else {
+            put("@type","messagePhoto")
+            put("photo",buildJsonObject {
+                put("@type","photo")
+                put("sizes",buildJsonArray { add(buildJsonObject {
+                    put("@type","photoSize"); put("type","m");put("width",120);put("height",80);put("photo",file())
+                }) })
+            })
+            }
+            put("caption",buildJsonObject { put("@type","formattedText");put("text","Photo caption") })
+        })
+    }
     fun complete() {
         events.trySend(buildJsonObject { put("@type","updateFile"); put("@client_id",1); put("file",file(true)) }.toString())
     }
@@ -154,30 +196,10 @@ private class TdMediaFixture(private val path: String, private val voiceSize: In
                         "video_chat" to "videoChat")) put(key,buildJsonObject { put("@type",type) })
                 }
                 "getChatHistory" -> {
-                    put("@type","messages");put("messages",buildJsonArray { add(buildJsonObject {
-                        put("@type","message"); put("id",8); put("chat_id",42); put("can_be_saved",true)
-                        for (k in listOf("sender_id","receiver_id")) put(k,buildJsonObject {
-                            put("@type","messageSenderUser");put("user_id",9)
-                        })
-                        put("content",buildJsonObject {
-                            if (voiceSize != null) {
-                                put("@type","messageVoiceNote")
-                                put("voice_note",buildJsonObject {
-                                    put("@type","voiceNote"); put("duration",5); put("mime_type","audio/ogg"); put("voice",file())
-                                })
-                            } else {
-                            put("@type","messagePhoto")
-                            put("photo",buildJsonObject {
-                                put("@type","photo")
-                                put("sizes",buildJsonArray { add(buildJsonObject {
-                                    put("@type","photoSize"); put("type","m");put("width",120);put("height",80);put("photo",file())
-                                }) })
-                            })
-                            }
-                            put("caption",buildJsonObject { put("@type","formattedText");put("text","Photo caption") })
-                        })
-                    }) })
+                    put("@type","messages"); put("messages",buildJsonArray { add(message()) })
                 }
+                "getMessage" -> message().forEach { (key,value) -> put(key,value) }
+                "openMessageContent" -> { marks++; put("@type","ok") }
                 "downloadFile" -> {
                     file().forEach { (key,value) -> put(key,value) };downloads.trySend(json)
                 }

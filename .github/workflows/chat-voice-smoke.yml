@@ -47,6 +47,7 @@ jobs:
           Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table FriendlyName,Status
       - name: Actual Windows Workspace playback and decoded PCM
         if: runner.os == 'Windows'
+        env: { BEYGRAM_ALLOW_HEADLESS_WINDOWS: '1' }
         run: .\gradlew.bat :composeApp:desktopTest --tests '*ChatVoiceNativeTest*' --stacktrace
       - name: Actual Linux Workspace playback and decoded PCM
         if: runner.os == 'Linux'

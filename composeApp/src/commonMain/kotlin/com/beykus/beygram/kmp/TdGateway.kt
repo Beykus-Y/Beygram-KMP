@@ -7,6 +7,7 @@ import io.xbot.tdlib.client.TdClient
 import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 
 class TdGateway internal constructor(private val databaseDirectory: String, native: TdLib) : Telegram, ChatMediaGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
@@ -18,6 +19,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     private val issuedMedia = MutableStateFlow<Set<ChatMediaRef>>(emptySet())
     private val mediaRevisions = MutableStateFlow<Map<Pair<Long, Long>, Long>>(emptyMap())
     private val deletedMedia = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
+    private val chatMediaRevisions = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
+    private val voiceMarkLock = kotlinx.coroutines.sync.Mutex()
     private val mediaRevision = MutableStateFlow(0L)
     private val downloads = ChatMediaDownloads(lifetime, ::mediaAllowed,
         request = { ref -> td.send(DownloadFile(fileId = ref.fileId,
@@ -30,8 +34,59 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
         td.authorizationState.value is AuthorizationStateReady &&
             allowedChats.value[ref.chatId] == true && ref.chatId !in revokedMediaChats.value && ref in issuedMedia.value &&
-            (ref.messageId == null || (ref.chatId to ref.messageId) !in deletedMedia.value &&
-                ref.revision == (mediaRevisions.value[ref.chatId to ref.messageId] ?: 0L))
+            ref.revision == effectiveRevision(ref.chatId, ref.messageId) &&
+            (ref.messageId == null || (ref.chatId to ref.messageId) !in deletedMedia.value)
+
+    private fun effectiveRevision(chat: Long, message: Long?): Long = maxOf(
+        chatMediaRevisions.value[chat] ?: 0L,
+        message?.let { mediaRevisions.value[chat to it] } ?: 0L,
+    )
+
+    private suspend fun denyMediaChat(chat: Long) {
+        allowedChats.update { it + (chat to false) }
+        val rev = mediaRevision.updateAndGet { it + 1 }
+        chatMediaRevisions.update { it + (chat to rev) }
+        issuedMedia.update { refs -> refs.filterNot { it.chatId == chat }.toSet() }
+        downloads.disallow(chat)
+    }
+
+    override fun voiceStillAllowed(ref: ChatMediaRef): Boolean =
+        ref.kind == ChatMediaKind.Voice && ref.messageId != null && mediaAllowed(ref)
+
+    override suspend fun validateVoice(ref: ChatMediaRef): Boolean {
+        val messageId = ref.messageId ?: return false
+        if (!voiceStillAllowed(ref)) return false
+        val chat = loadMediaChat(ref.chatId) ?: return false
+        if (!chat.supportsAppMedia() || !voiceStillAllowed(ref)) return false
+        val message = try { td.send(GetMessage(chatId = ref.chatId,messageId = messageId)) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        val candidate = message?.takeIf { it.id == messageId && it.chatId == ref.chatId }
+            ?.mediaSummary(allowed = true)?.file
+        if (candidate?.kind != ChatMediaKind.Voice || candidate.fileId != ref.fileId || !candidate.canDownload) {
+            revokeMessages(ref.chatId,listOf(messageId),deleted = false)
+            return false
+        }
+        return voiceStillAllowed(ref)
+    }
+
+    override suspend fun reportVoiceStarted(ref: ChatMediaRef) {
+        val message = ref.messageId ?: return
+        if (!validateVoice(ref)) return
+        val firstMark = voiceMarkLock.withLock {
+            voiceStillAllowed(ref) && voiceMarks.add(ref.chatId to message)
+        }
+        if (firstMark && voiceStillAllowed(ref)) td.send(OpenMessageContent(chatId = ref.chatId,messageId = message))
+    }
+
+    private suspend fun loadMediaChat(chat: Long): Chat? {
+        val native = try { td.send(GetChat(chatId = chat)) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { denyMediaChat(chat); return null }
+        if (native.supportsAppMedia()) allowedChats.update { it + (chat to true) }
+        else denyMediaChat(chat)
+        return native
+    }
 
     private fun issued(ref: ChatMediaRef?): ChatMediaRef? {
         if (ref?.canDownload == true) issuedMedia.update { (it + ref).takeLastMedia(1500) }
@@ -51,10 +106,6 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         downloads.invalidate(::affected)
     }
 
-    private fun rememberChat(chat: Chat) {
-        allowedChats.update { it + (chat.id to chat.supportsAppMedia()) }
-    }
-
     private fun Set<ChatMediaRef>.takeLastMedia(limit: Int) =
         if (size <= limit) this else toList().takeLast(limit).toSet()
 
@@ -69,22 +120,28 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                     is UpdateFile -> downloads.update(update.file.mediaEvent())
                     is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) {
                         revokedMediaChats.update { it + update.chatId }
-                        allowedChats.update { it + (update.chatId to false) }
-                        issuedMedia.update { items -> items.filterNot { it.chatId == update.chatId }.toSet() }
-                        downloads.disallow(update.chatId)
-                    }
+                        denyMediaChat(update.chatId)
+                    } else revokedMediaChats.update { it - update.chatId }
                     is UpdateAuthorizationState -> if (update.authorizationState !is AuthorizationStateReady) {
                         revokedMediaChats.value = emptySet()
                         allowedChats.value = emptyMap()
                         issuedMedia.value = emptySet()
                         deletedMedia.value = emptySet()
                         mediaRevisions.value = emptyMap()
+                        chatMediaRevisions.value = emptyMap()
+                        voiceMarkLock.withLock { voiceMarks.clear() }
                         downloads.reset()
                     }
                     is UpdateMessageSendSucceeded -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
                     is UpdateMessageSendFailed -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
-                    is UpdateMessageContent -> revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
-                    is UpdateMessageEdited -> revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
+                    is UpdateMessageContent -> {
+                        revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
+                        timelineEdits.emit(update.chatId to update.messageId)
+                    }
+                    is UpdateMessageEdited -> {
+                        revokeMessages(update.chatId,listOf(update.messageId),deleted = false)
+                        timelineEdits.emit(update.chatId to update.messageId)
+                    }
                     is UpdateDeleteMessages -> if (!update.fromCache) {
                         // Non-permanent here can mean the chat no longer has access to the message.
                         revokeMessages(update.chatId,update.messageIds,deleted = true)
@@ -122,6 +179,9 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             else -> LoginStep.Unsupported
         }
     }.distinctUntilChanged()
+
+    private val timelineEdits = MutableSharedFlow<Pair<Long,Long>>(extraBufferCapacity = 32)
+    override val changedTimelineRows: Flow<Pair<Long,Long>> get() = timelineEdits
 
     override val removedTimelineRows = td.updates.filterIsInstance<UpdateDeleteMessages>()
         .filter { !it.fromCache }.map { it.chatId to it.messageIds.toList() }
@@ -166,9 +226,8 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         try { td.send(LoadChats(chatList = ChatListMain, limit = 50)) }
         catch (e: TdException) { if (e.code != 404) throw e }
         return td.send(GetChats(chatList = ChatListMain, limit = 50)).chatIds.map { id ->
-            val chat = td.send(GetChat(chatId = id))
-            rememberChat(chat)
-            ChatRow(id, chat.title, issued(chat.avatarRef()))
+            val chat = checkNotNull(loadMediaChat(id))
+            ChatRow(id,chat.title,issued(chat.avatarRef()?.copy(revision = effectiveRevision(id,null))))
         }
     }
     override suspend fun open(chat: Long) { td.send(OpenChat(chatId = chat)) }
@@ -177,34 +236,43 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     override suspend fun history(chat: Long): List<TextRow> = historyPage(chat,0)
     override suspend fun olderHistory(chat: Long, before: Long): List<TextRow> {
         require(before > 0)
-        return historyPage(chat,before).filter { it.id < before }
+        return historyPage(chat,before)
     }
 
     private suspend fun historyPage(chat: Long, before: Long): List<TextRow> {
         val requestedAt = mediaRevision.value
         val messages = td.send(GetChatHistory(chatId = chat, fromMessageId = before,
             limit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1)).messages.filterNotNull()
-        val nativeChat = try { td.send(GetChat(chatId = chat)).also(::rememberChat) }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) {
-            allowedChats.update { it + (chat to false) }; downloads.disallow(chat); null
-        }
+        val nativeChat = loadMediaChat(chat)
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
+        return messages.map { toTextRow(it,requestedAt,readThrough) }.asReversed()
+    }
+
+    override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
+        val requestedAt = mediaRevision.value
+        val message = try { td.send(GetMessage(chatId = chat,messageId = id)) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { return null }
+        if (message.id != id || message.chatId != chat || (chat to id) in deletedMedia.value) return null
+        val nativeChat = loadMediaChat(chat)
+        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 })
+    }
+
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?): TextRow {
+        val chat = message.chatId
+        val status = when (message.sendingState) {
+            is MessageSendingStatePending -> TextStatus.Pending
+            is MessageSendingStateFailed -> TextStatus.Failed
+            null -> TextStatus.Sent
+        }
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
-        return messages.map {
-            val status = when (it.sendingState) {
-                is MessageSendingStatePending -> TextStatus.Pending
-                is MessageSendingStateFailed -> TextStatus.Failed
-                null -> TextStatus.Sent
-            }
-            val key = chat to it.id
-            val revision = mediaRevisions.value[key] ?: 0L
-            val media = it.mediaSummary(allowed && key !in deletedMedia.value && revision <= requestedAt)?.let { summary ->
-                fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = it.id, revision = revision))
-                summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
-            }
-            TextRow(it.id, it.chatBody(), it.isOutgoing, status, media, it.date.toLong(), readThrough)
-        }.asReversed()
+        val key = chat to message.id
+        val revision = effectiveRevision(chat,message.id)
+        val media = message.mediaSummary(allowed && key !in deletedMedia.value && revision <= requestedAt)?.let { summary ->
+            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
+            summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
+        }
+        return TextRow(message.id,message.chatBody(),message.isOutgoing,status,media,message.date.toLong(),readThrough)
     }
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)

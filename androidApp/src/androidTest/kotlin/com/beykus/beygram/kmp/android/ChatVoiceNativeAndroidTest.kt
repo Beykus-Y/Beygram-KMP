@@ -44,12 +44,13 @@ class ChatVoiceNativeAndroidTest {
         onNodeWithText("Native voice fixture").performClick()
         onNodeWithText("Play voice note").assertIsDisplayed()
         onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
-        runOnIdle { check(fixture.requests == 1) }
+        runOnIdle { check(fixture.requests == 1); check(fixture.listened == 1) }
     }
 }
 
 private class VoiceFixture(private val tone:ByteArray): Telegram,ChatMediaGateway {
     var requests = 0
+    var listened = 0
     private val ref=ChatMediaRef(42,8,ChatMediaKind.Voice,tone.size.toLong(),canDownload=true,messageId=7)
     override val login = MutableStateFlow(LoginStep.Ready)
     override val changedChats = emptyFlow<Long>()
@@ -64,6 +65,9 @@ private class VoiceFixture(private val tone:ByteArray): Telegram,ChatMediaGatewa
     override suspend fun send(chat:Long,text:String) = error("Offline fixture")
     override suspend fun shutdown() {}
     override fun close() {}
+    override fun voiceStillAllowed(ref: ChatMediaRef): Boolean = ref == this.ref
+    override suspend fun validateVoice(ref: ChatMediaRef): Boolean = voiceStillAllowed(ref)
+    override suspend fun reportVoiceStarted(ref: ChatMediaRef) { check(ref == this.ref); listened++ }
     override fun transferMedia(ref:ChatMediaRef):Flow<ChatMediaTransfer> {
         check(ref == this.ref)
         requests++

@@ -176,9 +176,12 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
                 }
             }
         }
+        if (back && attach != null) {
+            TextButton(onClick=attach,modifier=Modifier.padding(horizontal=8.dp)) { Text("Attach file", maxLines=1) }
+        }
         if(failed) Text(labels.failedSend,Modifier.padding(horizontal=12.dp).semantics { liveRegion=LiveRegionMode.Polite },color=MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            if (attach != null) TextButton(onClick=attach) { Text("Attach file", maxLines=1) }
+            if (!back && attach != null) TextButton(onClick=attach) { Text("Attach file", maxLines=1) }
             OutlinedTextField(value=draft,onValueChange=edit,modifier=Modifier.weight(1f).onPreviewKeyEvent {
                 if(it.type==KeyEventType.KeyDown && it.key==Key.Enter && (it.isCtrlPressed || it.isMetaPressed)
                     && canSubmit(draft,enabled)) {send();true} else false

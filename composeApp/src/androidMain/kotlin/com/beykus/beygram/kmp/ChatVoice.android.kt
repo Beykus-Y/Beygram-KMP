@@ -38,6 +38,7 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
     private var current: MediaPlayer? = null
     private var canStart = false
     private var ended = false
+    private var onLoss: (() -> Unit)? = null
     private var visibilityGeneration = 0L
     private var predictedStart: kotlin.time.TimeMark? = null
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -47,7 +48,8 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
         .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener).setWillPauseWhenDucked(true).build() else null
 
     fun foregrounded() { canStart = true }
-    fun backgrounded() { canStart = false; visibilityGeneration++; pause() }
+    fun backgrounded() { canStart = false; visibilityGeneration++; onLoss?.invoke(); pause() }
+    override fun onForegroundLost(callback: (() -> Unit)?) { onLoss = callback }
 
     override suspend fun load(bytes: ByteArray) {
         clear()
@@ -100,7 +102,7 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
     }
     override fun pause() {
         predictedStart = null
-        runCatching { current?.let { if (it.isPlaying) it.pause() } }
+        runCatching { current?.pause() }
         abandon()
     }
     private fun abandon() {

@@ -25,6 +25,10 @@ class ChatVoiceNativeTest {
         org.junit.Assume.assumeTrue("requires configured Java Sound output",System.getenv("BEYGRAM_VOICE_SOUND_PROOF") == "1")
         val engines = javax.sound.sampled.AudioSystem.getMixerInfo()
         println("Java Sound mixers: " + engines.joinToString { it.name })
+        org.junit.Assume.assumeTrue(
+            "Windows CI has no Java Sound mixer; decoded PCM and packaged startup are verified separately.",
+            engines.isNotEmpty() || System.getenv("BEYGRAM_ALLOW_HEADLESS_WINDOWS") != "1",
+        )
         val probe = javax.sound.sampled.AudioSystem.getClip()
         probe.close()
         runDesktopComposeUiTest(1120,720) {
@@ -51,7 +55,7 @@ class ChatVoiceNativeTest {
             onNodeWithText("Music").performClick()
             onNodeWithText("Back to BeyGram").performClick()
             onNodeWithText("Play voice note").assertIsDisplayed()
-            runOnIdle { assertEquals(1,fixture.requests) }
+            runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
         }
     }
@@ -73,6 +77,7 @@ private class VoiceFixtureTelegram: Telegram, ChatMediaGateway {
     override val changedChats = emptyFlow<Long>()
     val pages = mutableListOf<Pair<Long,Long>>()
     var requests = 0
+    var listened = 0
     override val supportsOlderHistory get() = true
     override suspend fun start() = "1.8.71"
     override suspend fun configure(apiId:Int,apiHash:String) = error("Offline fixture")
@@ -93,6 +98,9 @@ private class VoiceFixtureTelegram: Telegram, ChatMediaGateway {
     override suspend fun shutdown() {}
     override fun close() {}
     private val ref = ChatMediaRef(22,9,ChatMediaKind.Voice,null,canDownload=true,messageId=102)
+    override fun voiceStillAllowed(ref: ChatMediaRef): Boolean = ref == this.ref
+    override suspend fun validateVoice(ref: ChatMediaRef): Boolean = voiceStillAllowed(ref)
+    override suspend fun reportVoiceStarted(ref: ChatMediaRef) { check(ref == this.ref); listened++ }
     override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> {
         assertEquals(this.ref,ref)
         requests++

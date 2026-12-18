@@ -25,3 +25,11 @@ load older ones. Status is marked Read only for server-accepted outgoing message
 TDLib's `lastReadOutboxMessageId`; this never sends a read action. The clock uses local time.
 
 Desktop dependency: Maven Central `io.github.jaredmdobson:concentus:1.0.2` (no JitPack); exact JAR hash and BSD notice are included with the portable image and desktop application JAR. The fixture at `composeApp/src/desktopTest/resources/chat-voice.ogg.b64` contains an original generated 428 Hz, 5.2-second tone, not a user's speech or an online recording.
+
+Voice, music, and the persistent music dock arbitrate playback on the same foreground
+dispatcher. A pending voice download is cancelled when leaving the foreground, and the
+player repeats native authorization before resume. TDLib is told a voice note was
+listened to only after native playback reported positive position; the acknowledgement
+never substitutes for playback or changes chat read handling. With no Java Sound mixer,
+the Windows CI runner records a specific skipped output test; it still verifies real
+Opus decoding to nonzero PCM and starts the extracted portable application.

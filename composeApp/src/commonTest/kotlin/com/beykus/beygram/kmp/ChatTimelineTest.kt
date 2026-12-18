@@ -24,6 +24,36 @@ class ChatTimelineTest {
         assertEquals(listOf(1L,2L,4L,6L),timeline.rows.map { it.id })
     }
 
+    @Test fun anchorOnlyPageRetriesAndFilteredRowsAdvanceWithoutClaimingEnd() {
+        val timeline = ChatTimeline()
+        timeline.refresh(listOf(row(4),row(5)))
+        timeline.remove(listOf(3))
+        assertFalse(timeline.prepend(4,listOf(row(4))))
+        assertFalse(timeline.reachedStart)
+        assertEquals(4L,timeline.olderAnchor())
+        assertTrue(timeline.prepend(4,listOf(row(3),row(4))))
+        assertFalse(timeline.reachedStart)
+        assertEquals(3L,timeline.olderAnchor())
+        assertEquals(listOf(4L,5L),timeline.rows.map { it.id })
+        assertTrue(timeline.prepend(3,listOf(row(2))))
+        assertEquals(listOf(2L,4L,5L),timeline.rows.map { it.id })
+    }
+
+    @Test fun editedHistoricalRowNeverReappearsFromStalePageAndAuthoritativeEditReusesKey() {
+        val timeline=ChatTimeline()
+        timeline.refresh(listOf(row(4),row(5)))
+        timeline.prepend(4,listOf(row(2),row(3)))
+        val token=assertNotNull(timeline.beginEdit(3))
+        timeline.refresh(listOf(row(3,"stale"),row(4),row(5)))
+        assertNull(timeline.rows.firstOrNull { it.id==3L })
+        timeline.completeEdit(3,token,row(3,"authoritative edit"))
+        assertEquals("authoritative edit", timeline.rows.single { it.id==3L }.body)
+        val token2=assertNotNull(timeline.beginEdit(3))
+        timeline.remove(listOf(3))
+        timeline.completeEdit(3,token2,row(3,"late edit"))
+        assertNull(timeline.rows.firstOrNull { it.id==3L })
+    }
+
     @Test fun stalePageCannotMoveAChangedAnchorAndStorageIsBounded() {
         val timeline = ChatTimeline()
         timeline.refresh(listOf(row(500)))

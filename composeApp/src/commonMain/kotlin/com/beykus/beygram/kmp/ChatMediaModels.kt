@@ -51,6 +51,10 @@ sealed interface ChatMediaTransfer {
 
 /** File paths and original TD objects remain private to the adapter. */
 interface ChatMediaGateway {
+    /** Reject stale grants immediately before a prepared decoder can produce audio. */
+    fun voiceStillAllowed(ref: ChatMediaRef): Boolean = false
+    suspend fun validateVoice(ref: ChatMediaRef): Boolean = false
+    suspend fun reportVoiceStarted(ref: ChatMediaRef) {}
     fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = flowOf(ChatMediaTransfer.Unavailable)
 }
 

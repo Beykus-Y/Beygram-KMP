@@ -14,110 +14,154 @@ internal interface ChatVoicePlayer {
     fun pause()
     fun snapshot(): VoiceSnapshot
     fun clear()
+    fun onForegroundLost(callback: (() -> Unit)?) {}
 }
 @Composable internal expect fun rememberChatVoicePlayer(): ChatVoicePlayer?
 internal val LocalChatPlaybackActive = staticCompositionLocalOf { true }
 internal val LocalPauseMusicForVoice = staticCompositionLocalOf<() -> Unit> { {} }
+internal val LocalChatAudioArbiter = staticCompositionLocalOf<ChatAudioArbiter?> { null }
+
+/** Called on the composition dispatcher. A superseded chat cannot unregister the new one. */
+internal class ChatAudioArbiter {
+    private var voice: Pair<Any, () -> Unit>? = null
+    fun attach(owner: Any, onMusicStarts: () -> Unit) { voice = owner to onMusicStarts }
+    fun detach(owner: Any) { if (voice?.first === owner) voice = null }
+    fun beforeMusic() { voice?.second?.invoke() }
+}
 
 @Composable
 internal fun ChatVoiceScope(gateway: Telegram, chat: Long?, content: @Composable () -> Unit) {
-    val gatewayWithMedia = gateway as? ChatMediaGateway
+    val media = gateway as? ChatMediaGateway
     val enabled = LocalChatPlaybackActive.current
     val pauseMusic = LocalPauseMusicForVoice.current
-    val controls = if (gatewayWithMedia == null || chat == null || !enabled) null else key(gateway, chat) {
+    val arbiter = LocalChatAudioArbiter.current
+    val controls = if (media == null || chat == null || !enabled) null else key(gateway, chat) {
         val player = rememberChatVoicePlayer()
         if (player == null) null else {
-        val scope = rememberCoroutineScope()
-        val session = remember(player) { VoiceSession(player, scope, gatewayWithMedia) }
-        DisposableEffect(session) { onDispose { session.stop() } }
-        LaunchedEffect(session, session.state.playing) {
-            while (session.state.playing) { delay(120); session.tick() }
-        }
-        UiVoiceControls(session.active, session.state) { ref ->
-            if (ref.chat == chat && ref.message != null) {
-                val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.Voice, ref.bytes,
-                    ref.width, ref.height, ref.allowed, ref.message, ref.revision)
-                session.toggle(ref, model, pauseMusic)
+            val scope = rememberCoroutineScope()
+            val session = remember(player) { VoiceSession(player, scope, media) }
+            DisposableEffect(session, arbiter) {
+                arbiter?.attach(session, session::stop)
+                player.onForegroundLost(session::stop)
+                onDispose { player.onForegroundLost(null); arbiter?.detach(session); session.stop() }
             }
-        }
+            LaunchedEffect(session, session.state.playing) {
+                while (session.state.playing) { delay(120); session.tick() }
+            }
+            UiVoiceControls(session.active, session.state) { ref ->
+                if (ref.chat == chat && ref.message != null) {
+                    val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.Voice, ref.bytes,
+                        ref.width, ref.height, ref.allowed, ref.message, ref.revision)
+                    session.toggle(ref, model, pauseMusic)
+                }
+            }
         }
     }
     CompositionLocalProvider(LocalChatVoiceControls provides controls, content = content)
 }
 
-private class VoiceSession(private val deck: ChatVoicePlayer, private val scope: CoroutineScope,
+internal class VoiceSession(private val deck: ChatVoicePlayer, private val scope: CoroutineScope,
     private val gateway: ChatMediaGateway) {
     var active by mutableStateOf<UiMediaRef?>(null)
         private set
     var state by mutableStateOf(UiVoiceState())
         private set
+
     private var transfer: Job? = null
+    private var checking: Job? = null
+    private var mark: Job? = null
     private var generation = 0L
     private var loaded = false
+    private var announced = false
+    private var currentRef: ChatMediaRef? = null
 
     fun toggle(ref: UiMediaRef, model: ChatMediaRef, pauseMusic: () -> Unit) {
         if (ref == active && state.loading) { stop(); return }
         if (ref == active && loaded) {
-            try {
-                if (state.playing) { deck.pause(); state = state.copy(playing = false); tick() }
-                else { pauseMusic(); check(deck.resume()); update() }
-            } catch (_: Exception) { fail() }
+            if (state.playing) {
+                try { deck.pause(); update() } catch (_: Exception) { fail() }
+            } else {
+                val token = generation
+                state = state.copy(loading = true)
+                checking = scope.launch { guarded(token) { resumeIfAuthorized(model, token, pauseMusic) } }
+            }
             return
         }
         val old = transfer
         stop()
         val token = generation
+        currentRef = model
         active = ref
         state = UiVoiceState(loading = true)
         transfer = scope.launch {
             old?.join()
-            if (token != generation) return@launch
-            try {
+            guarded(token) {
                 var ready = false
                 gateway.transferMedia(model).collectLatest { result ->
                     if (token != generation) return@collectLatest
                     when (result) {
                         is ChatMediaTransfer.Downloading -> Unit
-                        is ChatMediaTransfer.Cached -> {
-                            if (!ready) {
-                                val audio = checkNotNull(result.voiceBytes)
-                                require(audio.size in 1..VOICE_LIMIT)
-                                withTimeout(15_000) { deck.load(audio) }
-                                ensureActive()
-                                if (token != generation) return@collectLatest
-                                pauseMusic()
-                                check(deck.resume())
-                                ready = true
-                                loaded = true
-                                update()
-                            }
-                            // Keep observing access loss as long as the note can still play.
+                        is ChatMediaTransfer.Cached -> if (!ready) {
+                            val audio = checkNotNull(result.voiceBytes)
+                            require(audio.size in 1..VOICE_LIMIT)
+                            withTimeout(15_000) { deck.load(audio) }
+                            loaded = true
+                            resumeIfAuthorized(model, token, pauseMusic)
+                            ready = true
                         }
                         else -> fail()
                     }
                 }
-            } catch (e: TimeoutCancellationException) { if (token == generation) fail() }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (token == generation) fail() }
-            finally {
-                if (token == generation && !loaded) deck.clear()
+                // A finite/closed stream provides no ongoing permission to play this note.
+                if (token == generation) fail()
             }
         }
     }
 
+    private suspend fun resumeIfAuthorized(ref: ChatMediaRef, token: Long, pauseMusic: () -> Unit) {
+        check(withTimeout(10_000) { gateway.validateVoice(ref) })
+        currentCoroutineContext().ensureActive()
+        if (token == generation && loaded) {
+            check(gateway.voiceStillAllowed(ref))
+            pauseMusic()
+            check(deck.resume())
+            update()
+        }
+    }
+    private suspend fun guarded(token: Long, action: suspend () -> Unit) {
+        try { action() }
+        catch (_: TimeoutCancellationException) { if (token == generation) fail() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { if (token == generation) fail() }
+    }
     private fun update() {
+        val ref = checkNotNull(currentRef)
+        if (!gateway.voiceStillAllowed(ref)) { fail(); return }
         val sample = deck.snapshot()
         state = UiVoiceState(playing = sample.playing || sample.starting,
             positionMs = sample.positionMs, durationMs = sample.durationMs)
+        if (sample.playing && sample.positionMs > 0 && !announced) {
+            announced = true
+            mark = scope.launch {
+                try { withTimeout(10_000) { gateway.reportVoiceStarted(ref) } }
+                catch (_: TimeoutCancellationException) { /* No automatic replay of a listened mark. */ }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* A failed receipt cannot justify another side-effect. */ }
+            }
+        }
     }
     fun tick() { if (loaded) try { update() } catch (_: Exception) { fail() } }
-    private fun fail() { loaded = false; deck.clear(); state = UiVoiceState(error = true) }
+    private fun fail() {
+        generation++
+        loaded = false; checking?.cancel(); mark?.cancel(); transfer?.cancel(); deck.clear()
+        state = UiVoiceState(error = true)
+    }
     fun stop() {
         generation++
-        val previous = transfer
-        transfer = null
-        previous?.cancel()
-        loaded = false
+        transfer?.cancel(); transfer = null
+        checking?.cancel(); checking = null
+        mark?.cancel(); mark = null
+        loaded = false; announced = false; currentRef = null
         deck.clear()
         active = null
         state = UiVoiceState()

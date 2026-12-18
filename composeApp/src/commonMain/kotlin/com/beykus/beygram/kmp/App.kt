@@ -61,6 +61,28 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
             }
         }
     }
+    LaunchedEffect(gateway, login, selected?.id) {
+        val chatId = selected?.id ?: return@LaunchedEffect
+        if (login != LoginStep.Ready) return@LaunchedEffect
+        gateway.changedTimelineRows.collect { (id,message) ->
+            if (id == chatId && visibleTimeline === timeline) {
+                val revision = timeline.beginEdit(message)
+                if (revision != null) {
+                    messages = timeline.rows
+                    launch {
+                        val updated = try { gateway.timelineRow(id,message) }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                        if (visibleTimeline === timeline) {
+                            timeline.completeEdit(message,revision,updated)
+                            messages = timeline.rows
+                            canPage = gateway.supportsOlderHistory && timeline.olderAnchor() != null
+                        }
+                    }
+                }
+            }
+        }
+    }
     LaunchedEffect(gateway, login, selected, reload) {
         if (login != LoginStep.Ready) { messages = emptyList(); rows = emptyList(); selected = null; return@LaunchedEffect }
         val current = selected
@@ -129,7 +151,7 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
                                                 try {
                                                     val older = gateway.olderHistory(chat.id,before)
                                                     if (selected?.id == chat.id && visibleTimeline === timeline) {
-                                                        timeline.prepend(before,older); messages = timeline.rows
+                                                        pageError = !timeline.prepend(before,older); messages = timeline.rows
                                                         canPage = timeline.olderAnchor() != null
                                                     }
                                                 } catch (e: CancellationException) { throw e }
