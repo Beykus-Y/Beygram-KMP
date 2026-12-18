@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.TdLogMessageHandler
+import io.xbot.tdlib.TdLibUnavailableException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,10 +91,13 @@ private class ScriptedTd(private val queueSends: Boolean = false) : TdLib {
         when (kind) {
             "getOption" -> emitAuth("authorizationStateWaitTdlibParameters")
             "setTdlibParameters" -> emitAuth("authorizationStateWaitPhoneNumber")
-            "close" -> emitAuth("authorizationStateClosed")
+            "close" -> { emitAuth("authorizationStateClosed"); events.close() }
         }
     }
-    override suspend fun receive(timeout: Duration): String? = withTimeoutOrNull(timeout) { events.receive() }
+    // Wait until an event or scripted close. Timeouts belong to the test caller, not the
+    // fixture's receive loop: cancellation at a timeout boundary can consume an event.
+    override suspend fun receive(timeout: Duration): String =
+        events.receiveCatching().getOrNull() ?: throw TdLibUnavailableException("Fixture closed")
     override suspend fun execute(request: String) = """{"@type":"ok"}"""
     override fun setLogMessageHandler(maxVerbosityLevel: Int, handler: TdLogMessageHandler?) {}
 }
@@ -135,15 +139,17 @@ class TdGatewayTest {
             val exactText = "  line one\n    line two  "
             val snapshots = Channel<List<TextRow>>(Channel.UNLIMITED)
             try {
+                suspend fun nextSnapshot(label: String) =
+                    withTimeoutOrNull(4_000) { snapshots.receive() } ?: fail("No history snapshot after $label")
                 gateway.start()
                 gateway.open(42)
                 val observing = launch { gateway.observeHistory(42).collect { snapshots.send(it) } }
                 try {
-                    assertEquals(listOf(TextRow(7,"fixture",false)), snapshots.receive())
+                    assertEquals(listOf(TextRow(7,"fixture",false)), nextSnapshot("initial load"))
                     gateway.send(42,exactText)
-                    assertEquals(listOf(TextRow(21,exactText,true,TextStatus.Pending)),snapshots.receive())
+                    assertEquals(listOf(TextRow(21,exactText,true,TextStatus.Pending)),nextSnapshot("TDLib enqueue"))
                     native.resolveQueuedSend(result)
-                    assertEquals(listOf(TextRow(finalId,exactText,true,result)),snapshots.receive())
+                    assertEquals(listOf(TextRow(finalId,exactText,true,result)),nextSnapshot("TDLib $result update"))
                 } finally {
                     observing.cancelAndJoin()
                     gateway.leave(42)

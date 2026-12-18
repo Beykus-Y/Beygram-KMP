@@ -1,0 +1,57 @@
+package com.beykus.beygram.kmp.android
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.beykus.beygram.kmp.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class MobileAppTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun launcherWorkspaceOpensChatAndUsesExplicitSend(): Unit = with(compose) {
+        val gateway = MobileFixture()
+        setContent { App(gateway) }
+        onNodeWithText("Inbox fixture").performClick()
+        onNodeWithText("Saved Messages fixture").assertDoesNotExist()
+        onNodeWithText("Gateway history fixture").assertIsDisplayed()
+        onNode(hasSetTextAction()).performTextInput("Test only")
+        onNodeWithText("Send").performClick()
+        onNodeWithText("Sending…").assertIsDisplayed()
+        runOnIdle {
+            assertEquals(listOf(22L to "Test only"),gateway.sends)
+            gateway.delivery = TextStatus.Sent
+            check(gateway.changedChats.tryEmit(22))
+        }
+        onNodeWithText("Sending…").assertDoesNotExist()
+        onNodeWithText("Test only").assertIsDisplayed()
+        onNodeWithText("Back").performClick()
+        onNodeWithText("Saved Messages fixture").assertIsDisplayed()
+    }
+}
+private class MobileFixture : Telegram {
+    override val login = MutableStateFlow(LoginStep.Ready)
+    override val changedChats = MutableSharedFlow<Long>(extraBufferCapacity = 1)
+    val sends = mutableListOf<Pair<Long,String>>()
+    var delivery = TextStatus.Pending
+    override suspend fun start() = "1.8.71"
+    override suspend fun configure(apiId: Int,apiHash: String) = error("Fixture cannot access Telegram")
+    override suspend fun authenticate(step: LoginStep,value: String) = error("Fixture cannot access Telegram")
+    override suspend fun chats() = listOf(ChatRow(22,"Inbox fixture"), ChatRow(33,"Saved Messages fixture"))
+    override suspend fun open(chat: Long) {}
+    override suspend fun history(chat: Long) = buildList {
+        add(TextRow(1,"Gateway history fixture",false))
+        sends.forEach { add(TextRow(2,it.second,true,delivery)) }
+    }
+    override suspend fun leave(chat: Long) {}
+    override suspend fun send(chat: Long,text: String) { sends.add(chat to text) }
+    override suspend fun shutdown() {}
+    override fun close() {}
+}

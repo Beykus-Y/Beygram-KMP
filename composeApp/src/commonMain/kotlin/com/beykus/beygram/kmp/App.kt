@@ -1,8 +1,7 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.ui.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -22,6 +21,7 @@ fun App(gateway: Telegram) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     fun operation(job: suspend () -> Unit) {
         if (busy) return
@@ -41,16 +41,54 @@ fun App(gateway: Telegram) {
     LaunchedEffect(gateway, login, selected, reload) {
         if (login != LoginStep.Ready) { messages = emptyList(); rows = emptyList(); selected = null; return@LaunchedEffect }
         val current = selected
+        loading = true
         try {
-            if (current == null) rows = gateway.chats()
+            if (current == null) { rows = gateway.chats(); loading = false }
             else {
                 gateway.open(current.id)
                 try {
-                    gateway.observeHistory(current.id).collect { messages = it }
+                    gateway.observeHistory(current.id).collect { messages = it; loading = false }
                 } finally { withContext(NonCancellable) { gateway.leave(current.id) } }
             }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { error = "Could not load this view. Tap Refresh to retry." }
+        catch (_: Exception) { loading = false; error = "Could not load this view. Tap Refresh to retry." }
+    }
+    if (login == LoginStep.Ready) {
+        val chat = selected
+        BeyGramTheme {
+            Column(Modifier.fillMaxSize()) {
+                if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
+                ChatWorkspace(
+                    state = ChatWorkspaceState(
+                        chats = rows.map { UiChat(it.id, it.title) },
+                        selectedChatId = chat?.id,
+                        messages = messages.map { row ->
+                            UiMessage(row.id, row.body, row.outgoing, status = when (row.status) {
+                                TextStatus.Sent -> UiMessageStatus.Sent
+                                TextStatus.Pending -> UiMessageStatus.Pending
+                                TextStatus.Failed -> UiMessageStatus.Failed
+                            })
+                        },
+                        sendEnabled = !loading, loading = loading, errorText = error.takeIf { it.isNotEmpty() },
+                    ),
+                    actions = ChatWorkspaceActions(
+                        openChat = { id ->
+                            val target = rows.firstOrNull { it.id == id }
+                            if (target != null && target.id != selected?.id) {
+                                error = ""; messages = emptyList(); selected = target
+                            }
+                        },
+                        closeChat = { error = ""; selected = null; messages = emptyList() },
+                        sendMessage = { id, body ->
+                            check(id == selected?.id)
+                            gateway.send(id, body)
+                            if (id == selected?.id) reload++
+                        },
+                    )
+                )
+            }
+        }
+        return
     }
     MaterialTheme {
         Surface(Modifier.fillMaxSize()) {
@@ -58,7 +96,7 @@ fun App(gateway: Telegram) {
                 Text("BeyGram KMP", style = MaterialTheme.typography.h5)
                 if (nativeVersion.isNotEmpty()) Text("TDLib " + nativeVersion)
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colors.error)
-                if (login != LoginStep.Ready) key(login) {
+                key(login) {
                     var field by remember { mutableStateOf("") }
                     var hash by remember { mutableStateOf("") }
                     val label = when (login) {
@@ -80,37 +118,7 @@ fun App(gateway: Telegram) {
                             onClick = { operation { if (login == LoginStep.AppKeys) gateway.configure(field.toInt(), hash)
                                 else gateway.authenticate(login, field) } }) { Text("Continue") }
                     } else Text(label)
-                } else {
-                    val chat = selected
-                    Row {
-                        if (chat != null) TextButton(onClick = { selected = null; messages = emptyList() }) { Text("Back") }
-                        TextButton(onClick = { reload++ }) { Text("Refresh") }
-                    }
-                    if (chat == null) {
-                        Text("Chats")
-                        LazyColumn { items(rows, key = { it.id }) { row ->
-                            TextButton(onClick = { messages = emptyList(); selected = row }) { Text(row.title) }
-                        } }
-                    } else key(chat.id) {
-                        var draft by remember { mutableStateOf("") }
-                        Text(chat.title)
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(messages, key = { it.id }) { item ->
-                                Text(item.body)
-                                if (item.outgoing) when (item.status) {
-                                    TextStatus.Pending -> Text("Sending…", style = MaterialTheme.typography.caption)
-                                    TextStatus.Failed -> Text("Not sent", style = MaterialTheme.typography.caption,
-                                        color = MaterialTheme.colors.error)
-                                    TextStatus.Sent -> Unit
-                                }
-                            }
-                        }
-                        OutlinedTextField(draft, { draft = it }, label = { Text("Message") }, enabled = !busy)
-                        Button(enabled = !busy && draft.isNotBlank() && draft.length <= 4096,
-                            onClick = { val outgoing = draft; operation {
-                                gateway.send(chat.id, outgoing); draft = ""; reload++
-                            } }) { Text("Send") }
-                    }
+
                 }
             }
         }

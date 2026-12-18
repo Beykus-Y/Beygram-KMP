@@ -1,0 +1,25 @@
+package com.beykus.beygram.kmp.ui
+
+data class UiChat(val id: Long, val title: String, val lastMessage: String = "", val unreadCount: Int = 0)
+enum class UiMessageStatus { Sent, Pending, Failed }
+data class UiMessage(val id: Long, val text: String, val outgoing: Boolean, val status: UiMessageStatus = UiMessageStatus.Sent)
+data class UiTrack(val title: String, val artist: String, val playing: Boolean)
+data class ChatWorkspaceState(
+    val chats: List<UiChat>,
+    val selectedChatId: Long?,
+    /** Chronological order: oldest first. */
+    val messages: List<UiMessage>,
+    val track: UiTrack? = null,
+    val sendEnabled: Boolean = true,
+    val loading: Boolean = false,
+    val errorText: String? = null,
+)
+data class ChatWorkspaceActions(
+    val openChat: (Long) -> Unit,
+    val closeChat: () -> Unit,
+    /** Complete only when the transport accepts this send; throw to retain a retryable draft. */
+    val sendMessage: suspend (Long, String) -> Unit,
+    val togglePlayback: () -> Unit = {},
+)
+internal fun canSubmit(text: String, enabled: Boolean) = enabled && text.isNotBlank() && text.length <= 4096
+internal fun isTwoPane(widthDp: Float) = widthDp >= 760f

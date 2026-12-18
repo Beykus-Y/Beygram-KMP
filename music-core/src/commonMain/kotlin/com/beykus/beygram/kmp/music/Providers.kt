@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp.music
 
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
@@ -29,13 +30,13 @@ private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.content
 private fun JsonElement.obj() = this as? JsonObject ?: throw IllegalArgumentException("Expected object")
 private fun JsonElement.array() = this as? JsonArray ?: throw IllegalArgumentException("Expected array")
 
-/** Supply a dedicated HTTP engine without logging credentials or default auth interceptors.
- * Requests have fixed origins, disable redirects and never persist credentials or negative results.
- * Returned strings are data, not resolved network destinations. Close the transport after use.
+/** Transfer ownership of a dedicated engine. We construct a fresh client: external auth,
+ * logging, default headers and redirect plugins cannot be inherited from a host client.
+ * Close after the last operation; it closes both this client and the supplied engine.
  */
-class MusicTransport(client: HttpClient) {
-    private val http = client.config { followRedirects = false; expectSuccess = false }
-    fun close() = http.close()
+class MusicTransport(private val engine: HttpClientEngine) {
+    private val http = HttpClient(engine) { followRedirects = false; expectSuccess = false }
+    fun close() { http.close(); engine.close() }
     internal suspend fun read(url: String, params: Map<String, String>, token: String? = null): Lookup<JsonElement> {
         if (token != null && (token.isBlank() || token.any { it == '\n' || it == '\r' })) return Lookup.Unauthorized
         return try {
