@@ -32,6 +32,8 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
             is UpdateMessageSendSucceeded -> it.message.chatId
             is UpdateMessageSendFailed -> it.message.chatId
             is UpdateChatLastMessage -> it.chatId
+            // TDLib can drop an irrecoverably rejected send instead of emitting SendFailed.
+            is UpdateDeleteMessages -> it.chatId
             else -> null
         }
     }
