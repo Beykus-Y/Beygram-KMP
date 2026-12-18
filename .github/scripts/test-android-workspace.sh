@@ -30,3 +30,15 @@ for frame in chat-media-viewer chat-media-progress; do
     adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
     test -s "build/chat-media-proof/$frame.png"
 done
+
+# Feed the same original, synthetic Ogg Opus bytes to the real Android App/MediaPlayer route.
+base64 -d composeApp/src/desktopTest/resources/chat-voice.ogg.b64 | adb shell -T run-as com.beykus.beygram.kmp.sandbox sh -c '"cat > files/original-voice.ogg"'
+test_class=com.beykus.beygram.kmp.android.ChatVoiceNativeAndroidTest
+test_method=playRealOggVoicePauseResumeAndLeaveChat
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+adb exec-out run-as com.beykus.beygram.kmp.sandbox cat files/chat-media-voice.png > build/chat-media-proof/chat-media-voice.png
+test -s build/chat-media-proof/chat-media-voice.png

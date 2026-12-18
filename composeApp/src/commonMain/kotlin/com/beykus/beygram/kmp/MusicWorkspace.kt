@@ -10,18 +10,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import com.beykus.beygram.kmp.ui.WorkspaceChrome
-import com.beykus.beygram.kmp.ui.workspaceChrome
-import com.beykus.beygram.kmp.ui.workspaceColors
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.luminance
+import com.beykus.beygram.kmp.ui.WorkspaceChrome
+import com.beykus.beygram.kmp.ui.workspaceChrome
+import com.beykus.beygram.kmp.ui.workspaceColors
 import kotlinx.coroutines.*
 
-internal class MusicSession(private val deck: MusicDeck?, private val scope: CoroutineScope) {
+internal class MusicSession(private val deck: MusicDeck?, private val scope: CoroutineScope,
+    private val beforePlayback: () -> Unit = {}) {
     var title by mutableStateOf("")
     var artist by mutableStateOf("")
     var status by mutableStateOf(DeckState(0,0,false))
@@ -42,7 +43,7 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
         preparation = scope.launch(start=CoroutineStart.UNDISPATCHED) {
             try {
                 withTimeout(25_000) { output.load(media) }
-                output.resume(); status = output.snapshot(); advancing=status.playing || status.starting
+                beforePlayback(); output.resume(); status = output.snapshot(); advancing=status.playing || status.starting
             } catch (e: TimeoutCancellationException) {
                 output.clear(); error = "Audio preparation timed out. Try again."
             } catch (e: CancellationException) { throw e }
@@ -63,9 +64,16 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
         if (busy || error.isNotEmpty()) return
         try {
             val output=deck ?: return
-            if(output.snapshot().playing) output.pause() else output.resume()
+            if(output.snapshot().playing) output.pause() else { beforePlayback(); output.resume() }
             tick()
         } catch (_: Exception) { advancing=false; error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
+    }
+    fun pauseForVoice() {
+        if (busy) { stop(); return }
+        if (title.isNotBlank() && error.isBlank()) {
+            try { deck?.pause(); tick() }
+            catch (_: Exception) { advancing=false; error="Audio output is unavailable." }
+        }
     }
     fun stop() {
         ++generation
@@ -92,7 +100,8 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val p=workspaceColors()
     val deck=rememberMusicDeck()
     val scope=rememberCoroutineScope()
-    val s=remember(deck,scope) { MusicSession(deck,scope) }
+    val arbiter=remember { ChatAudioArbiter() }
+    val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
     var music by remember(sessionKey) { mutableStateOf(false) }
     DisposableEffect(s,sessionKey) { onDispose { s.stop() } }
     LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
@@ -113,7 +122,8 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             Box(Modifier.fillMaxSize().layout { measurable,constraints ->
                 val child=measurable.measure(constraints)
                 layout(child.width,child.height) { if(!music) child.place(0,0) }
-            }) { content() }
+            }) { CompositionLocalProvider(LocalChatPlaybackActive provides !music,
+                LocalPauseMusicForVoice provides s::pauseForVoice, LocalChatAudioArbiter provides arbiter, content = content) }
             if(music) MusicLibrary(s)
         }
         if(s.title.isNotBlank()) {

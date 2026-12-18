@@ -31,10 +31,11 @@ class DocumentSelectionException(val reason: DocumentError) : Exception("Could n
 internal class DocumentNotQueuedException : Exception("TDLib did not queue the document")
 
 @Composable
-internal fun AttachmentActions(
+internal fun rememberAttachmentActions(
+    chatId: Long,
     chooser: DocumentChooser,
     send: suspend (LocalDocument) -> Unit,
-) {
+ ): (() -> Unit)? = key(chatId) {
     var document by remember { mutableStateOf<LocalDocument?>(null) }
     var pending by remember { mutableStateOf(false) }
     var attempted by remember { mutableStateOf(false) }
@@ -48,29 +49,28 @@ internal fun AttachmentActions(
             if (!attempted) document?.discardUnsubmittedCopy()
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        val selected = document
-        if (selected == null) {
-            TextButton(enabled = !pending, onClick = {
-                if (!pending) {
-                    pending = true
-                    error = null
-                    scope.launch {
-                        try { document = chooser.choose(); attempted = false }
-                        catch (e: CancellationException) { throw e }
-                        catch (e: DocumentSelectionException) {
-                            error = when (e.reason) {
-                                DocumentError.Empty -> "The file is empty."
-                                DocumentError.TooLarge -> "This test build supports files up to 32 MB."
-                                DocumentError.OutboxFull -> "Android’s attachment outbox is full. Wait for pending uploads to finish."
-                            }
-                        }
-                        catch (_: Exception) { error = "Could not read the selected file. Choose it again." }
-                        finally { pending = false }
+    val selected = document
+    val trigger: (() -> Unit)? = if (selected == null && !pending) {{
+        if (!pending) {
+            pending = true
+            error = null
+            scope.launch {
+                try { document = chooser.choose(); attempted = false }
+                catch (e: CancellationException) { throw e }
+                catch (e: DocumentSelectionException) {
+                    error = when (e.reason) {
+                        DocumentError.Empty -> "The file is empty."
+                        DocumentError.TooLarge -> "This test build supports files up to 32 MB."
+                        DocumentError.OutboxFull -> "Android’s attachment outbox is full. Wait for pending uploads to finish."
                     }
                 }
-            }) { Text("Attach file") }
-        } else {
+                catch (_: Exception) { error = "Could not read the selected file. Choose it again." }
+                finally { pending = false }
+            }
+        }
+    }} else null
+    if (selected != null || error != null) Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        if (selected != null) {
             Text(selected.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row {
                 TextButton(enabled = !pending, onClick = {
@@ -101,4 +101,5 @@ internal fun AttachmentActions(
         }
         error?.let { Text(it, color = MaterialTheme.colors.error) }
     }
+    trigger
 }

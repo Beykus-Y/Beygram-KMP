@@ -22,7 +22,7 @@ internal class ChatMediaDownloads(
     private val cancel: suspend (Int) -> Unit,
     private val bytes: suspend (ChatMediaRef, ChatMediaFile) -> ByteArray?,
 ) {
-    private data class TransferKey(val file: Int, val limit: Int, val decodeImage: Boolean)
+    private data class TransferKey(val file: Int, val limit: Int, val mediaClass: Int)
     private class Entry(ref: ChatMediaRef, val nativeLock: Mutex) {
         val progress = MutableStateFlow<ChatMediaTransfer>(ChatMediaTransfer.Downloading(0, ref.sizeBytes))
         val update = MutableStateFlow<ChatMediaFile?>(null)
@@ -45,7 +45,7 @@ internal class ChatMediaDownloads(
         if (ref.sizeBytes?.let { it > ref.byteLimit } == true) {
             emit(ChatMediaTransfer.TooLarge); return@flow
         }
-        val key = TransferKey(ref.fileId, ref.byteLimit, ref.isImage)
+        val key = TransferKey(ref.fileId, ref.byteLimit, if (ref.isImage) 1 else if (ref.isVoice) 2 else 0)
         val entry = lock.withLock {
             if (!permitted(ref)) return@withLock null
             val cached = cacheLock.withLock { ready[ref] }
@@ -131,9 +131,9 @@ internal class ChatMediaDownloads(
                         done = true
                         val source = allowed().firstOrNull() ?: return@first true
                         val content = bytes(source, file)
-                        val result = ChatMediaTransfer.Cached(content)
+                        val result = if (source.isVoice) ChatMediaTransfer.Cached(null, content) else ChatMediaTransfer.Cached(content)
                         cacheLock.withLock {
-                            for (active in allowed()) {
+                            for (active in allowed().filterNot { it.isVoice }) {
                                 ready.remove(active)
                                 ready[active] = result
                             }
