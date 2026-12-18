@@ -36,6 +36,7 @@ import java.util.UUID
  */
 actual class PlatformAudioNoteRecorder internal constructor(
     private val context: Context,
+    private val accountRoot: String,
     private val scope: CoroutineScope,
     private val onFinished: (RecordedVoiceNote) -> Unit,
     private val onError: (String) -> Unit,
@@ -59,11 +60,15 @@ actual class PlatformAudioNoteRecorder internal constructor(
 
     actual fun press() {
         if (active || file != null) return
+        if (Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            onError("Microphone permission and Android 10 or later are required")
+            return
+        }
         if (StatFs(context.filesDir.absolutePath).availableBytes < 32L * 1024L * 1024L) {
             onError("Not enough storage space to record voice message")
             return
         }
-        val directory = File(context.filesDir, "uploads").resolve(UUID.randomUUID().toString()).apply { mkdirs() }
+        val directory = File(accountRoot, "voice-drafts").resolve(UUID.randomUUID().toString()).apply { mkdirs() }
         val target = directory.resolve("voice-note.ogg")
         Log.i(TAG, "voice_start_requested")
         try {
@@ -93,6 +98,7 @@ actual class PlatformAudioNoteRecorder internal constructor(
             timer = scope.launch {
                 while (_active) {
                     _elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                    if (_elapsedMs >= MAX_VOICE_SECONDS * 1000L) { finish(); break }
                     val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
                     amplitudes.add(amp)
                     _liveAmplitudes = (_liveAmplitudes + (amp / 32767f).coerceIn(0.05f, 1f)).takeLast(24)
@@ -222,6 +228,7 @@ actual class PlatformAudioNoteRecorder internal constructor(
 
 @Composable
 actual fun rememberPlatformVoiceRecorder(
+    accountRoot: String,
     onFinished: (RecordedVoiceNote) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioNoteRecorder {
@@ -229,9 +236,10 @@ actual fun rememberPlatformVoiceRecorder(
     val scope = rememberCoroutineScope()
     val currentOnFinished by rememberUpdatedState(onFinished)
     val currentOnError by rememberUpdatedState(onError)
-    val recorder = remember(context) {
+    val recorder = remember(context, accountRoot) {
         PlatformAudioNoteRecorder(
             context = context,
+            accountRoot = accountRoot,
             scope = scope,
             onFinished = { currentOnFinished(it) },
             onError = { currentOnError(it) },

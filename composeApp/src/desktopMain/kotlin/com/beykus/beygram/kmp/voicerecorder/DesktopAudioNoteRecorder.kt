@@ -33,6 +33,7 @@ import kotlin.math.abs
  */
 actual class PlatformAudioNoteRecorder internal constructor(
     private val scope: CoroutineScope,
+    private val accountRoot: String,
     private val onFinished: (RecordedVoiceNote) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -51,11 +52,13 @@ actual class PlatformAudioNoteRecorder internal constructor(
     private var captureJob: Job? = null
     private var sampleRate = 48_000
     private var startedAtMs = 0L
-    private val pcmBuffer = ByteArrayOutputStream()
+    private var pcmBuffer = ByteArrayOutputStream()
+    @Volatile private var generation = 0L
+    private var encoding = false
     private val amplitudes = mutableListOf<Int>()
 
     actual fun press() {
-        if (active) return
+        if (active || encoding) return
         val opened = openMicrophoneLine()
         if (opened == null) {
             onError("No microphone input device available")
@@ -64,7 +67,9 @@ actual class PlatformAudioNoteRecorder internal constructor(
         val (targetLine, format) = opened
         sampleRate = format.sampleRate.toInt()
         line = targetLine
-        synchronized(pcmBuffer) { pcmBuffer.reset() }
+        val myBytes = ByteArrayOutputStream()
+        pcmBuffer = myBytes
+        val token = ++generation
         amplitudes.clear()
         _liveAmplitudes = emptyList()
         startedAtMs = System.currentTimeMillis()
@@ -75,16 +80,22 @@ actual class PlatformAudioNoteRecorder internal constructor(
 
         targetLine.start()
         captureJob = scope.launch(Dispatchers.IO) {
+            val rateCap = sampleRate * 2 * MAX_VOICE_SECONDS
             val chunkBytes = (sampleRate / 10) * 2 // 100ms of 16-bit mono PCM
             val buffer = ByteArray(chunkBytes)
-            while (_active) {
+            while (_active && generation == token) {
                 val read = targetLine.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    synchronized(pcmBuffer) { pcmBuffer.write(buffer, 0, read) }
+                    if (myBytes.size() + read > rateCap) {
+                        withContext(Dispatchers.Main.immediate) { if (active && generation == token) finish() }
+                        break
+                    }
+                    synchronized(myBytes) { myBytes.write(buffer, 0, read) }
                     val peak = peakAmplitude16Bit(buffer, read)
-                    amplitudes.add(peak)
                     val normalized = (peak / 32767f).coerceIn(0.05f, 1f)
                     withContext(Dispatchers.Main.immediate) {
+                        if (!active || generation != token) return@withContext
+                        amplitudes.add(peak)
                         _elapsedMs = System.currentTimeMillis() - startedAtMs
                         _liveAmplitudes = (_liveAmplitudes + normalized).takeLast(24)
                     }
@@ -118,6 +129,8 @@ actual class PlatformAudioNoteRecorder internal constructor(
     }
 
     actual fun dispose() {
+        generation++
+        encoding = false
         if (active) discard()
     }
 
@@ -140,18 +153,23 @@ actual class PlatformAudioNoteRecorder internal constructor(
         }
         val recordedWaveform = packTdLibWaveform(amplitudes.toList())
         val rate = sampleRate
+        val bytes = pcmBuffer
+        val token = generation
+        encoding = true
         scope.launch(Dispatchers.IO) {
             job?.join()
-            val pcmBytes = synchronized(pcmBuffer) {
-                pcmBuffer.toByteArray().also { pcmBuffer.reset() }
+            val pcmBytes = synchronized(bytes) {
+                bytes.toByteArray().also { bytes.reset() }
             }
             if (pcmBytes.isEmpty()) {
-                withContext(Dispatchers.Main.immediate) { onError("Voice recording was empty") }
+                withContext(Dispatchers.Main.immediate) { encoding = false; if (generation == token) onError("Voice recording was empty") }
                 return@launch
             }
             val durationSec = ((durationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-            val encoded = encodePcmToVoiceFile(pcmBytes, rate)
-            withContext(Dispatchers.Main.immediate) {
+            val encoded = encodePcmToVoiceFile(pcmBytes, rate, File(accountRoot, "voice-drafts"))
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+                if (generation != token) { encoded?.let { discardOwnedDraft(accountRoot, it.file.absolutePath) }; return@withContext }
+                encoding = false
                 if (encoded == null) {
                     onError("Could not save voice recording")
                 } else {
@@ -211,53 +229,19 @@ internal fun peakAmplitude16Bit(pcm: ByteArray, length: Int): Int {
     return peak
 }
 
-internal fun encodePcmToVoiceFile(
-    pcmBytes: ByteArray,
-    sampleRate: Int,
-    outputDir: File = Files.createTempDirectory("beygram-voice").toFile(),
-): EncodedVoiceFile? {
-    if (pcmBytes.isEmpty()) return null
-    val sessionDir = File(outputDir, UUID.randomUUID().toString()).apply { mkdirs() }
-    val wavFile = File(sessionDir, "voice-note.wav")
-    val format = AudioFormat(sampleRate.toFloat(), 16, 1, true, false)
-    val frameCount = (pcmBytes.size / format.frameSize).toLong()
-    AudioInputStream(ByteArrayInputStream(pcmBytes), format, frameCount).use { ais ->
-        AudioSystem.write(ais, AudioFileFormat.Type.WAVE, wavFile)
-    }
-
-    val oggFile = File(sessionDir, "voice-note.ogg")
-    val ffmpegOk = runCatching {
-        val proc = ProcessBuilder(
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-i", wavFile.absolutePath,
-            "-c:a", "libopus", "-b:a", "64k", "-ac", "1", "-ar", "48000",
-            oggFile.absolutePath,
-        ).redirectErrorStream(true).start()
-        proc.waitFor() == 0 && oggFile.isFile && oggFile.length() > 0L
-    }.getOrDefault(false)
-
-    return if (ffmpegOk) {
-        wavFile.delete()
-        EncodedVoiceFile(oggFile, "audio/ogg")
-    } else if (wavFile.isFile && wavFile.length() > 0L) {
-        oggFile.delete()
-        EncodedVoiceFile(wavFile, "audio/wav")
-    } else {
-        null
-    }
-}
-
 @Composable
 actual fun rememberPlatformVoiceRecorder(
+    accountRoot: String,
     onFinished: (RecordedVoiceNote) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioNoteRecorder {
     val scope = rememberCoroutineScope()
     val currentOnFinished by rememberUpdatedState(onFinished)
     val currentOnError by rememberUpdatedState(onError)
-    val recorder = remember {
+    val recorder = remember(accountRoot) {
         PlatformAudioNoteRecorder(
             scope = scope,
+            accountRoot = accountRoot,
             onFinished = { currentOnFinished(it) },
             onError = { currentOnError(it) },
         )

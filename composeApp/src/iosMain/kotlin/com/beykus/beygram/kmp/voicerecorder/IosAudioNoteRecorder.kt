@@ -30,9 +30,13 @@ actual class PlatformAudioNoteRecorder {
 
 @Composable
 actual fun rememberPlatformVoiceRecorder(
+    accountRoot: String,
     onFinished: (RecordedVoiceNote) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioNoteRecorder = remember { PlatformAudioNoteRecorder() }
 
 @Composable
 actual fun rememberMicrophonePermissionState(): Pair<Boolean, () -> Unit> = false to {}
+
+internal actual fun ownedOpusDraft(root: String, path: String) = false
+internal actual fun discardOwnedDraft(root: String, path: String) = Unit

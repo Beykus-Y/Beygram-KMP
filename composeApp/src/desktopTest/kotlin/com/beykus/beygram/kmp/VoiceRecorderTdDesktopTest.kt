@@ -114,7 +114,35 @@ class VoiceRecorderTdDesktopTest {
         try {
             val encoded = assertNotNull(encodePcmToVoiceFile(pcm, sampleRate, dir))
             assertTrue(encoded.file.isFile && encoded.file.length() > 0L)
-            assertTrue(encoded.mimeType == "audio/ogg" || encoded.mimeType == "audio/wav")
+            assertEquals("audio/ogg", encoded.mimeType)
+            val bytes = encoded.file.readBytes()
+            assertEquals("OggS", bytes.copyOfRange(0, 4).decodeToString())
+            assertEquals("OpusHead", bytes.copyOfRange(28, 36).decodeToString())
+            val decoder = io.github.jaredmdobson.concentus.OpusDecoder(48_000, 1)
+            var cursor = 0
+            var page = 0
+            var nonZero = false
+            var lastGranule = 0L
+            var preSkip = 0
+            while (cursor < bytes.size) {
+                val buf = java.nio.ByteBuffer.wrap(bytes, cursor, bytes.size - cursor).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                assertEquals(page, buf.getInt(18))
+                lastGranule = buf.getLong(6)
+                val count = buf.get(26).toInt() and 255
+                val size = (0 until count).sumOf { buf.get(27 + it).toInt() and 255 }
+                val start = cursor + 27 + count
+                if (page == 0) preSkip = buf.getShort(27 + count + 10).toInt() and 65535
+                if (page >= 2) {
+                    val decoded = ShortArray(960)
+                    assertEquals(960, decoder.decode(bytes, start, size, decoded, 0, decoded.size, false))
+                    if (decoded.any { it.toInt() != 0 }) nonZero = true
+                }
+                cursor = start + size
+                if (cursor == bytes.size) assertEquals(4, buf.get(5).toInt())
+                page++
+            }
+            assertTrue(nonZero)
+            assertEquals(samples.toLong(), lastGranule - preSkip)
         } finally {
             dir.deleteRecursively()
         }
@@ -123,9 +151,9 @@ class VoiceRecorderTdDesktopTest {
     @Test
     fun tdGatewaySendsInputMessageVoiceNoteWithDurationAndWaveform(): Unit = runBlocking {
         val fixture = VoiceRecorderTdFixture()
-        val gateway = TdGateway("fixture-voice", fixture)
-        val tempFile = Files.createTempFile("voice-note", ".ogg").toFile()
-        tempFile.writeBytes(byteArrayOf(0x4F, 0x67, 0x67, 0x53))
+        val root = Files.createTempDirectory("voice-send-fixture").toFile()
+        val gateway = TdGateway(root.absolutePath, fixture)
+        val tempFile = assertNotNull(encodePcmToVoiceFile(ByteArray(48_000 * 2), 48_000, root.resolve("voice-drafts"))).file
         try {
             withContext(Dispatchers.Default) {
                 withTimeout(12_000) {
@@ -138,6 +166,12 @@ class VoiceRecorderTdDesktopTest {
                         durationSeconds = 4,
                         waveform = waveform,
                     )
+                    val other = Files.createTempFile("foreign-voice", ".ogg").toFile()
+                    try {
+                        tempFile.copyTo(other, overwrite = true)
+                        assertTrue(gateway.sendVoiceNote(42L, note.copy(path = other.absolutePath)).isFailure)
+                        assertTrue(fixture.requests.none { it["@type"]?.jsonPrimitive?.content == "sendMessage" })
+                    } finally { other.delete() }
                     gateway.sendVoiceNote(42L, note, caption = "Voice caption").getOrThrow()
 
                     val req = fixture.requests.last { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
@@ -151,7 +185,7 @@ class VoiceRecorderTdDesktopTest {
             }
         } finally {
             gateway.shutdown()
-            tempFile.delete()
+            root.deleteRecursively()
         }
     }
 }

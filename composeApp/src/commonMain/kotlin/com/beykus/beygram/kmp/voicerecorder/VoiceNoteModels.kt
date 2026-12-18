@@ -79,6 +79,8 @@ fun unpackTdLibWaveform(waveform: ByteArray): List<Float> {
  * Implemented by [com.beykus.beygram.kmp.TdGateway].
  */
 interface VoiceRecorderGateway {
+    /** Recorder files must be owned by this TDLib account. */
+    val voiceAccountRoot: String? get() = null
     suspend fun sendVoiceNote(
         chatId: Long,
         voiceNote: RecordedVoiceNote,
@@ -104,9 +106,15 @@ expect class PlatformAudioNoteRecorder {
 
 @Composable
 expect fun rememberPlatformVoiceRecorder(
+    accountRoot: String,
     onFinished: (RecordedVoiceNote) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioNoteRecorder
 
 @Composable
 expect fun rememberMicrophonePermissionState(): Pair<Boolean, () -> Unit>
+
+internal const val MAX_VOICE_SECONDS = 120
+internal const val MAX_VOICE_BYTES = 4 * 1024 * 1024
+internal expect fun ownedOpusDraft(root: String, path: String): Boolean
+internal expect fun discardOwnedDraft(root: String, path: String)
