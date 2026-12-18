@@ -4,6 +4,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.window.*
 import kotlinx.coroutines.*
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.StandardCopyOption
@@ -40,7 +42,12 @@ fun main(args: Array<String>) {
 }
 
 internal class DesktopAppearance(private val path: Path) : AppearanceStore {
-    override fun read(): String? = if (Files.isRegularFile(path) && Files.size(path) <= 64) Files.readString(path) else null
+    override fun read(): String? {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null
+        val bytes = try { Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(65) } }
+            catch (_: NoSuchFileException) { return null }
+        return bytes.takeIf { it.size <= 64 }?.decodeToString(throwOnInvalidSequence = true)
+    }
     override fun write(record: String) {
         require(record.length <= 64)
         val parent = path.toAbsolutePath().parent
