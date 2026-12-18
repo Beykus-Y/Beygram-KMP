@@ -89,6 +89,109 @@ class ChatMediaDownloadsTest {
         media.update(ChatMediaFile(77,3_000_000,3_000_000,false,true,"fixture-only"))
         assertIs<ChatMediaTransfer.Cached>(viewer.await())
     }
+    @Test fun inactiveIncompleteFileFailsRetriesAndDoesNotWaitForTimeout() = runTest {
+        var requests = 0
+        val media = ChatMediaDownloads(backgroundScope, { true }, { ref ->
+            requests++
+            ChatMediaFile(ref.fileId, 100, 0, active = false, complete = false, privatePath = "fixture")
+        }, { }, { _, _ -> error("Must not read inactive file") },
+            maxRetries = 2,
+            retryBaseDelayMs = 10,
+            jitter = { 0L },
+            downloadTimeoutMs = 10_000,
+        )
+        val result = media.observe(ref).first { it == ChatMediaTransfer.Failed }
+        assertEquals(ChatMediaTransfer.Failed, result)
+        assertEquals(3, requests)
+    }
+
+    @Test fun transientFloodWaitHonoursRetryAfterAndSucceeds() = runTest {
+        var attempts = 0
+        val media = ChatMediaDownloads(backgroundScope, { true }, { ref ->
+            attempts++
+            if (attempts == 1) throw io.xbot.tdlib.client.TdException(io.xbot.tdlib.api.Error(400, "FLOOD_WAIT_2"))
+            ChatMediaFile(ref.fileId, 100, 100, active = false, complete = true, privatePath = "fixture")
+        }, { }, { _, _ -> byteArrayOf(7) },
+            maxRetries = 1,
+            retryBaseDelayMs = 5,
+            jitter = { 0L },
+        )
+        val result = media.observe(ref).first { it is ChatMediaTransfer.Cached }
+        assertTrue(result is ChatMediaTransfer.Cached)
+        assertEquals(2, attempts)
+        assertTrue(currentTime >= 2_000L, "FLOOD_WAIT_2 should wait at least 2000ms, was $currentTime")
+    }
+
+    @Test fun interactiveObserverPromotesPrefetchedEntryAheadOfEarlierPrefetch() = runTest {
+        val order = mutableListOf<Int>()
+        val media = ChatMediaDownloads(backgroundScope, { true }, { ref ->
+            order += ref.fileId
+            ChatMediaFile(ref.fileId, 100, 0, active = true, complete = false, privatePath = "fixture")
+        }, { }, { _, _ -> byteArrayOf(1) },
+            fastConcurrency = 1,
+            bulkConcurrency = 1,
+        )
+        val blocker = ChatMediaRef(1, 10, ChatMediaKind.Thumbnail, 100, canDownload = true)
+        val prefetchedFirst = ChatMediaRef(1, 12, ChatMediaKind.Avatar, 100, canDownload = true)
+        val prefetchedSecond = ChatMediaRef(1, 11, ChatMediaKind.Avatar, 100, canDownload = true)
+        val blockerJob = backgroundScope.launch { media.observe(blocker).collect {} }
+        runCurrent()
+        assertEquals(listOf(10), order)
+
+        val prefetchJob = backgroundScope.launch { media.prefetch(listOf(prefetchedFirst, prefetchedSecond)) }
+        runCurrent()
+        prefetchJob.join()
+        assertEquals(listOf(10), order, "Both prefetches must queue behind the saturated fast lane")
+
+        // Interactive observer joins the second prefetch entry; without promotion FIFO would start file 12 first.
+        val interactiveJob = backgroundScope.launch { media.observe(prefetchedSecond).collect {} }
+        runCurrent()
+        media.update(ChatMediaFile(10, 100, 100, active = false, complete = true, privatePath = "p10"))
+        runCurrent()
+        assertEquals(listOf(10, 11), order, "Promoted interactive entry must start before the earlier prefetch")
+
+        media.update(ChatMediaFile(11, 100, 100, active = false, complete = true, privatePath = "p11"))
+        runCurrent()
+        assertEquals(listOf(10, 11, 12), order)
+        blockerJob.cancel()
+        interactiveJob.cancel()
+    }
+
+    @Test fun completedPrefetchDoesNotLeakJobSlot() = runTest {
+        val requested = mutableListOf<Int>()
+        val media = ChatMediaDownloads(backgroundScope, { true }, { ref ->
+            requested += ref.fileId
+            ChatMediaFile(ref.fileId, 10, 10, active = false, complete = true, privatePath = "fixture")
+        }, { }, { _, _ -> byteArrayOf(1) })
+        val first = ChatMediaRef(1, 41, ChatMediaKind.Avatar, 10, canDownload = true)
+        val second = ChatMediaRef(1, 42, ChatMediaKind.Avatar, 10, canDownload = true)
+        media.prefetch(listOf(first), maxItems = 1)
+        runCurrent()
+        assertEquals(listOf(41), requested)
+        media.prefetch(listOf(second), maxItems = 1)
+        runCurrent()
+        assertEquals(listOf(41, 42), requested, "Finished prefetch must free its slot")
+    }
+
+    @Test fun clearMemoryCacheForcesFreshNativeRequest() = runTest {
+        var nativeRequests = 0
+        var reads = 0
+        val media = ChatMediaDownloads(backgroundScope, { true }, { nativeRequests++; event(0) },
+            { }, { _, _ -> reads++; byteArrayOf(42) })
+        val finished = async { media.observe(ref).first { it is ChatMediaTransfer.Cached } }
+        runCurrent()
+        media.update(event(100, true))
+        assertContentEquals(byteArrayOf(42), (finished.await() as ChatMediaTransfer.Cached).imageBytes)
+        assertEquals(1, nativeRequests)
+        media.clearMemoryCache()
+        val again = async { media.observe(ref).first { it is ChatMediaTransfer.Cached } }
+        runCurrent()
+        assertEquals(2, nativeRequests)
+        media.update(event(100, true))
+        assertIs<ChatMediaTransfer.Cached>(again.await())
+        assertEquals(2, reads)
+    }
+
     @Test fun protectionRevokesAVisibleTransferAndSuppressesFutureRequest() = runTest {
         var permitted = true
         var cancels = 0

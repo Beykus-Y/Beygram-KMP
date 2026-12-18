@@ -74,6 +74,39 @@ private class StickersAndVideoNotesTdFixture(
         )
     }
 
+    fun completeFileWithUnknownSize(id: Int, path: String) {
+        val file = buildJsonObject {
+            put("@type", "file")
+            put("id", id)
+            put("size", 0)
+            put("expected_size", 0)
+            put("local", buildJsonObject {
+                put("@type", "localFile")
+                put("can_be_downloaded", true)
+                put("is_downloading_active", false)
+                put("is_downloading_completed", true)
+                put("path", path)
+                put("downloaded_prefix_size", 0)
+            })
+            put("remote", buildJsonObject { put("@type", "remoteFile") })
+        }
+        events.trySend(buildJsonObject {
+            put("@client_id", 1)
+            put("@type", "updateFile")
+            put("file", file)
+        }.toString())
+    }
+
+    fun emitProtected(hasProtected: Boolean) {
+        protectedChat = hasProtected
+        events.trySend(buildJsonObject {
+            put("@client_id", 1)
+            put("@type", "updateChatHasProtectedContent")
+            put("chat_id", 42L)
+            put("has_protected_content", hasProtected)
+        }.toString())
+    }
+
     private fun emitAuth(type: String) {
         events.trySend(
             """{"@type":"updateAuthorizationState","@client_id":1,"authorization_state":{"@type":"$type"}}"""
@@ -312,6 +345,54 @@ class StickersAndVideoNotesTdDesktopTest {
                     }
                     fixture.deleteMessage(10L)
                     assertEquals(RawMediaTransfer.Unavailable, revoked.await())
+                }
+            }
+        } finally {
+            gateway.shutdown()
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unknownReportedStickerSizeStillYieldsBytesAndUnprotectRestoresAccess(): Unit = runBlocking {
+        val root = Files.createTempDirectory("stickers-videonotes-unknown-size")
+        val tgsFile = root.resolve("sticker.tgs")
+        val vnFile = root.resolve("circle.mp4")
+        val tgsBytes = byteArrayOf(9, 8, 7, 6)
+        val vnBytes = byteArrayOf(5, 4, 3)
+        Files.write(tgsFile, tgsBytes)
+        Files.write(vnFile, vnBytes)
+        val fixture = StickersAndVideoNotesTdFixture(tgsFile.toString(), vnFile.toString())
+        val gateway = TdGateway(root.toString(), fixture)
+        try {
+            withContext(Dispatchers.Default) {
+                withTimeout(12_000) {
+                    gateway.start()
+                    gateway.login.first { it == LoginStep.Ready }
+                    val tgsRef = assertNotNull(
+                        gateway.richMediaHistory(42L).first { it.sticker?.format == StickerFormatKind.Tgs }.sticker?.file
+                    )
+                    val transfer = async {
+                        gateway.transferRawMedia(tgsRef).first { it is RawMediaTransfer.Ready } as RawMediaTransfer.Ready
+                    }
+                    fixture.downloadRequests.receive()
+                    // TDLib reports size=0 and expected_size=0 for a small completed sticker.
+                    fixture.completeFileWithUnknownSize(301, tgsFile.toString())
+                    val ready = transfer.await()
+                    assertContentEquals(tgsBytes, ready.bytes)
+                    assertEquals(tgsFile.toFile().canonicalPath, ready.privatePath)
+
+                    // Protected content revokes; clearing the flag restores eligibility again.
+                    fixture.emitProtected(true)
+                    withTimeout(4_000) {
+                        while (gateway.richMediaHistory(42L).any { it.sticker?.file?.canDownload == true }) kotlinx.coroutines.delay(10)
+                    }
+                    fixture.emitProtected(false)
+                    withTimeout(4_000) {
+                        while (gateway.richMediaHistory(42L).none { it.sticker?.format == StickerFormatKind.Tgs && it.sticker.file?.canDownload == true }) {
+                            kotlinx.coroutines.delay(10)
+                        }
+                    }
                 }
             }
         } finally {

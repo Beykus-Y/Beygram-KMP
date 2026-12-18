@@ -45,8 +45,9 @@ class ChatTimelineTest {
         timeline.refresh(listOf(row(4),row(5)))
         timeline.prepend(4,listOf(row(2),row(3)))
         val token=assertNotNull(timeline.beginEdit(3,10))
+        // While the edit is pending the old row stays visible and a stale snapshot cannot overwrite it.
         timeline.refresh(listOf(row(3,"stale"),row(4),row(5)))
-        assertNull(timeline.rows.firstOrNull { it.id==3L })
+        assertEquals("3", timeline.rows.single { it.id==3L }.body)
         timeline.completeEdit(3,token,row(3,"authoritative edit",10))
         assertEquals("authoritative edit", timeline.rows.single { it.id==3L }.body)
         // A history snapshot started before the authoritative edit cannot overwrite it.
@@ -69,7 +70,7 @@ class ChatTimelineTest {
         assertEquals("verified",timeline.rows.single { it.id==2L }.body)
     }
 
-    @Test fun historyCapCannotReopenAndSkipClippedNativeRowsAfterDeletion() {
+    @Test fun historyCapReopensSafelyBelowLimitWithoutSkippingClippedNativeRows() {
         val timeline = ChatTimeline()
         timeline.refresh((1000L..1239L).map { row(it) })
         assertTrue(timeline.prepend(1000,(950L..999L).map { row(it) }))
@@ -77,7 +78,51 @@ class ChatTimelineTest {
         assertNull(timeline.olderAnchor())
         timeline.remove(listOf(990,1005))
         assertEquals(248,timeline.rows.size)
-        assertNull(timeline.olderAnchor(), "Do not jump over the clipped 950–989 rows")
+        // Below the window cap paging reopens from the earliest visible row, so the clipped rows can be fetched.
+        assertEquals(991L,timeline.olderAnchor())
+        val clipped = HistoryPage((950L..989L).map { row(it) }, (950L..989L).toList())
+        assertTrue(timeline.prepend(991,clipped))
+        assertEquals(988L,timeline.rows.first().id)
+        assertEquals(250,timeline.rows.size)
+    }
+
+    @Test fun refreshGapDropsDisjointTailAndExposesGapForPaging() {
+        val timeline = ChatTimeline()
+        timeline.refresh((1L..10L).map { row(it) })
+        assertFalse(timeline.hasGap)
+        // Newest snapshot starts at 50 without 11..49: the old tail is dropped instead of silently joined.
+        timeline.refresh((50L..60L).map { row(it) })
+        assertTrue(timeline.hasGap)
+        assertEquals((50L..60L).toList(), timeline.rows.map { it.id })
+        assertEquals(50L, timeline.olderAnchor())
+        // Paging before the floor fills the gap and clears the marker.
+        assertTrue(timeline.prepend(50, (11L..49L).map { row(it) }))
+        assertFalse(timeline.hasGap)
+        assertEquals((11L..60L).toList(), timeline.rows.map { it.id })
+    }
+
+    @Test fun contiguousRefreshKeepsOlderRows() {
+        val timeline = ChatTimeline()
+        timeline.refresh((1L..10L).map { row(it) })
+        timeline.refresh((8L..15L).map { row(it) })
+        assertFalse(timeline.hasGap)
+        assertEquals((1L..15L).toList(), timeline.rows.map { it.id })
+    }
+
+    @Test fun emptyLatestClearsStaleRows() {
+        val timeline = ChatTimeline()
+        timeline.refresh((1L..10L).map { row(it) })
+        timeline.refresh(emptyList())
+        assertTrue(timeline.rows.isEmpty())
+    }
+
+    @Test fun completeEditWithoutAuthoritativeRowHidesOldPendingRow() {
+        val timeline = ChatTimeline()
+        timeline.refresh(listOf(row(4), row(5)))
+        val token = assertNotNull(timeline.beginEdit(4, 9))
+        assertEquals(listOf(4L, 5L), timeline.rows.map { it.id })
+        timeline.completeEdit(4, token, null)
+        assertEquals(listOf(5L), timeline.rows.map { it.id })
     }
 
     @Test fun stalePageCannotMoveAChangedAnchorAndStorageIsBounded() {

@@ -82,5 +82,5 @@ private class DesktopMediaWorkspaceFixture : Telegram, ChatMediaGateway {
             else -> flowOf(ChatMediaTransfer.Cached(picture))
         }
     }
-    fun completeVoice() { voiceState.value = ChatMediaTransfer.Cached(null) }
+    fun completeVoice() { voiceState.value = ChatMediaTransfer.Cached(null, byteArrayOf(1, 2, 3)) }
 }
