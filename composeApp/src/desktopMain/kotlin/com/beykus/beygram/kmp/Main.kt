@@ -24,12 +24,6 @@ fun main(args: Array<String>) {
     try {
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
-                val shellScope = rememberCoroutineScope()
-                DisposableEffect(window) {
-                    WindowsShell.decorate(window)
-                    val detach = if (smoke) ({}) else WindowsShell.addUpdateMenu(window, shellScope, ::exitApplication)
-                    onDispose { detach() }
-                }
                 App(gateway, if (smoke) null else DesktopDocuments)
                 if (smoke) LaunchedEffect(Unit) {
                     val version = withTimeout(30_000) { gateway.start() }
@@ -38,6 +32,12 @@ fun main(args: Array<String>) {
                     verifiedVersion = version
                     println("BeyGram window visible; native TDLib version=" + version)
                     exitApplication()
+                }
+                val shellScope = rememberCoroutineScope()
+                DisposableEffect(window) {
+                    WindowsShell.decorate(window)
+                    val detach = if (smoke) ({}) else WindowsShell.addUpdateMenu(window, shellScope, ::exitApplication)
+                    onDispose { detach() }
                 }
             }
         }
