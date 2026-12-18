@@ -46,9 +46,10 @@ class AndroidNotificationRuntime private constructor(context: Context) {
         presentation: NotificationPresentation,
     ) {
         val binding = active ?: return
-        if (!config.enabled || binding.owner !== owner || binding.controller !== controller ||
-            state.session != binding.session || controller.notificationsState.value.session != binding.session) return
-        renderer.render(state, config, presentation, binding.token)
+        fun current(): Boolean = active === binding && config.enabled && state.session == binding.session &&
+            controller.notificationsState.value === state
+        if (binding.owner !== owner || binding.controller !== controller || !current()) return
+        renderer.render(state, config, presentation, binding.token, ::current)
     }
 
     @Synchronized

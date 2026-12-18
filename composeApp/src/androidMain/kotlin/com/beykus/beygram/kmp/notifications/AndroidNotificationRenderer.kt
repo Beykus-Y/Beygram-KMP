@@ -30,12 +30,14 @@ internal class AndroidNotificationRenderer(private val context: Context) {
         config: NotificationPreferences,
         presentation: NotificationPresentation,
         sessionToken: String,
+        current: () -> Boolean,
     ) {
-        if (!state.initialized || state.session == null || !config.enabled) return
+        if (!current() || !state.initialized || state.session == null || !config.enabled) return
         val shown = mutableSetOf<String>()
         val smallIcon = resolveSmallIcon(context)
 
         for (group in state.groups) {
+            if (!current()) return
             val tag = tag(group.groupId)
             val maxId = group.notices.maxOfOrNull { it.id } ?: 0
             if (group.groupId <= 0 || maxId <= 0) continue
@@ -102,6 +104,7 @@ internal class AndroidNotificationRenderer(private val context: Context) {
                     ?.let(builder::setContentIntent)
             }
             val notification = builder.build()
+            if (!current()) return
             try {
                 compat.notify(tag, 0, notification)
                 postedTags.add(tag)
@@ -112,6 +115,7 @@ internal class AndroidNotificationRenderer(private val context: Context) {
             shown.add(tag)
         }
 
+        if (!current()) return
         if (!state.snapshot) {
             postedTags.filter { it !in shown }.forEach {
                 manager.cancel(it, 0)

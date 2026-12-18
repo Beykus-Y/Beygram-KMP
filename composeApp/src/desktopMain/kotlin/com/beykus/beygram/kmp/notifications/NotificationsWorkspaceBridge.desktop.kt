@@ -38,6 +38,7 @@ actual fun NotificationsWorkspaceHost(
             preferences = preferences,
             presentation = presentation,
             authorized = authorized,
+            stillCurrent = { controller.notificationsState.value === state },
         )
     }
 }

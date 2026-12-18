@@ -15,10 +15,10 @@ actual fun NotificationsWorkspaceHost(
 ) {
     val context = LocalContext.current
     val runtime = remember(context) { AndroidNotificationRuntime.get(context) }
-    val owner = remember(runtime, controller) { Any() }
     val state by controller.notificationsState.collectAsState()
     val presentation by controller.notificationPresentation.collectAsState()
     val session = state.session?.takeIf { authorized && preferences.enabled }
+    val owner = remember(runtime, controller, session) { Any() }
 
     DisposableEffect(runtime, owner, session) {
         if (session != null) runtime.attach(owner, controller, session)

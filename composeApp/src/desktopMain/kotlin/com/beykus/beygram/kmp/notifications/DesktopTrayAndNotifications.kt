@@ -79,7 +79,9 @@ class DesktopSystemTrayController(
         preferences: NotificationPreferences,
         presentation: NotificationPresentation,
         authorized: Boolean,
+        stillCurrent: () -> Boolean = { true },
     ) {
+        if (!stillCurrent()) return
         val current = state.session?.takeIf { authorized && preferences.enabled }
         if (session != current) {
             handledByGroup.clear()
@@ -124,6 +126,7 @@ class DesktopSystemTrayController(
                 rawBody
             }
 
+            if (!stillCurrent()) return
             if (postOsNotification(title, body)) {
                 handledByGroup[group.groupId] = maxId
             }
