@@ -55,7 +55,7 @@ class MusicPlayerUiTest {
             }
         }
         onNodeWithTag("miniPlayer").assertExists()
-        onNodeWithText("Alpha").assertExists()
+        onNodeWithText("Artist — Alpha").assertExists()
         onNodeWithTag("miniPrev").assertExists()
         onNodeWithTag("miniPlayPause").assertExists()
         onNodeWithTag("miniNext").assertExists()

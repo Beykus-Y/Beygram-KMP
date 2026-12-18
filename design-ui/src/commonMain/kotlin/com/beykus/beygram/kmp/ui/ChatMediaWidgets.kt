@@ -13,11 +13,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.Flow
@@ -49,18 +52,36 @@ val LocalChatMediaLoader = staticCompositionLocalOf<UiMediaLoader?> { null }
     }
 }
 
+private val flatAvatarColors = listOf(
+    Color(0xFF5B4BC4), Color(0xFF2F7F73), Color(0xFFB1533B),
+    Color(0xFF3A69B8), Color(0xFF9A4E86), Color(0xFF8A6A1F),
+)
+
 @Composable internal fun WorkspaceAvatar(title: String, ref: UiMediaRef?, size: Dp) {
-    val p = workspacePalette.current
     val bitmap = (mediaState(ref, 1) as? UiMediaState.Cached)?.image
-    Box(Modifier.size(size).clip(CircleShape).background(p.selection), contentAlignment = Alignment.Center) {
+    val seed = (title.fold(0) { acc, ch -> acc * 31 + ch.code } and 0x7fffffff)
+    val base = if (workspacePalette.current.background.luminance() < 0.5f) flatAvatarDarkColors[seed % flatAvatarDarkColors.size]
+    else flatAvatarColors[seed % flatAvatarColors.size]
+    Box(Modifier.size(size).clip(CircleShape).background(base), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            val initials = avatarInitials(title)
-            Text(initials, color = p.accentInk, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text(
+                avatarInitials(title),
+                color = Color.White,
+                fontSize = (size.value * 0.34f).coerceIn(9f, 34f).sp,
+                lineHeight = (size.value * 0.38f).coerceIn(10f, 38f).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
     }
 }
+
+private val flatAvatarDarkColors = listOf(
+    Color(0xFF4A3E9E), Color(0xFF25655B), Color(0xFF8A4130),
+    Color(0xFF2E548F), Color(0xFF793C69), Color(0xFF6D5218),
+)
 
 @Composable internal fun WorkspaceMediaBubble(media: UiChatMedia) {
     var request by remember(media) { mutableStateOf(0) }

@@ -24,7 +24,7 @@ interface AppearanceStore {
 
 @Immutable
 data class WorkspaceAppearance(
-    val mode: BeyGramThemeMode = BeyGramThemeMode.System,
+    val mode: BeyGramThemeMode = BeyGramThemeMode.Dark,
     val style: BeyGramStyle = BeyGramStyle.LiquidGlass,
 ) {
     internal fun encode(): String = "1:${mode.name}:${style.name}"

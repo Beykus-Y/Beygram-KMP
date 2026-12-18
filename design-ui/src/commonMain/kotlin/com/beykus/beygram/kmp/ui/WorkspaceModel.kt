@@ -1,8 +1,12 @@
 package com.beykus.beygram.kmp.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import com.beykus.beygram.kmp.ui.interactions.UiReaction
+
+enum class UiChatKind { Private, Group, Channel, Saved }
 
 data class UiChat(
     val id: Long,
@@ -11,8 +15,16 @@ data class UiChat(
     val unreadCount: Int = 0,
     val avatar: UiMediaRef? = null,
     val isPinned: Boolean = false,
+    val kind: UiChatKind = UiChatKind.Private,
+    val isOnline: Boolean = false,
+    val lastMessageTime: String = "",
+    val statusText: String = "",
+    val lastMessageOutgoing: Boolean = false,
+    val lastMessageRead: Boolean = false,
 )
+
 enum class UiMessageStatus { Sent, Pending, Failed }
+
 data class UiMessage(
     val id: Long,
     val text: String,
@@ -26,7 +38,14 @@ data class UiMessage(
     val originalText: String? = null,
     val reactions: List<UiReaction> = emptyList(),
 )
-data class UiTrack(val title: String, val artist: String, val playing: Boolean)
+
+data class UiTrack(
+    val title: String,
+    val artist: String,
+    val playing: Boolean,
+    val progress: Float = 0f,
+)
+
 data class ChatWorkspaceState(
     val chats: List<UiChat>,
     val selectedChatId: Long?,
@@ -43,6 +62,7 @@ data class ChatWorkspaceState(
     val loadingMoreChats: Boolean = false,
     val chatsPaginationError: Boolean = false,
 )
+
 data class ChatWorkspaceActions(
     val openChat: (Long) -> Unit,
     val closeChat: () -> Unit,
@@ -52,6 +72,9 @@ data class ChatWorkspaceActions(
     val loadOlder: () -> Unit = {},
     val attachDocument: (() -> Unit)? = null,
     val loadMoreChats: () -> Unit = {},
+    val searchInChat: ((Long) -> Unit)? = null,
+    val callChat: ((Long) -> Unit)? = null,
+    val startVoiceMessage: ((Long) -> Unit)? = null,
 )
 
 /** Optional composable hooks so feature modules can plug into [ChatWorkspace] without breaking existing callers. */
@@ -67,6 +90,26 @@ data class ChatWorkspaceHooks(
     val voiceRecorderSlot: (@Composable () -> Unit)? = null,
     val draftOverride: Pair<Long, String>? = null,
     val onConsumeDraftOverride: (() -> Unit)? = null,
+    /** Desktop-only vertical folder rail rendered in the 68dp left rail. */
+    val folderRailSlot: (@Composable () -> Unit)? = null,
+    val folderRailTopSlot: (@Composable () -> Unit)? = null,
+    val folderRailBottomSlot: (@Composable () -> Unit)? = null,
+    /** Slim 36dp player strip rendered directly under the chat header. */
+    val chatTopPlayerSlot: (@Composable () -> Unit)? = null,
+    /** Desktop right inspector panel (chat profile), rendered beside the message feed. */
+    val rightInspectorSlot: (@Composable () -> Unit)? = null,
+    val onOpenSearch: (() -> Unit)? = null,
 )
+
+/** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */
+@Immutable
+data class DesktopChromeSlots(
+    val railTop: (@Composable () -> Unit)? = null,
+    val railBottom: (@Composable () -> Unit)? = null,
+    val chatTopPlayer: (@Composable () -> Unit)? = null,
+)
+
+val LocalDesktopChrome = staticCompositionLocalOf { DesktopChromeSlots() }
+
 internal fun canSubmit(text: String, enabled: Boolean) = enabled && text.isNotBlank() && text.length <= 4096
-internal fun isTwoPane(widthDp: Float) = widthDp >= 760f
+internal fun isTwoPane(widthDp: Float) = widthDp >= 880f

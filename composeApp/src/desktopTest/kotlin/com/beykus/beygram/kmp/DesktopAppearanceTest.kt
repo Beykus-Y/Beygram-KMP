@@ -41,13 +41,13 @@ class DesktopAppearanceTest {
 
         onNodeWithText("Settings test chat").performClick()
         onNode(hasSetTextAction()).performTextInput("unsent settings fixture")
-        onNodeWithText("Appearance").performClick()
+        onNodeWithContentDescription("Appearance").performClick()
         onNodeWithText("AMOLED black").performScrollTo().performClick().assertIsSelected()
         onNodeWithText("Material 3").performScrollTo().performClick().assertIsSelected()
         onNodeWithText("Done").performClick()
         onNodeWithText("unsent settings fixture").assertExists()
         runOnIdle { assertEquals("1:Amoled:Material",store.record); mount++ }
-        onNodeWithText("Appearance").performClick()
+        onNodeWithContentDescription("Appearance").performClick()
         onNodeWithText("AMOLED black").assertIsSelected()
         onNodeWithText("Material 3").assertIsSelected()
         onNodeWithText("Done").performClick()
@@ -61,12 +61,12 @@ class DesktopAppearanceTest {
                 App(gateway,appearanceStore=store)
             }
         }
-        onNodeWithText("Appearance").performClick()
+        onNodeWithContentDescription("Appearance").performClick()
         onNodeWithText("AMOLED black").performScrollTo().performClick()
         onNodeWithText("Classic (M2-inspired)").performScrollTo().performClick().assertIsSelected()
         onNodeWithText("Done").assertIsDisplayed().performClick()
         runOnIdle { assertEquals("1:Amoled:MaterialClassic",store.record) }
-        onNodeWithText("Appearance").assertIsDisplayed()
+        onNodeWithContentDescription("Appearance").assertIsDisplayed()
     }
 }
 private class AppearanceFixture : AppearanceStore {

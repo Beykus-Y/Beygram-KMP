@@ -60,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.music.BgMixHandoverBlockReason
 import com.beykus.beygram.kmp.music.PlaybackRepeatMode
+import com.beykus.beygram.kmp.ui.SlimMusicPlayerBar
+import com.beykus.beygram.kmp.ui.SlimPlayerTags
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -81,11 +83,7 @@ internal fun TrackCover(
     Box(
         modifier
             .clip(RoundedCornerShape(corner))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xff2b2148), Color(0xff5d49a8), Color(0xff9378ff)),
-                ),
-            ),
+            .background(Color(0xFF2B2148)),
         contentAlignment = Alignment.Center,
     ) {
         if (image != null) {
@@ -130,102 +128,29 @@ private fun MiniControlButton(
 
 @Composable
 internal fun MiniMusicPlayer(session: MusicSession, onExpand: () -> Unit) {
-    val p = workspaceColors()
     if (session.title.isBlank()) return
     val duration = session.status.durationMs.coerceAtLeast(0L)
     val fraction = if (duration > 0L) {
         (session.status.positionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
     val playing = session.status.playing || session.status.starting
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .workspaceChrome(WorkspaceChrome.Player)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(role = Role.Button, onClickLabel = "Open player", onClick = onExpand)
-            .testTag("miniPlayer")
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TrackCover(session.artworkUrl, Modifier.size(44.dp), corner = 12.dp, symbolSize = 20.sp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        session.title,
-                        color = MaterialTheme.colors.onSurface,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (session.bgMixActive || session.bgMixPreparing) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "BG",
-                            color = p.accentInk,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .background(p.selection, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-                Text(
-                    if (session.error.isNotBlank()) "Playback unavailable" else session.artist.ifBlank { "BeyGram" },
-                    color = if (session.error.isNotBlank()) MaterialTheme.colors.error else p.muted,
-                    style = MaterialTheme.typography.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            MiniControlButton("⏮", "Previous", enabled = session.hasPrevious && !session.busy, tag = "miniPrev") {
-                session.previous()
-            }
-            MiniControlButton(
-                icon = if (session.busy || session.status.starting) "…" else if (playing) "⏸" else "▶",
-                label = if (playing) "Pause" else "Resume",
-                enabled = !session.busy && session.error.isBlank(),
-                tag = "miniPlayPause",
-            ) { session.toggle() }
-            MiniControlButton("⏭", "Next", enabled = session.hasNext && !session.busy, tag = "miniNext") {
-                session.next()
-            }
-            MiniControlButton("✕", "Close", enabled = !session.busy, tag = "miniClose") { session.stop() }
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(CircleShape)
-                .background(p.line),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction)
-                    .height(3.dp)
-                    .background(MaterialTheme.colors.primary),
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                playerClock(session.status.positionMs),
-                color = p.muted,
-                fontSize = 10.sp,
-            )
-            Text(
-                playerClock(session.status.positionMs) + " / " + playerClock(duration),
-                color = p.muted,
-                fontSize = 10.sp,
-                modifier = Modifier.testTag("musicClock"),
-            )
-            Text(playerClock(duration), color = p.muted, fontSize = 10.sp)
-        }
-    }
+    val subtitle = if (session.error.isNotBlank()) "Playback unavailable" else session.artist.ifBlank { "BeyGram" }
+    SlimMusicPlayerBar(
+        title = session.title,
+        artist = subtitle,
+        playing = playing,
+        progress = fraction,
+        onToggle = { session.toggle() },
+        onPrevious = { session.previous() },
+        onNext = { session.next() },
+        onExpand = onExpand,
+        onClose = { session.stop() },
+        previousEnabled = session.hasPrevious && !session.busy,
+        nextEnabled = session.hasNext && !session.busy,
+        toggleEnabled = !session.busy && session.error.isBlank(),
+        closeEnabled = !session.busy,
+        tags = SlimPlayerTags(),
+    )
 }
 
 @Composable
@@ -347,7 +272,7 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(MaterialTheme.colors.background, p.soft)))
+            .background(p.background)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("fullPlayer"),
     ) {

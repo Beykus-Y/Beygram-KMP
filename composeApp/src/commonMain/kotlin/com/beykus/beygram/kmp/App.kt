@@ -10,7 +10,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
+import com.beykus.beygram.kmp.folders.FoldersWorkspaceRail
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceStrip
+import com.beykus.beygram.kmp.folders.toUiChat
 import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationsController
@@ -288,7 +290,7 @@ private fun TelegramSurface(
         }
         val displayChats = remember(rows, activeFolderChats, foldersGateway) {
             if (foldersGateway != null) {
-                activeFolderChats.map { UiChat(it.id, it.title, it.lastMessage, it.unreadCount, it.avatar?.workspaceRef(), it.isPinned) }
+                activeFolderChats.map { it.toUiChat() }
             } else {
                 rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
             }
@@ -301,22 +303,7 @@ private fun TelegramSurface(
             if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
 
             val openProfileId = profileChatId
-            if (tdGateway != null && openProfileId != null) {
-                CompositionLocalProvider(LocalChatMediaLoader provides chatMedia) {
-                    ProfileWorkspaceScreen(
-                        gateway = tdGateway.profiles(),
-                        chatId = openProfileId,
-                        onBack = { profileChatId = null },
-                        onOpenSearch = {
-                            if (gateway is GlobalSearchGateway) searchOpen = true
-                        },
-                        onOpenNotifications = onOpenSettings,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                return@Column
-            }
-
+            val desktopChrome = LocalDesktopChrome.current
             val chooseAttachment = if (chat != null && documentChooser != null) {
                 rememberAttachmentActions(chat.id, documentChooser) { document ->
                     check(chat.id == selected?.id)
@@ -337,14 +324,34 @@ private fun TelegramSurface(
             }
 
             val hooks = ChatWorkspaceHooks(
-                chatListHeaderTrailing = if (searchGateway != null) {
-                    {
-                        TextButton(onClick = { searchOpen = true }) { Text("Search") }
-                    }
-                } else null,
+                chatListHeaderTrailing = null,
                 folderTabsSlot = if (foldersGateway != null) {
                     {
                         FoldersWorkspaceStrip(gateway = foldersGateway)
+                    }
+                } else null,
+                folderRailSlot = if (foldersGateway != null) {
+                    {
+                        FoldersWorkspaceRail(gateway = foldersGateway)
+                    }
+                } else null,
+                folderRailTopSlot = desktopChrome.railTop,
+                folderRailBottomSlot = desktopChrome.railBottom,
+                chatTopPlayerSlot = desktopChrome.chatTopPlayer,
+                onOpenSearch = if (searchGateway != null) ({ searchOpen = true }) else null,
+                rightInspectorSlot = if (tdGateway != null && openProfileId != null) {
+                    {
+                        ProfileWorkspaceScreen(
+                            gateway = tdGateway.profiles(),
+                            chatId = openProfileId,
+                            onBack = { profileChatId = null },
+                            onOpenSearch = {
+                                profileChatId = null
+                                if (gateway is GlobalSearchGateway) searchOpen = true
+                            },
+                            onOpenNotifications = onOpenSettings,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 } else null,
                 chatListOverride = if (searchGateway != null && searchOpen) {
@@ -572,6 +579,7 @@ private fun TelegramSurface(
                                     scope.launch { foldersGateway.loadMoreActiveChats(50) }
                                 }
                             },
+                            searchInChat = if (searchGateway != null) ({ searchOpen = true }) else null,
                             loadOlder = {
                                 val before = timeline.olderAnchor()
                                 if (!paging && chat != null && before != null) {

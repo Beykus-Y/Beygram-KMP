@@ -24,6 +24,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
 import com.beykus.beygram.kmp.music.*
+import com.beykus.beygram.kmp.ui.DesktopChromeSlots
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopIconButton
+import com.beykus.beygram.kmp.ui.LocalDesktopChrome
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -529,31 +533,94 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     LaunchedEffect(s.title) { if (s.title.isBlank()) playerExpanded = false }
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
+    val railTop: (@Composable () -> Unit)? = if (openSettings != null) {
+        {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Menu,
+                contentDescription = "Menu",
+                onClick = openSettings,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Меню",
+            )
+        }
+    } else null
+    val railBottom: @Composable () -> Unit = {
+        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Music,
+                contentDescription = "Music",
+                onClick = { showMusic(!music) },
+                selected = music,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Музыка",
+            )
+            if (openAppearance != null) {
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Appearance,
+                    contentDescription = "Appearance",
+                    onClick = openAppearance,
+                    size = 36.dp,
+                    glyphSize = 18.dp,
+                    tooltip = "Оформление",
+                )
+            }
+            if (openSettings != null) {
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Settings,
+                    contentDescription = "Settings",
+                    onClick = openSettings,
+                    size = 36.dp,
+                    glyphSize = 18.dp,
+                    tooltip = "Настройки",
+                )
+            }
+        }
+    }
+    val chatTopPlayer: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
+        { MiniMusicPlayer(s, onExpand = { playerExpanded = true }) }
+    } else null
+    val desktopSlots = DesktopChromeSlots(
+        railTop = railTop,
+        railBottom = railBottom,
+        chatTopPlayer = chatTopPlayer,
+    )
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            Row(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Header).padding(horizontal=12.dp),
-                verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterStart) {
-                    TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music", color=p.accentInk) }
-                }
-                if (openSettings != null || openAppearance != null) {
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
-                        if (openSettings != null) TextButton(onClick = openSettings) { Text("Settings", color = p.accentInk) }
-                        if (openAppearance != null) TextButton(onClick = openAppearance) { Text("Appearance", color = p.accentInk) }
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            // Keep chat and its unsent draft composed while the music screen overlays it.
+            Box(Modifier.fillMaxSize().layout { measurable,constraints ->
+                val child=measurable.measure(constraints)
+                layout(child.width,child.height) { if(!music) child.place(0,0) }
+            }) {
+                CompositionLocalProvider(
+                    LocalDesktopChrome provides desktopSlots,
+                    LocalChatPlaybackActive provides !music,
+                    LocalPauseMusicForVoice provides s::pauseForVoice,
+                    LocalChatAudioArbiter provides arbiter,
+                    content = content,
+                )
+            }
+            if (music) {
+                Column(Modifier.fillMaxSize().background(p.background)) {
+                    Row(
+                        Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        DesktopIconButton(
+                            glyph = DesktopGlyph.Back,
+                            contentDescription = "Back to BeyGram",
+                            onClick = { showMusic(false) },
+                            size = 36.dp,
+                            glyphSize = 18.dp,
+                            tooltip = "Назад к чатам",
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+                    Box(Modifier.fillMaxSize()) { MusicLibrary(s) }
                 }
-            }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                // Keep chat and its unsent draft composed while the screen is not placed or interactive.
-                Box(Modifier.fillMaxSize().layout { measurable,constraints ->
-                    val child=measurable.measure(constraints)
-                    layout(child.width,child.height) { if(!music) child.place(0,0) }
-                }) { CompositionLocalProvider(LocalChatPlaybackActive provides !music,
-                    LocalPauseMusicForVoice provides s::pauseForVoice, LocalChatAudioArbiter provides arbiter, content = content) }
-                if(music) MusicLibrary(s)
-            }
-            if(s.title.isNotBlank()) {
-                MiniMusicPlayer(s, onExpand = { playerExpanded = true })
             }
         }
         if (playerExpanded && s.title.isNotBlank()) {
@@ -578,11 +645,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xff231d38), Color(0xff3d3068), Color(0xff52467c)),
-                            ),
-                        )
+                        .background(Color(0xFF231D38))
                         .padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),

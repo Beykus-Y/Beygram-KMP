@@ -52,8 +52,8 @@ class ChatVoiceNativeTest {
             assertEquals(paused,time())
             onNodeWithText("Resume voice note").performClick()
             waitUntil(timeoutMillis = 10_000) { time() != paused }
-            onNodeWithText("Music").performClick()
-            onNodeWithText("Back to BeyGram").performClick()
+            onNodeWithContentDescription("Music").performClick()
+            onNodeWithContentDescription("Back to BeyGram").performClick()
             onNodeWithText("Play voice note").assertIsDisplayed()
             runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()

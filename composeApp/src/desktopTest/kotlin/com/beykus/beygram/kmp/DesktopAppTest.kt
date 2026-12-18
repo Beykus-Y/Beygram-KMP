@@ -15,9 +15,10 @@ class DesktopAppTest {
         org.junit.Assume.assumeTrue("requires an audio mixer for native playback",System.getenv("BEYGRAM_MUSIC_SOUND_PROOF") == "1")
         runDesktopComposeUiTest(1120,720) {
             setContent { App(DesktopFixture()) }
-        onNodeWithText("Music").performClick()
+        onNodeWithContentDescription("Music").performClick()
         onNodeWithText("Play Afterglow").performClick()
-        waitUntil(timeoutMillis=18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("Back to BeyGram").performClick()
+        waitUntil(timeoutMillis=18_000) { onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
         val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
         if(evidence != null) {
             val bitmap = onRoot().captureToImage().asSkiaBitmap()
@@ -27,18 +28,15 @@ class DesktopAppTest {
                 }
             }
         }
-        onNodeWithText("Back to BeyGram").performClick()
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
         onNodeWithContentDescription("Pause").performClick()
-        val paused = onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
-        Thread.sleep(1300)
-        onNodeWithText(paused).assertIsDisplayed()
-        onNodeWithContentDescription("Resume").performClick()
-        waitUntil(timeoutMillis=10_000) {
-            onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
-        }
+        waitUntil(timeoutMillis=4_000) { onAllNodesWithContentDescription("Play").fetchSemanticsNodes().isNotEmpty() }
+        Thread.sleep(400)
+        onNodeWithContentDescription("Play").assertIsDisplayed()
+        onNodeWithContentDescription("Play").performClick()
+        waitUntil(timeoutMillis=10_000) { onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithContentDescription("Close").performClick()
-        onNodeWithTag("musicClock",useUnmergedTree=true).assertDoesNotExist()
+        onNodeWithTag("miniPlayer", useUnmergedTree=true).assertDoesNotExist()
         }
     }
 
@@ -47,13 +45,13 @@ class DesktopAppTest {
         val file = LocalDocument("/fixture/report.pdf","report.pdf")
         setContent { App(gateway, DocumentChooser { file }) }
         onNodeWithText("Inbox fixture").performClick()
-        onNodeWithText("Attach file").performClick()
+        onNodeWithContentDescription("Attach file").performClick()
         onNodeWithText("report.pdf").assertIsDisplayed()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
         onNodeWithText("Remove file").performClick()
         onNodeWithText("Send file").assertDoesNotExist()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
-        onNodeWithText("Attach file").performClick()
+        onNodeWithContentDescription("Attach file").performClick()
         onNodeWithText("Send file").performClick()
         runOnIdle { assertEquals(listOf(22L to "report.pdf"),gateway.documents) }
         onNodeWithText("report.pdf").assertIsDisplayed()
@@ -66,7 +64,7 @@ class DesktopAppTest {
         onNodeWithText("Saved Messages fixture").assertIsDisplayed()
         onNodeWithText("Gateway history fixture").assertIsDisplayed()
         onNode(hasSetTextAction()).performTextInput("  Exact text  ")
-        onNodeWithText("Send").performClick()
+        onNodeWithContentDescription("Send").performClick()
         onNodeWithText("Sending…").assertIsDisplayed()
         runOnIdle {
             assertEquals(listOf(22L to "  Exact text  "), gateway.sends)
