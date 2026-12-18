@@ -537,7 +537,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         {
             DesktopIconButton(
                 glyph = DesktopGlyph.Menu,
-                contentDescription = "Menu",
+                contentDescription = "Меню",
                 onClick = openSettings,
                 size = 36.dp,
                 glyphSize = 18.dp,
@@ -549,7 +549,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             DesktopIconButton(
                 glyph = DesktopGlyph.Music,
-                contentDescription = "Music",
+                contentDescription = "Музыка",
                 onClick = { showMusic(!music) },
                 selected = music,
                 size = 36.dp,
@@ -559,7 +559,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             if (openAppearance != null) {
                 DesktopIconButton(
                     glyph = DesktopGlyph.Appearance,
-                    contentDescription = "Appearance",
+                    contentDescription = "Оформление",
                     onClick = openAppearance,
                     size = 36.dp,
                     glyphSize = 18.dp,
@@ -569,7 +569,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             if (openSettings != null) {
                 DesktopIconButton(
                     glyph = DesktopGlyph.Settings,
-                    contentDescription = "Settings",
+                    contentDescription = "Настройки",
                     onClick = openSettings,
                     size = 36.dp,
                     glyphSize = 18.dp,
@@ -609,7 +609,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     ) {
                         DesktopIconButton(
                             glyph = DesktopGlyph.Back,
-                            contentDescription = "Back to BeyGram",
+                            contentDescription = "Назад к BeyGram",
                             onClick = { showMusic(false) },
                             size = 36.dp,
                             glyphSize = 18.dp,
@@ -652,7 +652,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "BEYGRAM ORIGINAL",
+                            "ОРИГИНАЛ BEYGRAM",
                             color = Color(0xffd2c4ff),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -666,7 +666,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                             fontWeight = FontWeight.ExtraBold,
                         )
                         Text(
-                            "A twelve-second original chime. No account or connection needed.",
+                            "Двенадцатисекундный оригинальный сигнал. Аккаунт и подключение не нужны.",
                             color = Color.White.copy(alpha = 0.86f),
                             style = MaterialTheme.typography.body2,
                         )
@@ -684,7 +684,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                                     contentColor = Color.White,
                                 ),
                             ) {
-                                Text("Play Afterglow", fontWeight = FontWeight.SemiBold)
+                                Text("Включить Afterglow", fontWeight = FontWeight.SemiBold)
                             }
                             if (picker != null) {
                                 OutlinedButton(
@@ -696,7 +696,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                                         contentColor = Color.White,
                                     ),
                                 ) {
-                                    Text("Open local audio", fontWeight = FontWeight.Medium)
+                                    Text("Локальный файл", fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -713,7 +713,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     modifier = Modifier.fillMaxWidth().border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(16.dp)),
                 ) {
                     Text(
-                        "Audio playback is not available on this platform yet.",
+                        "Воспроизведение аудио на этой платформе пока недоступно.",
                         modifier = Modifier.padding(14.dp),
                         color = p.text,
                     )

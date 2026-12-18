@@ -1,9 +1,12 @@
 package com.beykus.beygram.kmp.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,6 +18,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 /** Stores a short app appearance record locally. It must not be backed by an account or service. */
 interface AppearanceStore {
@@ -34,7 +38,7 @@ data class WorkspaceAppearance(
             val parts = record?.takeIf { it.length <= 64 }?.split(':')
             if (parts?.size != 3 || parts[0] != "1") return WorkspaceAppearance()
             return WorkspaceAppearance(
-                BeyGramThemeMode.entries.firstOrNull { it.name == parts[1] } ?: BeyGramThemeMode.System,
+                BeyGramThemeMode.entries.firstOrNull { it.name == parts[1] } ?: BeyGramThemeMode.Dark,
                 BeyGramStyle.entries.firstOrNull { it.name == parts[2] } ?: BeyGramStyle.LiquidGlass,
             )
         }
@@ -81,37 +85,66 @@ private fun AppearanceSettings(
     notSaved: Boolean,
 ) {
     val p = workspacePalette.current
-    Dialog(onDismissRequest = dismiss) {
-        val shape = MaterialTheme.shapes.large
-        Surface(Modifier.widthIn(max = 460.dp).fillMaxWidth(), shape = shape, color = p.surface) {
-            Column {
-                Column(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Panel).padding(16.dp)) {
-                    Text("Appearance", color = p.text, style = MaterialTheme.typography.headlineSmall)
+    val geometry = workspaceGeometry()
+    val shape = RoundedCornerShape(
+        when {
+            geometry.classic -> 8.dp
+            geometry.tonal -> 28.dp
+            else -> 24.dp
+        },
+    )
+    Dialog(
+        onDismissRequest = dismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 720.dp)
+                    .workspaceSurface(shape, p.panel, outline = geometry.classic, elevated = geometry.glass),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    Text("Оформление", color = p.text, style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(4.dp))
-                    Text("Applies to this device only.", color = p.text, style = MaterialTheme.typography.bodyMedium)
+                    Text("Применяется только на этом устройстве.", color = p.muted, style = MaterialTheme.typography.bodyMedium)
                 }
-                HorizontalDivider(color = p.line)
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(12.dp)) {
-                    Text("Color mode", Modifier.padding(4.dp), color = p.text, style = MaterialTheme.typography.titleMedium)
+                if (geometry.dividers) HorizontalDivider(color = p.line)
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text("Цветовая тема", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
                     Column(Modifier.selectableGroup()) {
-                        Choice("Follow system", value.mode == BeyGramThemeMode.System) { change(value.copy(mode = BeyGramThemeMode.System)) }
-                        Choice("Light", value.mode == BeyGramThemeMode.Light) { change(value.copy(mode = BeyGramThemeMode.Light)) }
-                        Choice("Dark", value.mode == BeyGramThemeMode.Dark) { change(value.copy(mode = BeyGramThemeMode.Dark)) }
-                        Choice("AMOLED black", value.mode == BeyGramThemeMode.Amoled) { change(value.copy(mode = BeyGramThemeMode.Amoled)) }
+                        Choice("Как в системе", value.mode == BeyGramThemeMode.System) { change(value.copy(mode = BeyGramThemeMode.System)) }
+                        Choice("Светлая", value.mode == BeyGramThemeMode.Light) { change(value.copy(mode = BeyGramThemeMode.Light)) }
+                        Choice("Тёмная", value.mode == BeyGramThemeMode.Dark) { change(value.copy(mode = BeyGramThemeMode.Dark)) }
+                        Choice("AMOLED", value.mode == BeyGramThemeMode.Amoled) { change(value.copy(mode = BeyGramThemeMode.Amoled)) }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text("Style", Modifier.padding(4.dp), color = p.text, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    if (!geometry.dividers) HorizontalDivider(color = p.line.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 8.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("Стиль", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
                     Column(Modifier.selectableGroup()) {
-                        Choice("Classic (M2-inspired)", value.style == BeyGramStyle.MaterialClassic) { change(value.copy(style = BeyGramStyle.MaterialClassic)) }
+                        Choice("Classic", value.style == BeyGramStyle.MaterialClassic) { change(value.copy(style = BeyGramStyle.MaterialClassic)) }
                         Choice("Material 3", value.style == BeyGramStyle.Material) { change(value.copy(style = BeyGramStyle.Material)) }
                         Choice("Liquid Glass", value.style == BeyGramStyle.LiquidGlass) { change(value.copy(style = BeyGramStyle.LiquidGlass)) }
                     }
-                    if (notSaved) Text("Couldn’t save. This change only lasts until the app closes.",
-                        Modifier.padding(4.dp), color = MaterialTheme.colorScheme.error)
+                    if (notSaved) {
+                        Text(
+                            "Не удалось сохранить. Изменение действует до закрытия приложения.",
+                            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
-                HorizontalDivider(color = p.line)
-                Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                    TextButton(onClick = dismiss) { Text("Done", color = p.accentInk) }
+                if (geometry.dividers) HorizontalDivider(color = p.line)
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                    TextButton(onClick = dismiss) { Text("Готово", color = p.accent) }
                 }
             }
         }
@@ -121,12 +154,31 @@ private fun AppearanceSettings(
 @Composable
 private fun Choice(label: String, selected: Boolean, change: () -> Unit) {
     val p = workspacePalette.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-        .selectable(selected = selected, onClick = change, role = Role.RadioButton).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected = selected, onClick = null,
-            colors = RadioButtonDefaults.colors(selectedColor = p.accentInk, unselectedColor = p.text))
+    val geometry = workspaceGeometry()
+    val shape = RoundedCornerShape(if (geometry.classic) 4.dp else geometry.rowRadius.coerceAtMost(16.dp))
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp)
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(if (selected) p.selection else androidx.compose.ui.graphics.Color.Transparent, shape)
+            .then(if (geometry.glass && selected) Modifier.border(1.dp, p.accent.copy(alpha = 0.45f), shape) else Modifier)
+            .selectable(selected = selected, onClick = change, role = Role.RadioButton)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(selectedColor = p.accent, unselectedColor = p.muted),
+        )
         Spacer(Modifier.width(10.dp))
-        Text(label, color = p.text, modifier = Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+        Text(
+            label,
+            color = if (selected) p.accentInk else p.text,
+            modifier = Modifier.padding(vertical = 8.dp),
+            style = MaterialTheme.typography.bodyLarge,
+        )
     }
 }

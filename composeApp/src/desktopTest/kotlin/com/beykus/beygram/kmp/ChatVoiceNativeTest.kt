@@ -52,8 +52,8 @@ class ChatVoiceNativeTest {
             assertEquals(paused,time())
             onNodeWithText("Resume voice note").performClick()
             waitUntil(timeoutMillis = 10_000) { time() != paused }
-            onNodeWithContentDescription("Music").performClick()
-            onNodeWithContentDescription("Back to BeyGram").performClick()
+            onNodeWithContentDescription("Музыка").performClick()
+            onNodeWithContentDescription("Назад к BeyGram").performClick()
             onNodeWithText("Play voice note").assertIsDisplayed()
             runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
@@ -64,9 +64,9 @@ class ChatVoiceNativeTest {
         val fixture = VoiceFixtureTelegram()
         setContent { App(fixture) }
         onNodeWithText("Voice fixture").performClick()
-        onNodeWithContentDescription("Read").assertIsDisplayed()
-        onNodeWithContentDescription("Sent").assertIsDisplayed()
-        onNodeWithText("Load older messages").performClick()
+        onNodeWithContentDescription("Прочитано").assertIsDisplayed()
+        onNodeWithContentDescription("Отправлено").assertIsDisplayed()
+        onNodeWithText("Загрузить старые сообщения").performClick()
         onNodeWithText("First page marker").assertIsDisplayed()
         runOnIdle { assertEquals(listOf(22L to 100L),fixture.pages) }
     }

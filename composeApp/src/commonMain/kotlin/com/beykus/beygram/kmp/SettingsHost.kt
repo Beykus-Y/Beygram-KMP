@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,9 +19,10 @@ import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.proxy.ProxyWorkspaceHost
 import com.beykus.beygram.kmp.sessions.ActiveSessionsWorkspaceScreen
 import com.beykus.beygram.kmp.storage.StorageSettingsWorkspaceScreen
-import com.beykus.beygram.kmp.ui.WorkspaceChrome
-import com.beykus.beygram.kmp.ui.workspaceChrome
+import com.beykus.beygram.kmp.ui.WorkspaceSwitch
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.workspaceGeometry
+import com.beykus.beygram.kmp.ui.workspaceSurface
 
 private enum class SettingsSubScreen { Storage, Sessions, Proxy }
 
@@ -36,67 +38,93 @@ internal fun WorkspaceSettingsDialog(
     var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
     val tdGateway = gateway as? TdGateway
     val storageAndSessions = tdGateway?.storageAndSessions
+    val p = workspaceColors()
+    val geometry = workspaceGeometry()
+    val shape = RoundedCornerShape(
+        when {
+            geometry.classic -> 8.dp
+            geometry.tonal -> 28.dp
+            else -> 24.dp
+        },
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        val scheme = MaterialTheme.colorScheme
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 680.dp)
-                .heightIn(max = 760.dp)
-                .padding(vertical = 16.dp),
-            shape = MaterialTheme.shapes.large,
-            color = scheme.surface,
-        ) {
-            when (subScreen) {
-                SettingsSubScreen.Storage -> if (storageAndSessions != null) {
-                    StorageSettingsWorkspaceScreen(
-                        repository = storageAndSessions.storage,
-                        onBack = { subScreen = null },
-                        modifier = Modifier.fillMaxSize(),
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 720.dp)
+                    .workspaceSurface(shape, p.panel, outline = geometry.classic, elevated = geometry.glass),
+            ) {
+                when (subScreen) {
+                    SettingsSubScreen.Storage -> if (storageAndSessions != null) {
+                        StorageSettingsWorkspaceScreen(
+                            repository = storageAndSessions.storage,
+                            onBack = { subScreen = null },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        subScreen = null
+                    }
+                    SettingsSubScreen.Sessions -> if (storageAndSessions != null) {
+                        ActiveSessionsWorkspaceScreen(
+                            repository = storageAndSessions.sessions,
+                            onBack = { subScreen = null },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        subScreen = null
+                    }
+                    SettingsSubScreen.Proxy -> if (tdGateway != null) {
+                        ProxyWorkspaceHost(
+                            gateway = tdGateway,
+                            onBack = { subScreen = null },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        subScreen = null
+                    }
+                    null -> SettingsMainContent(
+                        ghost = gateway.ghost,
+                        hasStorageAndSessions = storageAndSessions != null,
+                        hasProxy = tdGateway != null,
+                        notificationPreferences = notificationPreferences,
+                        onNotificationPreferencesChange = onNotificationPreferencesChange,
+                        onOpenStorage = { subScreen = SettingsSubScreen.Storage },
+                        onOpenSessions = { subScreen = SettingsSubScreen.Sessions },
+                        onOpenProxy = { subScreen = SettingsSubScreen.Proxy },
+                        onOpenAppearance = {
+                            onDismiss()
+                            openAppearance()
+                        },
+                        onCheckUpdates = onCheckUpdates,
+                        onDismiss = onDismiss,
                     )
-                } else {
-                    subScreen = null
                 }
-                SettingsSubScreen.Sessions -> if (storageAndSessions != null) {
-                    ActiveSessionsWorkspaceScreen(
-                        repository = storageAndSessions.sessions,
-                        onBack = { subScreen = null },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    subScreen = null
-                }
-                SettingsSubScreen.Proxy -> if (tdGateway != null) {
-                    ProxyWorkspaceHost(
-                        gateway = tdGateway,
-                        onBack = { subScreen = null },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    subScreen = null
-                }
-                null -> SettingsMainContent(
-                    ghost = gateway.ghost,
-                    hasStorageAndSessions = storageAndSessions != null,
-                    hasProxy = tdGateway != null,
-                    notificationPreferences = notificationPreferences,
-                    onNotificationPreferencesChange = onNotificationPreferencesChange,
-                    onOpenStorage = { subScreen = SettingsSubScreen.Storage },
-                    onOpenSessions = { subScreen = SettingsSubScreen.Sessions },
-                    onOpenProxy = { subScreen = SettingsSubScreen.Proxy },
-                    onOpenAppearance = {
-                        onDismiss()
-                        openAppearance()
-                    },
-                    onCheckUpdates = onCheckUpdates,
-                    onDismiss = onDismiss,
-                )
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = workspaceColors()
+    val geometry = workspaceGeometry()
+    if (geometry.classic) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    } else {
+        val shape = RoundedCornerShape(geometry.cardRadius)
+        Column(
+            Modifier.fillMaxWidth().workspaceSurface(shape, p.card, elevated = geometry.glass).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
     }
 }
 
@@ -115,61 +143,67 @@ private fun SettingsMainContent(
     onDismiss: () -> Unit,
 ) {
     val p = workspaceColors()
-    val scheme = MaterialTheme.colorScheme
+    val geometry = workspaceGeometry()
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Panel).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Settings", modifier = Modifier.weight(1f), color = p.text, style = MaterialTheme.typography.headlineSmall)
-            TextButton(onClick = onDismiss) { Text("Done", color = p.accentInk) }
+            Text("Настройки", modifier = Modifier.weight(1f), color = p.text, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onDismiss) { Text("Готово", color = p.accent) }
         }
-        HorizontalDivider(color = scheme.outlineVariant)
+        if (geometry.dividers) HorizontalDivider(color = p.line)
         Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (ghost != null) {
                 GhostModeSection(ghost)
-                HorizontalDivider(color = scheme.outlineVariant)
+                if (geometry.dividers) HorizontalDivider(color = p.line)
             }
 
             if (hasStorageAndSessions) {
-                Text("Data & Security", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenStorage) { Text("Storage & Cache") }
-                    OutlinedButton(onClick = onOpenSessions) { Text("Active Sessions") }
-                    if (hasProxy) OutlinedButton(onClick = onOpenProxy) { Text("Proxy") }
+                SettingsSection {
+                    Text("Данные и безопасность", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenStorage) { Text("Хранилище и кэш") }
+                        OutlinedButton(onClick = onOpenSessions) { Text("Активные сеансы") }
+                        if (hasProxy) OutlinedButton(onClick = onOpenProxy) { Text("Прокси") }
+                    }
                 }
-                HorizontalDivider(color = scheme.outlineVariant)
+                if (geometry.dividers) HorizontalDivider(color = p.line)
             } else if (hasProxy) {
-                Text("Network", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OutlinedButton(onClick = onOpenProxy) { Text("Proxy") }
-                HorizontalDivider(color = scheme.outlineVariant)
+                SettingsSection {
+                    Text("Сеть", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(onClick = onOpenProxy) { Text("Прокси") }
+                }
+                if (geometry.dividers) HorizontalDivider(color = p.line)
             }
 
-            Text("Notifications", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            SettingsSwitchRow(
-                label = "Enable notifications",
-                checked = notificationPreferences.enabled,
-                onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(enabled = it)) },
-            )
-            SettingsSwitchRow(
-                label = "Message previews",
-                checked = notificationPreferences.previews,
-                onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(previews = it)) },
-            )
-            SettingsSwitchRow(
-                label = "Background alerts",
-                checked = notificationPreferences.background,
-                onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(background = it)) },
-            )
+            SettingsSection {
+                Text("Уведомления", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                SettingsSwitchRow(
+                    label = "Включить уведомления",
+                    checked = notificationPreferences.enabled,
+                    onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(enabled = it)) },
+                )
+                SettingsSwitchRow(
+                    label = "Превью сообщений",
+                    checked = notificationPreferences.previews,
+                    onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(previews = it)) },
+                )
+                SettingsSwitchRow(
+                    label = "Фоновые оповещения",
+                    checked = notificationPreferences.background,
+                    onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(background = it)) },
+                )
+            }
 
-            HorizontalDivider(color = scheme.outlineVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenAppearance) { Text("Appearance") }
+            if (geometry.dividers) HorizontalDivider(color = p.line)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenAppearance) { Text("Оформление") }
                 if (onCheckUpdates != null) {
-                    OutlinedButton(onClick = onCheckUpdates) { Text("Check for updates") }
+                    OutlinedButton(onClick = onCheckUpdates) { Text("Проверить обновления") }
                 }
             }
         }
@@ -179,30 +213,31 @@ private fun SettingsMainContent(
 @Composable
 private fun GhostModeSection(ghost: GhostModeController) {
     val p = workspaceColors()
-    val scheme = MaterialTheme.colorScheme
     val config by ghost.state.collectAsState()
     val activePreset = config.preset
-    Text("Ghost Mode & Chat Memory", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    Text(
-        "Suppress outgoing privacy signals and preserve deleted/edited incoming messages in memory.",
-        color = scheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PresetChip("Normal", activePreset == GhostPreset.Normal) { ghost.setPreset(GhostPreset.Normal) }
-        PresetChip("Hidden Reading", activePreset == GhostPreset.HiddenReading) { ghost.setPreset(GhostPreset.HiddenReading) }
-        PresetChip("Maximum", activePreset == GhostPreset.Maximum) { ghost.setPreset(GhostPreset.Maximum) }
-    }
-    SettingsSwitchRow("Hide read receipts", config.hideReadReceipts) { ghost.setHideReadReceipts(it) }
-    SettingsSwitchRow("Hide typing status", config.hideTyping) { ghost.setHideTyping(it) }
-    SettingsSwitchRow("Hide online status", config.hideOnline) { ghost.setHideOnline(it) }
-    SettingsSwitchRow("Hide content opens", config.hideOpenContent) { ghost.setHideOpenContent(it) }
-    SettingsSwitchRow("Preserve deleted messages", config.preserveDeletedMessages) { ghost.setPreserveDeletedMessages(it) }
-    SettingsSwitchRow("Preserve edited messages", config.preserveEditedMessages) { ghost.setPreserveEditedMessages(it) }
-    if (config == GhostModeConfig.Normal) {
-        Text("Preset: Normal (standard TDLib behaviour)", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-    } else if (activePreset == GhostPreset.Custom) {
-        Text("Preset: Custom", color = p.accentInk, style = MaterialTheme.typography.labelSmall)
+    SettingsSection {
+        Text("Режим призрака", color = p.text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Подавлять исходящие сигналы прочтения, набора и присутствия; сохранять удалённые и изменённые сообщения в памяти.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PresetChip("Обычный", activePreset == GhostPreset.Normal) { ghost.setPreset(GhostPreset.Normal) }
+            PresetChip("Скрытое чтение", activePreset == GhostPreset.HiddenReading) { ghost.setPreset(GhostPreset.HiddenReading) }
+            PresetChip("Максимум", activePreset == GhostPreset.Maximum) { ghost.setPreset(GhostPreset.Maximum) }
+        }
+        SettingsSwitchRow("Скрывать прочтение", config.hideReadReceipts) { ghost.setHideReadReceipts(it) }
+        SettingsSwitchRow("Скрывать набор текста", config.hideTyping) { ghost.setHideTyping(it) }
+        SettingsSwitchRow("Скрывать статус «в сети»", config.hideOnline) { ghost.setHideOnline(it) }
+        SettingsSwitchRow("Скрывать открытие контента", config.hideOpenContent) { ghost.setHideOpenContent(it) }
+        SettingsSwitchRow("Сохранять удалённые сообщения", config.preserveDeletedMessages) { ghost.setPreserveDeletedMessages(it) }
+        SettingsSwitchRow("Сохранять изменённые сообщения", config.preserveEditedMessages) { ghost.setPreserveEditedMessages(it) }
+        if (config == GhostModeConfig.Normal) {
+            Text("Пресет: Обычный (стандартное поведение TDLib)", color = p.muted, style = MaterialTheme.typography.labelSmall)
+        } else if (activePreset == GhostPreset.Custom) {
+            Text("Пресет: Пользовательский", color = p.accent, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 
@@ -223,10 +258,10 @@ private fun SettingsSwitchRow(
 ) {
     val p = workspaceColors()
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, modifier = Modifier.weight(1f), color = p.text, style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        WorkspaceSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

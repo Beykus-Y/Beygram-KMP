@@ -55,7 +55,7 @@ data class UiFolderTabLabels(
 ) {
     companion object {
         val English = UiFolderTabLabels(
-            allChats = "All",
+            allChats = "Все",
             unread = { "$it unread" },
         )
         val Russian = UiFolderTabLabels(

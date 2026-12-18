@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,15 +36,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.testTag
@@ -398,6 +409,157 @@ fun DesktopTooltip(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** Style-aware surface: Classic flat (+optional 1dp outline), M3 tonal, Glass translucent + specular rim + glow. */
+@Composable
+fun Modifier.workspaceSurface(
+    shape: Shape,
+    fill: Color,
+    outline: Boolean = false,
+    elevated: Boolean = true,
+): Modifier {
+    val p = workspacePalette.current
+    val g = workspaceGeometry()
+    return when {
+        g.glass -> {
+            val base = if (elevated) shadow(10.dp, shape, clip = false, ambientColor = p.accent.copy(alpha = 0.42f), spotColor = p.accent.copy(alpha = 0.28f)) else this
+            base
+                .clip(shape)
+                .background(fill, shape)
+                .border(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.62f),
+                            Color.White.copy(alpha = 0.10f),
+                            p.accent.copy(alpha = 0.34f),
+                            Color.White.copy(alpha = 0.30f),
+                        ),
+                    ),
+                    shape,
+                )
+        }
+        g.tonal -> this.clip(shape).background(fill, shape).then(
+            if (outline) Modifier.border(1.dp, p.line.copy(alpha = 0.7f), shape) else Modifier,
+        )
+        else -> this.clip(shape).background(fill, shape).then(
+            if (outline) Modifier.border(1.dp, p.line, shape) else Modifier,
+        )
+    }
+}
+
+@Composable
+fun Modifier.workspaceBubble(shape: Shape, fill: Color): Modifier {
+    val p = workspacePalette.current
+    val g = workspaceGeometry()
+    val base = this.clip(shape).background(fill, shape)
+    return if (g.glass) {
+        base.border(
+            1.dp,
+            Brush.linearGradient(
+                listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.22f)),
+            ),
+            shape,
+        )
+    } else base
+}
+
+/** Blurred ambient backdrop visible through translucent Liquid Glass panels. Uses real Skiko RenderEffect blur. */
+@Composable
+fun LiquidGlassBackdrop(modifier: Modifier = Modifier) {
+    val p = workspacePalette.current
+    val dark = p.feed.luminance() < 0.5f
+    Box(modifier.background(p.feed)) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                renderEffect = BlurEffect(64f, 64f, TileMode.Clamp)
+            },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = Color(0xFF6F55E8).copy(alpha = if (dark) 0.55f else 0.38f),
+                    radius = size.minDimension * 0.56f,
+                    center = Offset(size.width * 0.16f, size.height * 0.18f),
+                )
+                drawCircle(
+                    color = Color(0xFF2C9ED8).copy(alpha = if (dark) 0.36f else 0.28f),
+                    radius = size.minDimension * 0.50f,
+                    center = Offset(size.width * 0.86f, size.height * 0.20f),
+                )
+                drawCircle(
+                    color = Color(0xFFC659A8).copy(alpha = if (dark) 0.30f else 0.24f),
+                    radius = size.minDimension * 0.46f,
+                    center = Offset(size.width * 0.54f, size.height * 0.94f),
+                )
+                drawCircle(
+                    color = Color(0xFF3FBFA1).copy(alpha = if (dark) 0.25f else 0.22f),
+                    radius = size.minDimension * 0.40f,
+                    center = Offset(size.width * 0.94f, size.height * 0.74f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun WorkspaceSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = workspacePalette.current
+    val g = workspaceGeometry()
+    if (g.tonal) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = modifier,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = p.onAccent,
+                checkedTrackColor = p.accent,
+                checkedBorderColor = p.accent,
+                uncheckedThumbColor = p.muted,
+                uncheckedTrackColor = p.card,
+                uncheckedBorderColor = p.line,
+            ),
+        )
+        return
+    }
+    if (g.classic) {
+        Box(
+            modifier
+                .width(38.dp)
+                .height(20.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (checked) p.accent else p.line)
+                .border(1.dp, if (checked) p.accentInk.copy(alpha = 0.5f) else p.muted.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+                .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+                .padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.size(14.dp).clip(RoundedCornerShape(2.dp)).background(if (checked) p.onAccent else p.muted))
+        }
+        return
+    }
+    Box(
+        modifier
+            .width(44.dp)
+            .height(24.dp)
+            .clip(CircleShape)
+            .background(if (checked) p.accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.24f))
+            .border(1.dp, Color.White.copy(alpha = if (checked) 0.56f else 0.38f), CircleShape)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(if (checked) Color.White else Color.White.copy(alpha = 0.82f)),
+        )
+    }
+}
+
 @Composable
 fun DesktopIconButton(
     glyph: DesktopGlyph,
@@ -411,16 +573,20 @@ fun DesktopIconButton(
     glyphSize: Dp = 18.dp,
     tint: Color? = null,
     tooltip: String? = contentDescription,
-    shape: Shape = CircleShape,
+    shape: Shape? = null,
 ) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
+    val effectiveShape = shape ?: if (g.roundButtons) CircleShape else RoundedCornerShape(g.buttonRadius)
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     var showTip by remember { mutableStateOf(false) }
-    LaunchedEffect(hovered, enabled, tooltip) {
-        if (hovered && enabled && !tooltip.isNullOrBlank()) {
+    var suppressed by remember { mutableStateOf(false) }
+    LaunchedEffect(hovered) { if (!hovered) suppressed = false }
+    LaunchedEffect(hovered, enabled, tooltip, suppressed) {
+        if (hovered && enabled && !suppressed && !tooltip.isNullOrBlank()) {
             delay(360)
             showTip = true
         } else showTip = false
@@ -443,9 +609,19 @@ fun DesktopIconButton(
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
-            .background(container, shape)
-            .then(if (focused) Modifier.border(1.dp, p.focus, shape) else Modifier)
+            .clip(effectiveShape)
+            .background(container, effectiveShape)
+            .then(
+                when {
+                    focused -> Modifier.border(1.dp, p.focus, effectiveShape)
+                    g.glass && (filled || selected || hovered) -> Modifier.border(
+                        1.dp,
+                        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.34f))),
+                        effectiveShape,
+                    )
+                    else -> Modifier
+                },
+            )
             .hoverable(interaction, enabled = enabled)
             .clickable(
                 interactionSource = interaction,
@@ -453,7 +629,11 @@ fun DesktopIconButton(
                 enabled = enabled,
                 role = Role.Button,
                 onClickLabel = contentDescription,
-                onClick = onClick,
+                onClick = {
+                    suppressed = true
+                    showTip = false
+                    onClick()
+                },
             )
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .semantics { this.contentDescription = contentDescription },
@@ -471,15 +651,22 @@ fun DesktopSearchField(
     modifier: Modifier = Modifier,
 ) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(17.dp)
+    val shape = RoundedCornerShape(g.searchRadius)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(DesktopMetrics.searchHeight)
-            .clip(shape)
-            .background(if (hovered) p.hover else p.searchField, shape)
+            .height(g.searchHeight)
+            .then(
+                Modifier.workspaceSurface(
+                    shape = shape,
+                    fill = if (hovered) p.hover else p.searchField,
+                    outline = g.classic,
+                    elevated = false,
+                ),
+            )
             .hoverable(interaction)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = placeholder, onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand)
@@ -527,68 +714,65 @@ fun SlimMusicPlayerBar(
     tags: SlimPlayerTags = SlimPlayerTags(),
 ) {
     val p = workspacePalette.current
+    val g = workspaceGeometry()
     val fraction = progress.coerceIn(0f, 1f)
+    val barShape: Shape = if (g.classic) RectangleShape else RoundedCornerShape(if (g.tonal) 16.dp else 14.dp)
     Box(
         modifier = modifier
+            .padding(horizontal = if (g.classic) 0.dp else 8.dp)
             .fillMaxWidth()
             .height(DesktopMetrics.playerHeight)
-            .background(p.playerBar)
-            .drawBehind {
-                drawLine(
-                    color = p.line,
-                    start = Offset(0f, size.height - 0.5f),
-                    end = Offset(size.width, size.height - 0.5f),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
+            .workspaceSurface(barShape, p.playerBar, elevated = !g.classic)
+            .then(
+                if (g.classic) Modifier.drawBehind {
+                    drawLine(p.line, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx())
+                } else Modifier,
+            )
             .then(
                 if (onExpand != null) {
                     Modifier
-                        .clickable(role = Role.Button, onClickLabel = "Open player", onClick = onExpand)
+                        .clickable(role = Role.Button, onClickLabel = "Открыть плеер", onClick = onExpand)
                         .pointerHoverIcon(PointerIcon.Hand)
                 } else Modifier,
             )
             .testTag(tags.root),
     ) {
         Row(
-            Modifier.fillMaxSize().padding(start = 6.dp, end = 4.dp),
+            Modifier.fillMaxSize().padding(start = if (g.classic) 6.dp else 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (onPrevious != null) {
                 DesktopIconButton(
                     glyph = DesktopGlyph.Previous,
-                    contentDescription = "Previous",
+                    contentDescription = "Предыдущий трек",
                     onClick = onPrevious,
                     enabled = previousEnabled,
                     size = 28.dp,
                     glyphSize = 13.dp,
-                    tooltip = "Previous",
-                    shape = RoundedCornerShape(7.dp),
+                    tooltip = "Предыдущий трек",
                     modifier = Modifier.testTag(tags.previous),
                 )
             }
             DesktopIconButton(
                 glyph = if (playing) DesktopGlyph.Pause else DesktopGlyph.Play,
-                contentDescription = if (playing) "Pause" else "Play",
+                contentDescription = if (playing) "Пауза" else "Воспроизвести",
                 onClick = onToggle,
                 enabled = toggleEnabled,
                 size = 28.dp,
                 glyphSize = 14.dp,
                 tint = if (playing) p.accent else null,
-                tooltip = if (playing) "Pause" else "Play",
-                shape = RoundedCornerShape(7.dp),
+                tooltip = if (playing) "Пауза" else "Воспроизвести",
                 modifier = Modifier.testTag(tags.playPause),
             )
             if (onNext != null) {
                 DesktopIconButton(
                     glyph = DesktopGlyph.Next,
-                    contentDescription = "Next",
+                    contentDescription = "Следующий трек",
                     onClick = onNext,
                     enabled = nextEnabled,
                     size = 28.dp,
                     glyphSize = 13.dp,
-                    tooltip = "Next",
-                    shape = RoundedCornerShape(7.dp),
+                    tooltip = "Следующий трек",
                     modifier = Modifier.testTag(tags.next),
                 )
             }
@@ -608,25 +792,23 @@ fun SlimMusicPlayerBar(
             if (onExpand != null) {
                 DesktopIconButton(
                     glyph = DesktopGlyph.Expand,
-                    contentDescription = "Open player",
+                    contentDescription = "Открыть плеер",
                     onClick = onExpand,
                     size = 28.dp,
                     glyphSize = 14.dp,
-                    tooltip = "Open player",
-                    shape = RoundedCornerShape(7.dp),
+                    tooltip = "Открыть плеер",
                     modifier = if (tags.expand.isNotBlank()) Modifier.testTag(tags.expand) else Modifier,
                 )
             }
             if (onClose != null) {
                 DesktopIconButton(
                     glyph = DesktopGlyph.Close,
-                    contentDescription = "Close",
+                    contentDescription = "Закрыть",
                     onClick = onClose,
                     enabled = closeEnabled,
                     size = 28.dp,
                     glyphSize = 12.dp,
-                    tooltip = "Close",
-                    shape = RoundedCornerShape(7.dp),
+                    tooltip = "Закрыть",
                     modifier = Modifier.testTag(tags.close),
                 )
             }
