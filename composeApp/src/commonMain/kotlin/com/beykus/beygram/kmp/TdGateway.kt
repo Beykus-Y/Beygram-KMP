@@ -17,6 +17,9 @@ import com.beykus.beygram.kmp.stickers.RawMediaTransfer
 import com.beykus.beygram.kmp.stickers.RichMediaMessage
 import com.beykus.beygram.kmp.stickers.StickerAndVideoNoteGateway
 import com.beykus.beygram.kmp.stickers.TdStickerAndVideoNoteController
+import com.beykus.beygram.kmp.voicerecorder.RecordedVoiceNote
+import com.beykus.beygram.kmp.voicerecorder.TdVoiceNoteSender
+import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -35,7 +38,7 @@ class TdGateway internal constructor(
     private val databaseDirectory: String,
     native: TdLib,
     private val ghostController: GhostModeController = GhostModeController(),
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     constructor(databaseDirectory: String, ghostController: GhostModeController) : this(databaseDirectory, NativeTdLib, ghostController)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -77,6 +80,7 @@ class TdGateway internal constructor(
         onChatRemembered = ::rememberChat,
         onThumbnailIssued = { ref -> issued(ref?.copy(revision = effectiveRevision(ref.chatId, ref.messageId))) },
     )
+    private val voiceNoteSender = TdVoiceNoteSender(td)
 
     private fun rememberChat(chat: Chat) {
         if (chat.supportsAppMedia()) {
@@ -471,6 +475,9 @@ class TdGateway internal constructor(
 
     override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> =
         stickerAndVideoNoteController.transferRawMedia(ref)
+
+    override suspend fun sendVoiceNote(chatId: Long, voiceNote: RecordedVoiceNote, caption: String) =
+        voiceNoteSender.sendVoiceNote(chatId, voiceNote, caption)
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
