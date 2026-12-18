@@ -195,7 +195,13 @@ class YandexMusic(private val net: MusicTransport, private val token: suspend ()
 }
 
 /** The CDN URL is ephemeral, not a cache key or a loggable data class property. */
-class PlaybackStream(val url: String, val isHls: Boolean, val previewOnly: Boolean) {
+class PlaybackStream(
+    val url: String,
+    val isHls: Boolean,
+    val previewOnly: Boolean,
+    /** Public request headers required by some CDNs (for example SoundCloud's Referer). Never credentials. */
+    val headers: Map<String, String> = emptyMap(),
+) {
     override fun toString() = "PlaybackStream(isHls=$isHls, previewOnly=$previewOnly)"
 }
 class SoundCloud(private val net: MusicTransport, private val token: suspend () -> String?) : MusicCatalog {

@@ -230,6 +230,47 @@ class MusicWindowsTest {
         }
     }
 
+    @Test fun streamHeadersReachBundledDecoder() = runBlocking {
+        val mp3 = resourceBytes("tone.mp3")
+        val seenReferer = java.util.concurrent.atomic.AtomicReference<String?>()
+        val seenAgent = java.util.concurrent.atomic.AtomicReference<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/tone.mp3") { ex ->
+            val referer = ex.requestHeaders.getFirst("Referer")
+            val agent = ex.requestHeaders.getFirst("User-Agent")
+            seenReferer.set(referer)
+            seenAgent.set(agent)
+            if (referer == "https://soundcloud.com/") {
+                ex.responseHeaders.set("Content-Type", "audio/mpeg")
+                ex.sendResponseHeaders(200, mp3.size.toLong())
+                ex.responseBody.use { it.write(mp3) }
+            } else {
+                ex.sendResponseHeaders(403, -1)
+            }
+            ex.close()
+        }
+        server.start()
+        val deck = pacedDeck()
+        try {
+            deck.load(
+                MusicMedia.Stream(
+                    "http://127.0.0.1:${server.address.port}/tone.mp3",
+                    false,
+                    mapOf("Referer" to "https://soundcloud.com/", "User-Agent" to "BeyGramTest/1.0"),
+                ),
+            )
+            val loaded = deck.snapshot()
+            assertTrue(loaded.durationMs > 500, "HTTP MP3 duration=${loaded.durationMs}")
+            deck.resume()
+            withTimeout(8_000) { while (deck.snapshot().positionMs < 150) delay(25) }
+            assertEquals("https://soundcloud.com/", seenReferer.get())
+            assertEquals("BeyGramTest/1.0", seenAgent.get())
+        } finally {
+            deck.clear()
+            server.stop(0)
+        }
+    }
+
     @Test fun failedLoadLeavesDeckIdle() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }

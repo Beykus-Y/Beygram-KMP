@@ -240,11 +240,23 @@ internal class DesktopAudioDeck internal constructor(
         is MusicMedia.Stream -> {
             val scheme = runCatching { URI(media.url).scheme?.lowercase() }.getOrNull()
             require(scheme == "http" || scheme == "https") { "Unsupported audio stream" }
-            PreparedSource(media.url, null, isStream = true)
+            val headers = media.headers.mapKeys { (name, _) ->
+                require(name.matches(Regex("[A-Za-z0-9-]+"))) { "Unsupported audio stream header" }
+                name
+            }.mapValues { (_, value) ->
+                require(value.none { it == '\r' || it == '\n' || it.code < 0x20 }) { "Unsupported audio stream header" }
+                value
+            }
+            PreparedSource(media.url, null, isStream = true, headers = headers)
         }
     }
 
-    private class PreparedSource(val input: String, val tempFile: File?, val isStream: Boolean)
+    private class PreparedSource(
+        val input: String,
+        val tempFile: File?,
+        val isStream: Boolean,
+        val headers: Map<String, String> = emptyMap(),
+    )
 
     private class Session(
         ffmpeg: File,
@@ -284,6 +296,17 @@ internal class DesktopAudioDeck internal constructor(
                     // Remote streams must never be able to read local files through a playlist.
                     add("-protocol_whitelist")
                     add("http,https,tcp,tls,crypto")
+                    val userAgent = source.headers.entries
+                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                    if (userAgent != null) {
+                        add("-user_agent")
+                        add(userAgent)
+                    }
+                    val extraHeaders = source.headers.filterNot { it.key.equals("User-Agent", ignoreCase = true) }
+                    if (extraHeaders.isNotEmpty()) {
+                        add("-headers")
+                        add(extraHeaders.entries.joinToString("\r\n") { "${it.key}: ${it.value}" } + "\r\n")
+                    }
                 }
                 add("-i")
                 add(source.input)

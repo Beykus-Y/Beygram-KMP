@@ -52,7 +52,11 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
                     player.setDataSource(generated!!.absolutePath)
                 }
                 is MusicMedia.Local -> player.setDataSource(app, Uri.parse(media.ref))
-                is MusicMedia.Stream -> player.setDataSource(app, Uri.parse(media.url), mapOf("android-allow-cross-domain-redirect" to "0"))
+                is MusicMedia.Stream -> player.setDataSource(
+                    app,
+                    Uri.parse(media.url),
+                    mapOf("android-allow-cross-domain-redirect" to "0") + media.headers,
+                )
             }
             suspendCancellableCoroutine { continuation ->
                 player.setOnPreparedListener { if(continuation.isActive) continuation.resume(Unit) }
