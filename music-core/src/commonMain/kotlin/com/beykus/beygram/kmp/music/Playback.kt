@@ -66,7 +66,12 @@ class KineticTimeline(cues: List<LyricCue>) {
 enum class AudioTarget { ANDROID, DESKTOP, IOS }
 /** Native adapter owns decoded audio, focus, and device resources. No simulated playback. */
 interface BgMixEngine {
+    /** Stage the selected track without making the new deck audible. */
     suspend fun prepare(track: TrackId)
+    /** Queue a verified, eligible successor. The native engine owns mix scheduling. */
+    suspend fun enqueue(track: TrackId)
+    /** Returns actual native transition progress (null if no transition). */
+    fun transitionProgress(): Float?
     suspend fun play()
     suspend fun pause()
     suspend fun seekTo(positionMs: Long)
