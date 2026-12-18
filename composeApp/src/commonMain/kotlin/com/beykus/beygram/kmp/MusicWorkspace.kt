@@ -15,6 +15,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.luminance
+import com.beykus.beygram.kmp.ui.WorkspaceChrome
+import com.beykus.beygram.kmp.ui.workspaceChrome
+import com.beykus.beygram.kmp.ui.workspaceColors
 import kotlinx.coroutines.*
 
 internal class MusicSession(private val deck: MusicDeck?, private val scope: CoroutineScope,
@@ -83,18 +87,17 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
 }
 private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (sec/60).toString()+":"+(sec%60).toString().padStart(2,'0') }
 
-@Composable internal fun MusicFrame(sessionKey: Any?, content: @Composable () -> Unit) {
-    com.beykus.beygram.kmp.ui.BeyGramTheme {
-        val c=androidx.compose.material3.MaterialTheme.colorScheme
-        val dark=androidx.compose.foundation.isSystemInDarkTheme()
-        val base=if(dark) darkColors() else lightColors()
-        MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
-            background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
-            Surface { MusicFrameContent(sessionKey,content) }
-        }
+@Composable internal fun MusicFrame(sessionKey: Any?, openAppearance: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    val c=androidx.compose.material3.MaterialTheme.colorScheme
+    val base=if(c.background.luminance() < 0.5f) darkColors() else lightColors()
+    MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
+        background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
+        Surface(color=c.background, contentColor=c.onBackground) { MusicFrameContent(sessionKey,openAppearance,content) }
     }
 }
-@Composable private fun MusicFrameContent(sessionKey: Any?, content: @Composable () -> Unit) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun MusicFrameContent(sessionKey: Any?, openAppearance: (() -> Unit)?, content: @Composable () -> Unit) {
+    val p=workspaceColors()
     val deck=rememberMusicDeck()
     val scope=rememberCoroutineScope()
     val arbiter=remember { ChatAudioArbiter() }
@@ -105,9 +108,14 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-            TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music") }
-            if(music) Text("MUSIC  /  BEYGRAM",Modifier.padding(12.dp),style=MaterialTheme.typography.caption)
+        Row(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Header).padding(horizontal=12.dp),
+            verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterStart) {
+                TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music", color=p.accentInk) }
+            }
+            if(openAppearance != null) Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterEnd) {
+                TextButton(onClick=openAppearance) { Text("Appearance", color=p.accentInk) }
+            }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             // Keep chat and its unsent draft composed while the screen is not placed or interactive.
@@ -118,24 +126,27 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 LocalPauseMusicForVoice provides s::pauseForVoice, LocalChatAudioArbiter provides arbiter, content = content) }
             if(music) MusicLibrary(s)
         }
-        if(s.title.isNotBlank()) Surface(elevation=4.dp) {
-            Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton(onClick={ showMusic(true) },modifier=Modifier.weight(1f)) {
+        if(s.title.isNotBlank()) {
+            val rail=Modifier.fillMaxWidth().padding(horizontal=8.dp, vertical=4.dp)
+                .workspaceChrome(WorkspaceChrome.Player).padding(8.dp)
+            FlowRow(rail, horizontalArrangement=Arrangement.End,
+                itemVerticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                TextButton(onClick={ showMusic(true) },modifier=Modifier.weight(1f).widthIn(min=132.dp)) {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                         Surface(shape=RoundedCornerShape(10.dp),color=MaterialTheme.colors.primary.copy(alpha=0.12f)) {
                             Box(Modifier.size(36.dp),contentAlignment=androidx.compose.ui.Alignment.Center) { Text("♪",color=MaterialTheme.colors.primary) }
                         }
                         Column(Modifier.weight(1f)) {
                             Text(s.title,color=MaterialTheme.colors.onSurface,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            Text(if(s.error.isNotBlank()) "Playback unavailable" else s.artist,color=MaterialTheme.colors.onSurface.copy(alpha=0.75f),
+                            Text(if(s.error.isNotBlank()) "Playback unavailable" else s.artist,color=p.text,
                                 style=MaterialTheme.typography.caption,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),color=MaterialTheme.colors.onSurface.copy(alpha=0.75f),
+                            Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),color=p.text,
                                 modifier=Modifier.testTag("musicClock"),style=MaterialTheme.typography.caption,maxLines=1)
                         }
                     }
                 }
-                if(s.error.isBlank()) TextButton(onClick=s::toggle,enabled=!s.busy&&!s.status.starting) { Text(if(s.busy||s.status.starting) "Loading…" else if(s.status.playing) "Pause" else "Resume") }
-                TextButton(onClick=s::stop) { Text("Close") }
+                if(s.error.isBlank()) TextButton(onClick=s::toggle,enabled=!s.busy&&!s.status.starting) { Text(if(s.busy||s.status.starting) "Loading…" else if(s.status.playing) "Pause" else "Resume", color=if(!s.busy&&!s.status.starting) p.accentInk else p.text) }
+                TextButton(onClick=s::stop) { Text("Close", color=p.accentInk) }
             }
         }
     }

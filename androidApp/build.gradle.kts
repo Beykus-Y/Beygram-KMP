@@ -18,6 +18,7 @@ android {
 }
 dependencies {
     implementation(project(":composeApp"))
+    implementation(project(":design-ui"))
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.13.0")
