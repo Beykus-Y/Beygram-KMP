@@ -32,13 +32,13 @@ class ChatVoiceNativeTest {
             onNodeWithText("Play voice note").assertIsDisplayed()
             runOnIdle { assertEquals(0,fixture.requests) }
             onNodeWithText("Play voice note").performClick()
-            waitUntil(12_000) { onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() }
+            waitUntil(timeoutMillis = 12_000) { onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText("Pause voice note").performClick()
             val paused = time()
             Thread.sleep(1100)
             assertEquals(paused,time())
             onNodeWithText("Resume voice note").performClick()
-            waitUntil(10_000) { time() != paused }
+            waitUntil(timeoutMillis = 10_000) { time() != paused }
             onNodeWithText("Music").performClick()
             onNodeWithText("Back to BeyGram").performClick()
             onNodeWithText("Play voice note").assertIsDisplayed()

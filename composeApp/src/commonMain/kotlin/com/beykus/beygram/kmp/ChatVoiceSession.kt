@@ -26,7 +26,7 @@ internal fun ChatVoiceScope(gateway: Telegram, chat: Long?, content: @Composable
     val pauseMusic = LocalPauseMusicForVoice.current
     val controls = if (gatewayWithMedia == null || chat == null || !enabled) null else key(gateway, chat) {
         val player = rememberChatVoicePlayer()
-        if (player == null) return@key null
+        if (player == null) null else {
         val scope = rememberCoroutineScope()
         val session = remember(player) { VoiceSession(player, scope, gatewayWithMedia) }
         DisposableEffect(session) { onDispose { session.stop() } }
@@ -39,6 +39,7 @@ internal fun ChatVoiceScope(gateway: Telegram, chat: Long?, content: @Composable
                     ref.width, ref.height, ref.allowed, ref.message, ref.revision)
                 session.toggle(ref, model, pauseMusic)
             }
+        }
         }
     }
     CompositionLocalProvider(LocalChatVoiceControls provides controls, content = content)
