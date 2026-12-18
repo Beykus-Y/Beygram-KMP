@@ -338,7 +338,8 @@ private fun StorageClearCard(
 ) {
     val p = workspacePalette.current
     val selectedText = usage?.formattedSelected ?: "0 B"
-    val selectedHasData = (usage?.bytesByCategory?.values?.sum() ?: 0L) > 0L && selectedText != "0 B"
+    // Compare real byte counts, never the localized "0 B"/"0 Б" string.
+    val selectedHasData = (usage?.bytesByCategory?.values?.sum() ?: 0L) > 0L
     val filesBytes = usage?.filesBytes ?: 0L
 
     StorageCard {

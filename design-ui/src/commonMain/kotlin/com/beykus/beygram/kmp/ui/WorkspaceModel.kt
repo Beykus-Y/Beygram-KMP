@@ -61,6 +61,8 @@ data class ChatWorkspaceState(
     val canLoadMoreChats: Boolean = false,
     val loadingMoreChats: Boolean = false,
     val chatsPaginationError: Boolean = false,
+    /** When set, the thread scrolls to this message id (voice/note bar "jump to message"). */
+    val scrollToMessageId: Long? = null,
 )
 
 data class ChatWorkspaceActions(

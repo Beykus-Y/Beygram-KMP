@@ -100,7 +100,7 @@ fun GlobalSearchPane(
     state: UiGlobalSearchState,
     actions: UiGlobalSearchActions,
     modifier: Modifier = Modifier,
-    labels: UiGlobalSearchLabels = UiGlobalSearchLabels.English,
+    labels: UiGlobalSearchLabels = UiGlobalSearchLabels.Russian,
 ) {
     val p = workspacePalette.current
     val listState = rememberLazyListState()

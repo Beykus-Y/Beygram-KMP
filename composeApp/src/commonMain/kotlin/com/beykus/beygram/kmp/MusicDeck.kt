@@ -13,6 +13,8 @@ internal sealed interface MusicMedia {
         val hls: Boolean,
         val headers: Map<String, String> = emptyMap(),
         val trackId: String = "",
+        /** True for a 30-second SNIP/preview-only stream: an early end is expected, not a drop. */
+        val previewOnly: Boolean = false,
     ) : MusicMedia { override fun toString() = "Catalog stream" }
 }
 internal data class DeckState(
@@ -29,8 +31,19 @@ internal data class DeckState(
  * Returns true when a stream terminates noticeably before the known track duration,
  * indicating a truncated/dropped stream rather than natural playback completion.
  */
-internal fun isEarlyStreamEof(positionMs: Long, durationMs: Long): Boolean =
-    durationMs > 10_000L && positionMs < durationMs - 3_000L
+internal fun isEarlyStreamEof(
+    positionMs: Long,
+    durationMs: Long,
+    previewOnly: Boolean = false,
+    lastEofPositionMs: Long? = null,
+): Boolean {
+    if (previewOnly) return false
+    if (durationMs <= 2_000L) return false
+    if (lastEofPositionMs != null && kotlin.math.abs(positionMs - lastEofPositionMs) < 1_000L) return false
+    // Short tracks get a tighter tolerance so a 6s drop of an 8s track is still detected.
+    val tolerance = minOf(3_000L, (durationMs * 0.15).toLong().coerceAtLeast(500L))
+    return positionMs < durationMs - tolerance
+}
 internal interface MusicDeck {
     val supportsCatalogStreams: Boolean
     val supportsSeek: Boolean get() = false

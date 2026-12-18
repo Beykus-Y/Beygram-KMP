@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,9 @@ data class UiStickerLabels(
     }
 }
 
+/** False while the chat is hidden under the Music screen: stickers pause instead of animating off-screen. */
+val LocalChatPlaybackActiveUi = staticCompositionLocalOf { true }
+
 /**
  * Isolated Composable for rendering sticker messages without a bubble background:
  * - `.webp`: static or animated WebP
@@ -74,11 +78,12 @@ fun StickerMessageBubble(
     maxSize: Dp = 160.dp,
     playing: Boolean = true,
     predecoded: DecodedSticker? = null,
-    labels: UiStickerLabels = UiStickerLabels.English,
+    labels: UiStickerLabels = UiStickerLabels.Russian,
     onClick: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
+    val chatPlaybackActive = LocalChatPlaybackActiveUi.current
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
     val boxSize = remember(sticker.width, sticker.height, maxSize) {
@@ -154,13 +159,13 @@ fun StickerMessageBubble(
         when (val resolved = resolvedDecoded) {
             is DecodedSticker.LottieTgs -> TgsLottieCanvas(
                 animation = resolved.animation,
-                playing = playing,
+                playing = playing && chatPlaybackActive,
                 modifier = Modifier.fillMaxSize(),
             )
             is DecodedSticker.AnimatedFrames -> AnimatedWebpFrames(
                 frames = resolved.frames,
                 durationsMs = resolved.durationsMs,
-                playing = playing,
+                playing = playing && chatPlaybackActive,
                 modifier = Modifier.fillMaxSize(),
             )
             is DecodedSticker.StaticImage -> Image(

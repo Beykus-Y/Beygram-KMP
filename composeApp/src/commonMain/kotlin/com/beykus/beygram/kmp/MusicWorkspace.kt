@@ -28,6 +28,7 @@ import com.beykus.beygram.kmp.ui.DesktopChromeSlots
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.LocalAppearanceNightToggle
+import com.beykus.beygram.kmp.ui.stickers.LocalChatPlaybackActiveUi
 import com.beykus.beygram.kmp.ui.LocalDesktopChrome
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
@@ -43,6 +44,7 @@ internal data class QueueTrack(
     val artworkUrl: String? = null,
     val durationMs: Long? = null,
     val bgMixEligible: Boolean = media is MusicMedia.Local,
+    val previewOnly: Boolean = false,
     val resolve: (suspend () -> MusicMedia?)? = null,
 ) {
     suspend fun resolveMedia(forceFresh: Boolean = false): MusicMedia? =
@@ -104,10 +106,16 @@ internal class MusicSession(
     private var lastKnownPositionMs = 0L
     private var lastKnownDurationMs = 0L
     private var resumeAfterVoiceFlag = false
+    private var pausePendingForVoice = false
     private var retiringFromStop = false
+    private var pendingQueue: Pair<List<QueueTrack>, Int>? = null
+    private var lastEofPositionMs: Long? = null
+    var pausedExternally by mutableStateOf(false)
+        private set
     val playbackGeneration: Long get() = generation
 
     val available get() = deck != null
+    val bgMixAvailable: Boolean get() = bgMixEngine != null
     val streamSupported get() = deck?.supportsCatalogStreams == true
     val supportsSeek get() = deck?.supportsSeek == true
     val supportsVolume get() = deck?.supportsVolume == true
@@ -151,10 +159,19 @@ internal class MusicSession(
     }
 
     fun playQueue(tracks: List<QueueTrack>, startIndex: Int = 0) {
-        if (deck == null || retiringFromStop || tracks.isEmpty()) return
+        if (deck == null || tracks.isEmpty()) return
         val normalized = tracks.mapIndexed { index, track ->
             if (track.key.isBlank()) track.copy(key = "q-$index-${track.title}") else track
         }
+        if (retiringFromStop) {
+            // A previous load is still retiring; keep the request instead of silently dropping it.
+            pendingQueue = normalized to startIndex
+            return
+        }
+        playQueueInternal(normalized, startIndex)
+    }
+
+    private fun playQueueInternal(normalized: List<QueueTrack>, startIndex: Int) {
         val start = startIndex.coerceIn(normalized.indices)
         queue = normalized
         queueIndex = start
@@ -178,6 +195,10 @@ internal class MusicSession(
             lastKnownPositionMs = 0L
             lastKnownDurationMs = track.durationMs ?: 0L
             resumeAfterVoiceFlag = false
+            pausePendingForVoice = false
+            lastEofPositionMs = null
+            handledEndGeneration = -1L
+            pausedExternally = false
         }
         busy = true; advancing = false; error = ""; seeking = false
         title = track.title
@@ -203,7 +224,12 @@ internal class MusicSession(
                 }
                 if (generation != active) return@launch
                 beforePlayback()
-                if (autoplay) output.resume()
+                if (pausePendingForVoice) {
+                    pausePendingForVoice = false
+                    resumeAfterVoiceFlag = true
+                } else if (autoplay) {
+                    output.resume()
+                }
                 if (generation != active) return@launch
                 status = output.snapshot()
                 if (status.durationMs > 0L) lastKnownDurationMs = status.durationMs
@@ -221,7 +247,7 @@ internal class MusicSession(
                     error = if (isReconnect) {
                         "Поток прервался и не удалось переподключиться. Нажмите Воспроизвести."
                     } else {
-                        "Could not play this audio. Check the output device or choose a supported file."
+                        "Не удалось воспроизвести аудио. Проверьте устройство вывода или выберите поддерживаемый файл."
                     }
                 }
             } finally {
@@ -229,6 +255,11 @@ internal class MusicSession(
                     output.clear()
                     retiringFromStop = false
                     busy = false
+                    val queued = pendingQueue
+                    pendingQueue = null
+                    if (queued != null) {
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) { playQueueInternal(queued.first, queued.second) }
+                    }
                 } else if (generation == active) {
                     busy = false
                     updateBgMixState()
@@ -244,16 +275,12 @@ internal class MusicSession(
         val snap: DeckState = try {
             deck?.snapshot() ?: return
         } catch (_: Exception) {
+            // Hardware/output failures are not network drops: never auto-reconnect them.
             if (generation != active) return
             val track = currentTrack
             val dur = lastKnownDurationMs.takeIf { it > 0L } ?: track?.durationMs ?: 0L
-            if (wasAdvancing && track != null && isEarlyStreamEof(lastKnownPositionMs, dur) && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
-                reconnectAttempts++
-                beginTrack(track, autoplay = true, resumeFromMs = lastKnownPositionMs, isReconnect = true)
-                return
-            }
             advancing = false; deck?.clear(); status = DeckState(lastKnownPositionMs, dur, false)
-            error = "Audio output stopped."
+            error = "Аудиоустройство недоступно. Проверьте устройство вывода и нажмите Воспроизвести."
             updateBgMixState()
             return
         }
@@ -264,12 +291,16 @@ internal class MusicSession(
         advancing = snap.playing || snap.starting
 
         val effectiveDuration = snap.durationMs.takeIf { it > 0L } ?: currentTrack?.durationMs ?: lastKnownDurationMs
-        val droppedEarly = snap.earlyEof || (
-            wasAdvancing && !snap.playing && !snap.starting && isEarlyStreamEof(snap.positionMs, effectiveDuration)
-        )
+        val activeTrack = currentTrack
+        val previewOnly = activeTrack?.previewOnly == true ||
+            (activeTrack?.media as? MusicMedia.Stream)?.previewOnly == true
+        // Only an explicit network EOF triggers reconnect. A plain stop (focus loss, call, unplugged
+        // headphones) is an external pause and must never steal audio focus back.
+        val droppedEarly = snap.earlyEof && isEarlyStreamEof(snap.positionMs, effectiveDuration, previewOnly, lastEofPositionMs)
         if (droppedEarly) {
             val track = currentTrack
             if (track != null && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+                lastEofPositionMs = snap.positionMs
                 reconnectAttempts++
                 beginTrack(track, autoplay = true, resumeFromMs = snap.positionMs, isReconnect = true)
                 return
@@ -280,17 +311,49 @@ internal class MusicSession(
             updateBgMixState()
             return
         }
+        if (snap.earlyEof) {
+            if (previewOnly) {
+                // A 30s preview reaching its natural end must simply finish (or advance like a
+                // natural end), never reconnect.
+                advancing = false
+                if (wasAdvancing && !busy && error.isEmpty() && handledEndGeneration != active) {
+                    handledEndGeneration = active
+                    handleTrackEnded()
+                } else {
+                    updateBgMixState()
+                }
+                return
+            }
+            // Repeated EOF at the same position (or too close to the end to matter): stop honestly
+            // instead of reconnect-looping forever.
+            advancing = false
+            deck?.pause()
+            error = "Поток прервался (${playerClock(snap.positionMs)} / ${playerClock(effectiveDuration)}). Нажмите Воспроизвести."
+            updateBgMixState()
+            return
+        }
 
         val endThreshold = if (effectiveDuration > 10_000L) effectiveDuration - 1_500L else effectiveDuration
-        if (wasAdvancing && !snap.playing && !snap.starting && effectiveDuration > 0L &&
-            (snap.endedNaturally || snap.positionMs >= endThreshold) &&
-            !busy && error.isEmpty() && handledEndGeneration != active
-        ) {
+        val naturalEnd = wasAdvancing && !snap.playing && !snap.starting && effectiveDuration > 0L &&
+            (snap.endedNaturally || snap.positionMs >= endThreshold)
+        if (naturalEnd && !busy && error.isEmpty() && handledEndGeneration != active) {
             handledEndGeneration = active
+            pausedExternally = false
             handleTrackEnded()
             return
         }
+        if (wasAdvancing && !snap.playing && !snap.starting) {
+            // Playback stopped without a natural end or an explicit stream EOF: an external pause.
+            pausedExternally = true
+            advancing = false
+        }
         updateBgMixState()
+    }
+
+    /** Marks that an external actor (phone call, audio focus loss, route change) paused playback. */
+    fun onExternalPause() {
+        pausedExternally = true
+        advancing = false
     }
 
     private fun handleTrackEnded() {
@@ -390,17 +453,20 @@ internal class MusicSession(
             val output = deck ?: return
             if (output.snapshot().playing) {
                 resumeAfterVoiceFlag = false
+                pausedExternally = false
                 advancing = false
                 output.pause()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.pause() } }
             } else {
                 resumeAfterVoiceFlag = false
+                pausedExternally = false
+                handledEndGeneration = -1L
                 beforePlayback(); output.resume()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.play() } }
             }
             tick()
         } catch (_: Exception) {
-            advancing = false; error = "Audio output is unavailable."
+            advancing = false; error = "Аудиоустройство недоступно."
             deck?.clear(); status = DeckState(0, 0, false)
         }
     }
@@ -422,15 +488,15 @@ internal class MusicSession(
                         advancing = status.playing || status.starting
                         if (bgMixActive) runCatching { bgMixEngine?.seekTo(target) }
                     } else {
-                        error = "Seeking is not available for this audio."
+                        error = "Перемотка недоступна для этого аудио."
                     }
                 }
             } catch (_: TimeoutCancellationException) {
-                if (generation == active) error = "Seeking timed out. Try again."
+                if (generation == active) error = "Перемотка не завершилась вовремя. Попробуйте снова."
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (generation == active) error = "Could not seek this audio."
+                if (generation == active) error = "Не удалось выполнить перемотку."
             } finally {
                 if (generation == active) seeking = false
             }
@@ -487,7 +553,12 @@ internal class MusicSession(
     }
 
     fun pauseForVoice() {
-        if (busy) { stop(); return }
+        if (busy) {
+            // A track is still loading: keep the queue/dock, just make sure it does not start
+            // playing over the voice note once preparation completes.
+            pausePendingForVoice = true
+            return
+        }
         if (title.isNotBlank() && error.isBlank()) {
             try {
                 val wasPlaying = deck?.snapshot()?.playing == true || status.playing || status.starting
@@ -498,7 +569,7 @@ internal class MusicSession(
                     tick()
                 }
             } catch (_: Exception) {
-                advancing = false; error = "Audio output is unavailable."
+                advancing = false; error = "Аудиоустройство недоступно."
             }
         }
     }
@@ -510,13 +581,15 @@ internal class MusicSession(
         try {
             val output = deck ?: return
             if (!output.snapshot().playing) {
+                pausedExternally = false
+                handledEndGeneration = -1L
                 beforePlayback()
                 output.resume()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.play() } }
                 tick()
             }
         } catch (_: Exception) {
-            advancing = false; error = "Audio output is unavailable."
+            advancing = false; error = "Аудиоустройство недоступно."
         }
     }
 
@@ -525,6 +598,10 @@ internal class MusicSession(
         val running = preparation
         seekJob?.cancel()
         resumeAfterVoiceFlag = false
+        pausePendingForVoice = false
+        pendingQueue = null
+        lastEofPositionMs = null
+        pausedExternally = false
         reconnectAttempts = 0
         lastKnownPositionMs = 0L
         lastKnownDurationMs = 0L
@@ -604,6 +681,14 @@ internal class MusicSession(
                     engine.prepare(trackId)
                     if (next != null) engine.enqueue(TrackId(Provider.TELEGRAM, next.key))
                     if (generation == active && currentTrack?.key == track.key) {
+                        bgMixPreparing = false
+                        bgMixActive = true
+                        runCatching {
+                            if (status.playing || status.starting) engine.play() else engine.pause()
+                        }
+                        if (status.positionMs > 1_000L) {
+                            runCatching { engine.seekTo(status.positionMs) }
+                        }
                         val progress = runCatching { engine.transitionProgress() }.getOrNull()
                         if (progress != null) {
                             bgMixTransition = BgMixTransitionUi(
@@ -616,6 +701,7 @@ internal class MusicSession(
                         }
                     }
                 } catch (e: CancellationException) {
+                    if (generation == active) bgMixPreparing = false
                     throw e
                 } catch (_: Exception) {
                     if (generation == active) bgMixPreparing = false
@@ -635,14 +721,24 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     onOpenSaved: (() -> Unit)? = null,
     onOpenContacts: (() -> Unit)? = null,
     onPlayerPanelOpened: (() -> Unit)? = null,
+    playerPanelCloseSignal: Int = 0,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
     val base=if(c.background.luminance() < 0.5f) darkColors() else lightColors()
-    MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
-        background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
+    val m3Shapes = androidx.compose.material3.MaterialTheme.shapes
+    MaterialTheme(
+        colors = base.copy(
+            primary = c.primary, onPrimary = c.onPrimary, secondary = c.primary,
+            secondaryVariant = c.primary, background = c.background, onBackground = c.onBackground,
+            surface = c.surface, onSurface = c.onSurface, error = c.error, onError = c.onError,
+        ),
+        shapes = androidx.compose.material.Shapes(
+            small = m3Shapes.small, medium = m3Shapes.medium, large = m3Shapes.large,
+        ),
+    ) {
         Surface(color=c.background, contentColor=c.onBackground) {
-            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,content)
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,content)
         }
     }
 }
@@ -654,6 +750,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     onOpenSaved: (() -> Unit)?,
     onOpenContacts: (() -> Unit)?,
     onPlayerPanelOpened: (() -> Unit)?,
+    playerPanelCloseSignal: Int,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -661,6 +758,10 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val scope=rememberCoroutineScope()
     val arbiter=remember { ChatAudioArbiter() }
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
+    // App-lifetime catalog transport: owned by the music workspace frame, not individual tabs,
+    // so closing a catalog panel or leaving the music screen never kills its HTTP engine.
+    val runtime = remember { MusicRuntime() }
+    DisposableEffect(runtime) { onDispose { runtime.close() } }
     var music by remember(sessionKey) { mutableStateOf(false) }
     var playerSidePanelOpen by remember(sessionKey) { mutableStateOf(false) }
     var playerExpanded by remember(sessionKey) { mutableStateOf(false) }
@@ -668,6 +769,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val nightToggle = LocalAppearanceNightToggle.current
     val darkTheme = p.background.luminance() < 0.5f
     DisposableEffect(s,sessionKey) { onDispose { s.stop() } }
+    LaunchedEffect(playerPanelCloseSignal) { if (playerPanelCloseSignal > 0) playerSidePanelOpen = false }
     LaunchedEffect(s,s.advancing) { while(isActive && s.advancing) { delay(180); s.tick() } }
     LaunchedEffect(s.title) {
         if (s.title.isBlank()) {
@@ -702,6 +804,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 size = 36.dp,
                 glyphSize = 18.dp,
                 tooltip = "Музыка",
+                modifier = Modifier.testTag("musicNavButton"),
             )
             if (openAppearance != null) {
                 DesktopIconButton(
@@ -711,6 +814,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     size = 36.dp,
                     glyphSize = 18.dp,
                     tooltip = "Оформление",
+                    modifier = Modifier.testTag("appearanceNavButton"),
                 )
             }
             if (openSettings != null) {
@@ -721,24 +825,33 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     size = 36.dp,
                     glyphSize = 18.dp,
                     tooltip = "Настройки",
+                    modifier = Modifier.testTag("settingsNavButton"),
                 )
             }
         }
     }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val wideLayout = maxWidth >= 880.dp
     val chatListBottomDock: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
         {
             ChatListMusicDock(
                 session = s,
                 panelOpen = playerSidePanelOpen,
                 onTogglePanel = {
-                    val next = !playerSidePanelOpen
-                    playerSidePanelOpen = next
-                    if (next) onPlayerPanelOpened?.invoke()
+                    // Under 880dp the side panel is not rendered: open the full player instead of
+                    // toggling an invisible panel (no dead click).
+                    if (wideLayout) {
+                        val next = !playerSidePanelOpen
+                        playerSidePanelOpen = next
+                        if (next) onPlayerPanelOpened?.invoke()
+                    } else {
+                        playerExpanded = true
+                    }
                 },
             )
         }
     } else null
-    val rightPlayerPanel: (@Composable () -> Unit)? = if (playerSidePanelOpen && s.title.isNotBlank()) {
+    val rightPlayerPanel: (@Composable () -> Unit)? = if (wideLayout && playerSidePanelOpen && s.title.isNotBlank()) {
         {
             DesktopPlayerSidePanel(
                 session = s,
@@ -755,7 +868,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         rightPanel = rightPlayerPanel,
         rightPanelWidth = 380.dp,
     )
-    Box(Modifier.fillMaxSize()) {
+    run {
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             // Keep chat and its unsent draft composed while the music screen overlays it.
             Box(Modifier.fillMaxSize().layout { measurable,constraints ->
@@ -765,14 +878,18 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 CompositionLocalProvider(
                     LocalDesktopChrome provides desktopSlots,
                     LocalChatPlaybackActive provides !music,
+                    LocalChatPlaybackActiveUi provides !music,
                     LocalPauseMusicForVoice provides s::pauseForVoice,
                     LocalResumeMusicAfterVoice provides s::resumeAfterVoice,
                     LocalChatAudioArbiter provides arbiter,
+                    LocalMusicRuntime provides runtime,
                     content = content,
                 )
             }
             if (music) {
-                MusicLibraryScreen(s, onBack = { showMusic(false) })
+                CompositionLocalProvider(LocalMusicRuntime provides runtime) {
+                    MusicLibraryScreen(s, onBack = { showMusic(false) })
+                }
             }
         }
         DesktopSideDrawer(
@@ -810,6 +927,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             FullMusicPlayer(s, onCollapse = { playerExpanded = false })
         }
     }
+    }
 }
 @Composable
 internal fun MusicLibraryScreen(
@@ -830,6 +948,7 @@ internal fun MusicLibraryScreen(
                 size = 36.dp,
                 glyphSize = 18.dp,
                 tooltip = "Назад к чатам",
+                modifier = Modifier.testTag("musicBackToChats"),
             )
             Spacer(Modifier.width(6.dp))
             Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,10 +53,10 @@ data class ChatLabels(
 ) {
     companion object {
         val English = ChatLabels(
-            "Чаты", "Назад", "Выберите чат", "Чатов пока нет", "Сообщений пока нет",
-            "Сообщение...", "Отправить", "Воспроизвести", "Пауза", "Загрузка",
-            "Не удалось отправить. Текст остался в поле.", "Отправляется…", "Не отправлено",
-        ) { "Непрочитанных: $it" }
+            "Chats", "Back", "Select a chat", "No chats yet", "No messages yet",
+            "Message...", "Send", "Play", "Pause", "Loading",
+            "Could not send. The text stayed in the field.", "Sending…", "Not sent",
+        ) { "Unread: $it" }
 
         val Russian = ChatLabels(
             "Чаты", "Назад", "Выберите чат", "Чатов пока нет", "Сообщений пока нет",
@@ -70,7 +71,7 @@ fun ChatWorkspace(
     state: ChatWorkspaceState,
     actions: ChatWorkspaceActions,
     modifier: Modifier = Modifier,
-    labels: ChatLabels = ChatLabels.English,
+    labels: ChatLabels = ChatLabels.Russian,
     hooks: ChatWorkspaceHooks = ChatWorkspaceHooks(),
 ) {
     val p = workspacePalette.current
@@ -97,9 +98,11 @@ fun ChatWorkspace(
         if (geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize().background(p.feed))
         val split = isTwoPane(maxWidth.value)
+        // The 3rd (inspector) column only appears when there is real room left for the chat feed.
+        val showRightPanel = activeRightPanel != null && maxWidth >= 1120.dp
         val gap = geometry.panelGap
         val panelShape = RoundedCornerShape(geometry.panelRadius)
-        val listWidth = if (activeRightPanel != null) 300.dp else DesktopMetrics.chatListWidth
+        val listWidth = if (showRightPanel) 300.dp else DesktopMetrics.chatListWidth
         Column(Modifier.fillMaxSize().padding(if (gap > 0.dp) gap else 0.dp)) {
             state.errorText?.let {
                 Text(
@@ -185,7 +188,7 @@ fun ChatWorkspace(
                             }
                         }
                     }
-                    if (activeRightPanel != null) {
+                    if (showRightPanel && activeRightPanel != null) {
                         if (gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
                         Box(Modifier.width(activeRightWidth).fillMaxHeight()) {
                             activeRightPanel.invoke()
@@ -385,6 +388,7 @@ private fun ChatList(
                             ) { open(chat.id) }
                             .pointerHoverIcon(PointerIcon.Hand)
                             .semantics { selected = active }
+                            .testTag("chatListRow-${chat.id}")
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -542,6 +546,7 @@ private fun ThreadPane(
                     glyphSize = 18.dp,
                     tint = p.text,
                     tooltip = labels.back,
+                    modifier = Modifier.testTag("chatBackButton"),
                 )
             }
             val anchorInteraction = remember(id) { MutableInteractionSource() }
@@ -648,6 +653,11 @@ private fun ThreadPane(
         val atNewest = scroll.firstVisibleItemIndex == 0
         LaunchedEffect(grouped.firstOrNull()?.message?.id) {
             if (atNewest && grouped.isNotEmpty()) scroll.scrollToItem(0)
+        }
+        LaunchedEffect(state.scrollToMessageId) {
+            val target = state.scrollToMessageId ?: return@LaunchedEffect
+            val index = grouped.indexOfFirst { it.message.id == target }
+            if (index >= 0) scroll.animateScrollToItem(index)
         }
         if (grouped.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -811,7 +821,9 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
             val wasRejected = msg.status == UiMessageStatus.Failed
             Text(
                 if (wasRejected) labels.failed else labels.pending,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier
+                    .testTag(if (wasRejected) "messageFailed" else "messagePending")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
                 color = if (wasRejected) MaterialTheme.colorScheme.error else p.muted,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
@@ -877,6 +889,7 @@ private fun MessageComposer(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 34.dp, max = 120.dp)
+                        .testTag("composerField")
                         .padding(horizontal = 6.dp)
                         .onPreviewKeyEvent {
                             if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
@@ -908,6 +921,7 @@ private fun MessageComposer(
                         size = 34.dp,
                         glyphSize = 16.dp,
                         tooltip = labels.send,
+                        modifier = Modifier.testTag("composerSend"),
                     )
                 } else {
                     DesktopIconButton(

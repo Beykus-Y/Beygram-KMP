@@ -36,25 +36,29 @@ class ChatVoiceNativeTest {
             fun time() = onNodeWithTag("chatVoiceClock",useUnmergedTree = true)
                 .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
             setContent { App(fixture) }
-            onNodeWithText("Voice fixture").performClick()
-            onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+            onNodeWithTag("chatListRow-22").performClick()
+            onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
             runOnIdle { assertEquals(0,fixture.requests) }
-            onNodeWithContentDescription("Play voice note").performClick()
+            onNodeWithContentDescription("Воспроизвести голосовое сообщение").performClick()
             waitUntil(timeoutMillis = 12_000) {
                 onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() ||
-                    onAllNodesWithText("Could not play this voice note.").fetchSemanticsNodes().isNotEmpty()
+                    onAllNodesWithText("Не удалось воспроизвести это голосовое сообщение.").fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithText("Could not play this voice note.").assertDoesNotExist()
+            onNodeWithText("Не удалось воспроизвести это голосовое сообщение.").assertDoesNotExist()
             assertTrue(time() != "0:00 / 0:05")
-            onNodeWithContentDescription("Pause voice note").performClick()
+            onNodeWithContentDescription("Пауза голосового сообщения").performClick()
+            waitForIdle()
+            // The pause control switches to Resume and the clock freezes (no real-time sleep needed).
+            onNodeWithContentDescription("Продолжить голосовое сообщение").assertIsDisplayed()
             val paused = time()
-            Thread.sleep(1100)
+            mainClock.advanceTimeBy(1_100)
+            waitForIdle()
             assertEquals(paused,time())
-            onNodeWithContentDescription("Resume voice note").performClick()
+            onNodeWithContentDescription("Продолжить голосовое сообщение").performClick()
             waitUntil(timeoutMillis = 10_000) { time() != paused }
-            onNodeWithContentDescription("Музыка").performClick()
-            onNodeWithContentDescription("Назад к BeyGram").performClick()
-            onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+            onNodeWithTag("musicNavButton").performClick()
+            onNodeWithTag("musicBackToChats").performClick()
+            onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
             runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
         }
@@ -63,7 +67,7 @@ class ChatVoiceNativeTest {
     @Test fun paginationAndRealReadMarkerDriveWorkspace() = runDesktopComposeUiTest(1120,720) {
         val fixture = VoiceFixtureTelegram()
         setContent { App(fixture) }
-        onNodeWithText("Voice fixture").performClick()
+        onNodeWithTag("chatListRow-22").performClick()
         onNodeWithContentDescription("Прочитано").assertIsDisplayed()
         onNodeWithContentDescription("Отправлено").assertIsDisplayed()
         onNodeWithText("Загрузить старые сообщения").performClick()

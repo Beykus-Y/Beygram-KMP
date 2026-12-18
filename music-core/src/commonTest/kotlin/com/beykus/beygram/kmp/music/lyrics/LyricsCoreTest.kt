@@ -123,21 +123,21 @@ class LyricsCoreTest {
                     )
                     if (format == "LRC") {
                         respond(
-                            """{"result":{"downloadUrl":"https://cdn.example.test/lyrics.lrc","major":{"name":"Label"}}}""",
+                            """{"result":{"downloadUrl":"https://cdn.music.yandex.net/lyrics.lrc","major":{"name":"Label"}}}""",
                             headers = headersOf(HttpHeaders.ContentType, "application/json"),
                         )
                     } else {
                         respond(
-                            """{"result":{"downloadUrl":"https://cdn.example.test/lyrics.txt"}}""",
+                            """{"result":{"downloadUrl":"https://cdn.music.yandex.net/lyrics.txt"}}""",
                             headers = headersOf(HttpHeaders.ContentType, "application/json"),
                         )
                     }
                 }
-                request.url.host == "cdn.example.test" && request.url.encodedPath == "/lyrics.lrc" -> {
+                request.url.host == "cdn.music.yandex.net" && request.url.encodedPath == "/lyrics.lrc" -> {
                     assertNull(request.headers[HttpHeaders.Authorization])
                     respond("[00:01.00]Hello\n[00:02.50]World")
                 }
-                request.url.host == "cdn.example.test" && request.url.encodedPath == "/lyrics.txt" -> {
+                request.url.host == "cdn.music.yandex.net" && request.url.encodedPath == "/lyrics.txt" -> {
                     assertNull(request.headers[HttpHeaders.Authorization])
                     respond("Plain line one\nPlain line two")
                 }
@@ -167,7 +167,7 @@ class LyricsCoreTest {
                         respond("", HttpStatusCode.NotFound)
                     request.url.encodedPath == "/tracks/123/lyrics" &&
                         request.url.parameters["format"] == "TEXT" ->
-                        respond("""{"result":{"downloadUrl":"https://cdn.example.test/lyrics.txt"}}""")
+                        respond("""{"result":{"downloadUrl":"https://cdn.music.yandex.net/lyrics.txt"}}""")
                     request.url.encodedPath == "/lyrics.txt" -> respond("Plain line one\nPlain line two")
                     else -> error("Unexpected request ${request.url}")
                 }
@@ -405,6 +405,126 @@ class LyricsCoreTest {
         assertEquals(2, calls)
         assertEquals(LyricsLoadState.NotFound, repository.load(track))
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun yandexLyricsRefreshesTokenOn401AndRetriesWithFreshToken() = runTest {
+        var refreshCalls = 0
+        val seenAuth = mutableListOf<String?>()
+        val engine = MockEngine { request ->
+            seenAuth += request.headers[HttpHeaders.Authorization]
+            when (request.url.encodedPath) {
+                "/tracks/555/lyrics" -> if (request.headers[HttpHeaders.Authorization] == "OAuth new-token") {
+                    respond(
+                        """{"result":{"downloadUrl":"https://cdn.music.yandex.net/lyrics.lrc"}}""",
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                } else {
+                    respond("", HttpStatusCode.Unauthorized)
+                }
+                "/lyrics.lrc" -> respond("[00:01.00]Refreshed line")
+                else -> error("Unexpected request ${request.url}")
+            }
+        }
+        val transport = MusicTransport(engine)
+        try {
+            val provider = YandexLyricsProvider(
+                transport = transport,
+                token = { "old-token" },
+                signKey = { "sign-key" },
+                clock = { 1_000_000L },
+                refreshToken = { refreshCalls++; "new-token" },
+            )
+            val result = provider.fetch(LyricsTrack("Song", "Artist", provider = Provider.YANDEX, providerId = "555"))
+            val found = assertIs<LyricsFetchResult.Found>(result)
+            assertTrue(found.document.isSynced)
+            assertEquals("Refreshed line", found.document.lines.single().text)
+            assertEquals(1, refreshCalls)
+            assertTrue(seenAuth.contains("OAuth new-token"))
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun yandexLyricsFollows302RedirectOnlyToYandexHttps() = runTest {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/tracks/777/lyrics" -> respond(
+                    """{"result":{"downloadUrl":"https://cdn.music.yandex.net/redirect"}}""",
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/redirect" -> respond(
+                    "",
+                    HttpStatusCode.Found,
+                    headersOf(HttpHeaders.Location, "https://cdn.music.yandex.net/final.lrc"),
+                )
+                "/final.lrc" -> respond("[00:02.00]Redirected line")
+                else -> error("Unexpected request ${request.url}")
+            }
+        }
+        val transport = MusicTransport(engine)
+        try {
+            val provider = YandexLyricsProvider(
+                transport = transport,
+                token = { "token" },
+                signKey = { "sign-key" },
+                clock = { 1_000_000L },
+            )
+            val result = provider.fetch(LyricsTrack("Song", "Artist", provider = Provider.YANDEX, providerId = "777"))
+            val found = assertIs<LyricsFetchResult.Found>(result)
+            assertEquals("Redirected line", found.document.lines.single().text)
+            assertTrue("/final.lrc" in paths)
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun yandexLyricsRejectsHttpOrForeignDownloadLinks() = runTest {
+        for (link in listOf("http://cdn.music.yandex.net/lyrics.lrc", "https://evil.example/lyrics.lrc")) {
+            val engine = MockEngine { request ->
+                if (request.url.encodedPath == "/tracks/888/lyrics") {
+                    respond(
+                        """{"result":{"downloadUrl":"$link"}}""",
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                } else {
+                    error("Download link must be rejected before any request: ${request.url}")
+                }
+            }
+            val transport = MusicTransport(engine)
+            try {
+                val provider = YandexLyricsProvider(
+                    transport = transport,
+                    token = { "token-1" },
+                    signKey = { "sign-key" },
+                    clock = { 1_000_000L },
+                )
+                val result = provider.fetch(LyricsTrack("Song", "Artist", provider = Provider.YANDEX, providerId = "888"))
+                assertIs<LyricsFetchResult.Error>(result)
+            } finally {
+                transport.close()
+            }
+        }
+    }
+
+    @Test
+    fun lyricsCacheClearAlsoRemovesDiskEntriesAndStaysConsistent() {
+        val disk = FakeDiskStorage()
+        val cache = LyricsCache(disk = disk, now = { 1_000L })
+        val document = LyricsDocument(
+            mode = LyricsMode.Plain,
+            lines = listOf(LyricsLine(null, "line")),
+            plainText = "line",
+        )
+        cache.put("key", LyricsFetchResult.Found(document), 1_000L)
+        assertEquals(1, disk.values.size)
+        cache.clear()
+        assertTrue(disk.values.isEmpty(), "clear() must also drop persisted lyrics entries")
+        assertEquals(null, cache.get("key", 1_000L))
     }
 
     private class FakeDiskStorage : LyricsDiskStorage {

@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.ContentScale
 import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
 import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
@@ -54,10 +55,10 @@ import kotlinx.coroutines.launch
 enum class UiProfileKind { Person, Bot, Group, Channel, Secret }
 
 enum class UiSharedMediaTab(val label: String) {
-    Media("Media"),
-    Files("Files"),
-    Music("Music"),
-    Links("Links"),
+    Media("Медиа"),
+    Files("Файлы"),
+    Music("Музыка"),
+    Links("Ссылки"),
 }
 
 data class UiProfileMember(
@@ -433,7 +434,7 @@ private fun ProfileActionTile(
                     onClick = onClick,
                 )
                 .pointerHoverIcon(PointerIcon.Hand)
-                .semantics { contentDescription = "$label action" },
+                .semantics { contentDescription = label },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -538,6 +539,7 @@ private fun MediaCountsBlock(
                         onClickLabel = mediaLabel(tab),
                     ) { onOpen(tab) }
                     .pointerHoverIcon(PointerIcon.Hand)
+                    .testTag("profileMediaTab-${tab.name}")
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -630,7 +632,8 @@ private fun MediaTile(item: UiSharedMediaItem, onItemClick: (UiSharedMediaItem) 
             if (ref != null && ref.allowed && loader != null) loader.load(ref).collect { value = it }
         }.value
     }.let { (it as? UiMediaState.Cached)?.image }
-    val seed = ((item.messageId.hashCode().let { if (it < 0) -it else it }) + item.title.length) % flatMediaTiles.size
+    // Long arithmetic avoids Int overflow when the hash is near Int.MAX_VALUE (and handles Int.MIN_VALUE).
+    val seed = (((item.messageId.hashCode().toLong() and 0x7fffffffL) + item.title.length.toLong()) % flatMediaTiles.size).toInt()
     val shape = RoundedCornerShape(8.dp)
     val interaction = remember(item.messageId) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -648,7 +651,8 @@ private fun MediaTile(item: UiSharedMediaItem, onItemClick: (UiSharedMediaItem) 
                 onClickLabel = item.title,
             ) { onItemClick(item) }
             .pointerHoverIcon(PointerIcon.Hand)
-            .semantics { contentDescription = item.title },
+            .semantics { contentDescription = item.title }
+            .testTag("profileMediaTile-${item.messageId}"),
     ) {
         if (bitmap != null) {
             Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

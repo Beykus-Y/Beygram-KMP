@@ -78,6 +78,9 @@ data class UiVideoNoteLabels(
 /** Decodes TDLib's tiny JPEG minithumbnail bytes safely. */
 expect suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap?
 
+/** True only where a real video decoder surface exists (Android MediaPlayer today). */
+expect fun videoNotePlaybackSupported(): Boolean
+
 /**
  * Platform-specific circular video playback surface.
  * - Android: `TextureView` with oval outline clip + `MediaPlayer`.

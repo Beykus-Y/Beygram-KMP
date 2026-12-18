@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,11 +140,11 @@ fun MessageContextMenu(
             }
             HorizontalDivider()
         }
-        if (canReply) MenuAction("Reply", onAction, UiMessageAction.Reply)
-        if (canCopy) MenuAction("Copy", onAction, UiMessageAction.Copy)
-        if (canEdit) MenuAction("Edit", onAction, UiMessageAction.Edit)
-        if (canForward) MenuAction("Forward", onAction, UiMessageAction.Forward)
-        if (canDelete) MenuAction("Delete", onAction, UiMessageAction.Delete)
+        if (canReply) MenuAction("Ответить", onAction, UiMessageAction.Reply)
+        if (canCopy) MenuAction("Копировать", onAction, UiMessageAction.Copy)
+        if (canEdit) MenuAction("Изменить", onAction, UiMessageAction.Edit)
+        if (canForward) MenuAction("Переслать", onAction, UiMessageAction.Forward)
+        if (canDelete) MenuAction("Удалить", onAction, UiMessageAction.Delete)
     }
 }
 
@@ -222,7 +223,7 @@ fun MessageReplyEditBar(
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                if (preview.isEdit) "Editing" else preview.title.ifBlank { "Reply" },
+                if (preview.isEdit) "Редактирование" else preview.title.ifBlank { "Ответ" },
                 color = p.accentInk,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
@@ -237,7 +238,7 @@ fun MessageReplyEditBar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = onCancel) { Text("Cancel", color = p.accent) }
+        TextButton(onClick = onCancel) { Text("Отмена", color = p.accent) }
     }
 }
 
@@ -248,7 +249,7 @@ fun ForwardChatDialog(
     onForward: (Long) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    title: String = "Forward to",
+    title: String = "Переслать в",
 ) {
     val p = workspacePalette.current
     var query by remember { mutableStateOf("") }
@@ -264,9 +265,11 @@ fun ForwardChatDialog(
     ) {
         Surface(
             modifier = modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth(0.92f)
                 .heightIn(max = 520.dp)
-                .padding(vertical = 24.dp),
+                .padding(vertical = 24.dp)
+                .testTag("forwardChatDialog"),
             shape = RoundedCornerShape(22.dp),
             color = p.surface,
             tonalElevation = 2.dp,
@@ -279,12 +282,12 @@ fun ForwardChatDialog(
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Search chats") },
+                    label = { Text("Поиск чатов") },
                     shape = RoundedCornerShape(14.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 if (filtered.isEmpty()) {
-                    Text("No chats", modifier = Modifier.padding(12.dp), color = p.muted)
+                    Text("Чатов нет", modifier = Modifier.padding(12.dp), color = p.muted)
                 } else {
                     LazyColumn(Modifier.weight(1f, fill = false)) {
                         items(filtered, key = { it.chatId }) { target ->
@@ -309,7 +312,7 @@ fun ForwardChatDialog(
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Cancel", color = p.accent) }
+                    TextButton(onClick = onDismiss) { Text("Отмена", color = p.accent) }
                 }
             }
         }
