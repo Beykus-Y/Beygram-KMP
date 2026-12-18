@@ -1,6 +1,9 @@
 package com.beykus.beygram.kmp.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -11,7 +14,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 enum class BeyGramThemeMode { System, Light, Dark, Amoled }
-enum class BeyGramStyle { Material, LiquidGlass }
+enum class BeyGramStyle { Material, LiquidGlass, MaterialClassic }
 
 @Immutable
 data class WorkspacePalette(
@@ -56,7 +59,14 @@ fun BeyGramTheme(
         background = p.background, onBackground = p.text, surface = p.surface,
         onSurface = p.text, surfaceVariant = p.soft, onSurfaceVariant = p.muted,
         outlineVariant = p.line)
+    val shapes = when (style) {
+        BeyGramStyle.MaterialClassic -> Shapes(RoundedCornerShape(4.dp), RoundedCornerShape(6.dp),
+            RoundedCornerShape(8.dp), RoundedCornerShape(10.dp), RoundedCornerShape(12.dp))
+        BeyGramStyle.Material -> Shapes()
+        BeyGramStyle.LiquidGlass -> Shapes(RoundedCornerShape(8.dp), RoundedCornerShape(12.dp),
+            RoundedCornerShape(18.dp), RoundedCornerShape(22.dp), RoundedCornerShape(26.dp))
+    }
     CompositionLocalProvider(workspacePalette provides p, workspaceStyle provides style) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(colorScheme = scheme, shapes = shapes, content = content)
     }
 }
