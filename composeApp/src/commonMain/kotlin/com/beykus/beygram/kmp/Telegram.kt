@@ -12,6 +12,13 @@ import kotlinx.coroutines.launch
 
 enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupported, Closed }
 data class ChatRow(val id: Long, val title: String, val avatar: ChatMediaRef? = null)
+/** Signed-in user profile shown in the desktop navigation drawer. */
+data class SelfProfile(
+    val name: String,
+    val username: String = "",
+    val phone: String = "",
+    val avatar: ChatMediaRef? = null,
+)
 /** Sent means TDLib accepted the message on the server, not delivery or read by the recipient. */
 enum class TextStatus { Sent, Pending, Failed }
 data class TextRow(
@@ -45,6 +52,8 @@ interface Telegram : AutoCloseable {
     suspend fun configure(apiId: Int, apiHash: String)
     suspend fun authenticate(step: LoginStep, value: String)
     suspend fun chats(): List<ChatRow>
+    /** Signed-in account profile for the desktop side drawer; null when the gateway cannot provide it. */
+    suspend fun selfProfile(): SelfProfile? = null
     suspend fun open(chat: Long)
     suspend fun history(chat: Long): List<TextRow>
     val supportsOlderHistory: Boolean get() = false

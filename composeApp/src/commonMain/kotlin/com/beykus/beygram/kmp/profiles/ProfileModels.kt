@@ -82,6 +82,9 @@ data class SharedMediaPage(
  * Everything here comes from TDLib; raw TDLib objects stay inside the adapter.
  */
 interface ProfileGateway {
+    /** Loads the signed-in user's own profile (TDLib getMe). */
+    suspend fun selfProfile(): ProfileInfo? = null
+
     /** Loads user, basic group or supergroup profile with full info and a member preview for groups. */
     suspend fun chatProfile(chatId: Long): ProfileInfo
 

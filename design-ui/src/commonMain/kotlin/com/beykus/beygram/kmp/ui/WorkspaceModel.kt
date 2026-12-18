@@ -88,6 +88,10 @@ data class ChatWorkspaceHooks(
     val messageFooterSlot: (@Composable (UiMessage) -> Unit)? = null,
     val composerTopSlot: (@Composable () -> Unit)? = null,
     val voiceRecorderSlot: (@Composable () -> Unit)? = null,
+    /** True while the inline voice recorder replaces the composer contents. */
+    val composerVoiceActive: Boolean = false,
+    val composerVoiceError: String? = null,
+    val onClearComposerVoiceError: (() -> Unit)? = null,
     val draftOverride: Pair<Long, String>? = null,
     val onConsumeDraftOverride: (() -> Unit)? = null,
     /** Desktop-only vertical folder rail rendered in the 68dp left rail. */

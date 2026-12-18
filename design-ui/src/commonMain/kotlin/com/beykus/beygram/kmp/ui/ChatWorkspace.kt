@@ -674,7 +674,6 @@ private fun ThreadPane(
             }
         }
         hooks.composerTopSlot?.invoke()
-        hooks.voiceRecorderSlot?.invoke()
         MessageComposer(
             draft = draft,
             onDraftChange = edit,
@@ -684,6 +683,10 @@ private fun ThreadPane(
             attach = attach,
             startVoice = startVoice,
             send = send,
+            voiceActive = hooks.composerVoiceActive,
+            voiceSlot = hooks.voiceRecorderSlot,
+            voiceError = hooks.composerVoiceError,
+            onClearVoiceError = hooks.onClearComposerVoiceError,
         )
     }
 }
@@ -736,8 +739,11 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
             .padding(horizontal = 11.dp, vertical = 6.dp),
     ) {
         val handledCustom = hooks.messageCustomMedia?.invoke(msg) ?: false
-        if (!handledCustom) msg.media?.let { WorkspaceMediaBubble(it) }
+        val media = msg.media
+        if (!handledCustom && media != null) WorkspaceMediaBubble(media)
         val showText = msg.text.isNotBlank() && (!handledCustom || msg.text != "[Media]")
+        val hasAttachment = media != null || handledCustom
+        if (hasAttachment && showText) Spacer(Modifier.height(4.dp))
         val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom
         val inlineMeta = showText && !hasExtra && msg.media == null && !msg.text.contains('\n') && msg.text.length <= 46
         if (inlineMeta) {
@@ -759,6 +765,27 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                     color = p.text,
                     fontSize = 14.sp,
                     lineHeight = 19.sp,
+                )
+            }
+        }
+        // Stickers, unsupported message types and still-loading custom media arrive without text or a
+        // standard media summary; render a compact fallback so the bubble never collapses to an empty box.
+        if (!hasAttachment && !showText) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DesktopGlyphIcon(
+                    glyph = DesktopGlyph.File,
+                    tint = p.muted,
+                    modifier = Modifier.size(16.dp),
+                    strokeScale = 1f,
+                )
+                Text(
+                    text = "Вложение",
+                    color = p.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
                 )
             }
         }
@@ -797,82 +824,111 @@ private fun MessageComposer(
     attach: (() -> Unit)?,
     startVoice: (() -> Unit)?,
     send: () -> Unit,
+    voiceActive: Boolean = false,
+    voiceSlot: (@Composable () -> Unit)? = null,
+    voiceError: String? = null,
+    onClearVoiceError: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
     Column(Modifier.fillMaxWidth().background(p.panel)) {
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = DesktopMetrics.composerMinHeight).padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (attach != null) {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Paperclip,
-                    contentDescription = "Прикрепить файл",
-                    onClick = attach,
-                    enabled = enabled,
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tooltip = "Прикрепить файл",
-                )
-            } else {
-                Spacer(Modifier.width(4.dp))
+        if (voiceActive && voiceSlot != null) {
+            // Recording replaces the composer contents in place inside the same panel.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = DesktopMetrics.composerMinHeight)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                voiceSlot()
             }
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                enabled = enabled,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 34.dp, max = 120.dp)
-                    .padding(horizontal = 6.dp)
-                    .onPreviewKeyEvent {
-                        if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
-                            (it.isCtrlPressed || it.isMetaPressed) && canSubmit(draft, enabled)
-                        ) {
-                            send(); true
-                        } else false
-                    },
-                textStyle = TextStyle(color = p.text, fontSize = 14.sp, lineHeight = 19.sp),
-                cursorBrush = SolidColor(p.accent),
-                maxLines = 5,
-                decorationBox = { innerTextField ->
-                    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) {
-                            Text(labels.message, color = p.muted, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 1)
-                        }
-                        innerTextField()
-                    }
-                },
-            )
-            Spacer(Modifier.width(2.dp))
-            if (draft.isNotEmpty()) {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Send,
-                    contentDescription = labels.send,
-                    onClick = send,
-                    enabled = canSubmit(draft, enabled),
-                    filled = true,
-                    size = 34.dp,
-                    glyphSize = 16.dp,
-                    tooltip = labels.send,
-                )
-            } else {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Mic,
-                    contentDescription = "Голосовое сообщение",
-                    onClick = { startVoice?.invoke() },
+        } else {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = DesktopMetrics.composerMinHeight).padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (attach != null) {
+                    DesktopIconButton(
+                        glyph = DesktopGlyph.Paperclip,
+                        contentDescription = "Прикрепить файл",
+                        onClick = attach,
+                        enabled = enabled,
+                        size = 36.dp,
+                        glyphSize = 18.dp,
+                        tooltip = "Прикрепить файл",
+                    )
+                } else {
+                    Spacer(Modifier.width(4.dp))
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
                     enabled = enabled,
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tooltip = "Голосовое сообщение",
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 34.dp, max = 120.dp)
+                        .padding(horizontal = 6.dp)
+                        .onPreviewKeyEvent {
+                            if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
+                                (it.isCtrlPressed || it.isMetaPressed) && canSubmit(draft, enabled)
+                            ) {
+                                send(); true
+                            } else false
+                        },
+                    textStyle = TextStyle(color = p.text, fontSize = 14.sp, lineHeight = 19.sp),
+                    cursorBrush = SolidColor(p.accent),
+                    maxLines = 5,
+                    decorationBox = { innerTextField ->
+                        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
+                            if (draft.isEmpty()) {
+                                Text(labels.message, color = p.muted, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 1)
+                            }
+                            innerTextField()
+                        }
+                    },
                 )
+                Spacer(Modifier.width(2.dp))
+                if (draft.isNotEmpty()) {
+                    DesktopIconButton(
+                        glyph = DesktopGlyph.Send,
+                        contentDescription = labels.send,
+                        onClick = send,
+                        enabled = canSubmit(draft, enabled),
+                        filled = true,
+                        size = 34.dp,
+                        glyphSize = 16.dp,
+                        tooltip = labels.send,
+                    )
+                } else {
+                    DesktopIconButton(
+                        glyph = DesktopGlyph.Mic,
+                        contentDescription = "Голосовое сообщение",
+                        onClick = { startVoice?.invoke() },
+                        enabled = enabled,
+                        size = 36.dp,
+                        glyphSize = 18.dp,
+                        tooltip = "Голосовое сообщение",
+                    )
+                }
             }
         }
         if (failed) {
             Text(
                 labels.failedSend,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            )
+        }
+        if (!voiceActive && !voiceError.isNullOrBlank()) {
+            Text(
+                voiceError,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)

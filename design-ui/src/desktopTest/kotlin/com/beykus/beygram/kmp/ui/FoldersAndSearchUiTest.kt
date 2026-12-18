@@ -3,13 +3,17 @@ package com.beykus.beygram.kmp.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ui.folders.FolderTabsBar
 import com.beykus.beygram.kmp.ui.folders.UiChatFolderTab
@@ -136,5 +140,95 @@ class FoldersAndSearchUiTest {
         onNodeWithText("All").performClick()
         onAllNodesWithText("Design Team")[0].performClick()
         runOnIdle { assertEquals(2L, openedChat) }
+    }
+
+    @Test
+    fun searchFieldEnterSubmitsSearchAndEscClearsThenCloses() = runDesktopComposeUiTest(460, 760) {
+        var state by mutableStateOf(
+            UiGlobalSearchState(
+                query = "design",
+                chats = listOf(UiSearchChatResult(2L, "Design Team", isGroup = true)),
+            )
+        )
+        var submitted = 0
+        var closed = 0
+        setContent {
+            BeyGramTheme {
+                GlobalSearchPane(
+                    state = state,
+                    actions = UiGlobalSearchActions(
+                        onQueryChange = { q -> state = state.copy(query = q) },
+                        onSelectCategory = {},
+                        onFilterChange = {},
+                        onToggleFiltersExpanded = {},
+                        onOpenChat = {},
+                        onOpenMessage = { _, _ -> },
+                        onOpenPublicChat = {},
+                        onLoadMoreChats = {},
+                        onLoadMoreMessages = {},
+                        onRetryChats = {},
+                        onRetryPublic = {},
+                        onRetryMessages = {},
+                        onSubmitSearch = { submitted++ },
+                        onClose = { closed++ },
+                    ),
+                )
+            }
+        }
+        onNodeWithTag("globalSearchField").performTextInput("!")
+        onNodeWithTag("globalSearchField").performKeyInput { pressKey(Key.Enter) }
+        runOnIdle { assertEquals(1, submitted) }
+
+        // First Esc clears the query once it is non-empty.
+        onNodeWithTag("globalSearchField").performKeyInput { pressKey(Key.Escape) }
+        runOnIdle { assertEquals("", state.query) }
+        // Second Esc on an empty field closes search.
+        onNodeWithTag("globalSearchField").performKeyInput { pressKey(Key.Escape) }
+        runOnIdle { assertEquals(1, closed) }
+    }
+
+    @Test
+    fun searchFieldEnterOpensFirstResultWhenNoSubmitHandlerIsProvided() = runDesktopComposeUiTest(460, 760) {
+        var openedChat: Long? = null
+        var openedMessage: Pair<Long, Long>? = null
+        var state by mutableStateOf(
+            UiGlobalSearchState(
+                query = "design",
+                chats = listOf(UiSearchChatResult(2L, "Design Team", isGroup = true)),
+                messages = listOf(
+                    UiSearchMessageResult(
+                        chatId = 9L, messageId = 99L, chatTitle = "Other",
+                        senderName = "Alice", preview = "Hello design", mediaLabel = null,
+                    ),
+                ),
+            )
+        )
+        setContent {
+            BeyGramTheme {
+                GlobalSearchPane(
+                    state = state,
+                    actions = UiGlobalSearchActions(
+                        onQueryChange = { q -> state = state.copy(query = q) },
+                        onSelectCategory = {},
+                        onFilterChange = {},
+                        onToggleFiltersExpanded = {},
+                        onOpenChat = { openedChat = it.id },
+                        onOpenMessage = { cid, mid -> openedMessage = cid to mid },
+                        onOpenPublicChat = {},
+                        onLoadMoreChats = {},
+                        onLoadMoreMessages = {},
+                        onRetryChats = {},
+                        onRetryPublic = {},
+                        onRetryMessages = {},
+                    ),
+                )
+            }
+        }
+        onNodeWithTag("globalSearchField").performTextInput("!")
+        onNodeWithTag("globalSearchField").performKeyInput { pressKey(Key.Enter) }
+        runOnIdle {
+            assertEquals(2L, openedChat)
+            assertEquals(null, openedMessage)
+        }
     }
 }

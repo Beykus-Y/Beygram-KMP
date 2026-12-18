@@ -37,24 +37,24 @@ class ChatVoiceNativeTest {
                 .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
             setContent { App(fixture) }
             onNodeWithText("Voice fixture").performClick()
-            onNodeWithText("Play voice note").assertIsDisplayed()
+            onNodeWithContentDescription("Play voice note").assertIsDisplayed()
             runOnIdle { assertEquals(0,fixture.requests) }
-            onNodeWithText("Play voice note").performClick()
+            onNodeWithContentDescription("Play voice note").performClick()
             waitUntil(timeoutMillis = 12_000) {
                 onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() ||
                     onAllNodesWithText("Could not play this voice note.").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("Could not play this voice note.").assertDoesNotExist()
             assertTrue(time() != "0:00 / 0:05")
-            onNodeWithText("Pause voice note").performClick()
+            onNodeWithContentDescription("Pause voice note").performClick()
             val paused = time()
             Thread.sleep(1100)
             assertEquals(paused,time())
-            onNodeWithText("Resume voice note").performClick()
+            onNodeWithContentDescription("Resume voice note").performClick()
             waitUntil(timeoutMillis = 10_000) { time() != paused }
             onNodeWithContentDescription("Музыка").performClick()
             onNodeWithContentDescription("Назад к BeyGram").performClick()
-            onNodeWithText("Play voice note").assertIsDisplayed()
+            onNodeWithContentDescription("Play voice note").assertIsDisplayed()
             runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
         }

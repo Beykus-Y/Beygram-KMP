@@ -352,6 +352,44 @@ fun GlobalSearchWorkspaceHost(
         onRetryChats = { session.chatsRetryVersion++ },
         onRetryPublic = { session.publicRetryVersion++ },
         onRetryMessages = { session.messagesRetryVersion++ },
+        onSubmitSearch = {
+            val raw = session.query
+            val submitted = raw.trim()
+            if (submitted.isNotBlank()) {
+                scope.launch {
+                    val parsed = parseGlobalSearchQuery(raw)
+                    val reqGen = session.generation
+                    fun stillCurrent() = session.query.trim() == submitted && session.generation == reqGen
+                    if (!stillCurrent()) return@launch
+                    val cached = if (parsed.publicText.isNotBlank()) recentChats.firstOrNull {
+                        it.title.contains(parsed.publicText, ignoreCase = true)
+                    } else null
+                    val chat = cached ?: if (parsed.publicText.isNotBlank()) {
+                        gateway.searchGlobalChats(parsed.publicText, 10).getOrNull()?.items?.firstOrNull()
+                    } else null
+                    if (!stillCurrent()) return@launch
+                    if (chat != null) {
+                        session.chats = mergeGlobalChatResults(listOfNotNull(cached), listOf(chat))
+                        onOpenChat(chat)
+                        return@launch
+                    }
+                    val messagePage = gateway.searchGlobalMessages(submitted, offset = "", filter = session.filter, limit = 10).getOrNull()
+                    if (!stillCurrent()) return@launch
+                    if (messagePage != null) {
+                        val firstMessage = messagePage.messages.firstOrNull()
+                        if (firstMessage != null) {
+                            session.messageHits = messagePage.messages
+                            session.messageChats = messagePage.chats
+                            session.messagesNextOffset = messagePage.nextOffset
+                            onOpenMessage(firstMessage.chatId, firstMessage.messageId)
+                            return@launch
+                        }
+                    }
+                    val publicChat = gateway.searchGlobalPublicChats(submitted).getOrNull()?.items?.firstOrNull()
+                    if (publicChat != null && stillCurrent()) onOpenPublicChat(publicChat)
+                }
+            }
+        },
         onClose = onClose,
     )
 

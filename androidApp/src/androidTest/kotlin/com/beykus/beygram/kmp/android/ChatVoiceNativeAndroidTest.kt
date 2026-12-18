@@ -24,9 +24,9 @@ class ChatVoiceNativeAndroidTest {
             .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
         setContent { App(fixture) }
         onNodeWithText("Native voice fixture").performClick()
-        onNodeWithText("Play voice note").assertIsDisplayed()
+        onNodeWithContentDescription("Play voice note").assertIsDisplayed()
         runOnIdle { check(fixture.requests == 0) }
-        onNodeWithText("Play voice note").performClick()
+        onNodeWithContentDescription("Play voice note").performClick()
         waitUntil(12_000) { onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() }
         val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
         try {
@@ -34,15 +34,15 @@ class ChatVoiceNativeAndroidTest {
                 check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
             }
         } finally { screen.recycle() }
-        onNodeWithText("Pause voice note").performClick()
+        onNodeWithContentDescription("Pause voice note").performClick()
         val paused = time()
         Thread.sleep(1100)
         check(time() == paused)
-        onNodeWithText("Resume voice note").performClick()
+        onNodeWithContentDescription("Resume voice note").performClick()
         waitUntil(10_000) { time() != paused }
-        onNodeWithText("Back").performClick()
+        onNodeWithContentDescription("Back").performClick()
         onNodeWithText("Native voice fixture").performClick()
-        onNodeWithText("Play voice note").assertIsDisplayed()
+        onNodeWithContentDescription("Play voice note").assertIsDisplayed()
         onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
         runOnIdle { check(fixture.requests == 1); check(fixture.listened == 1) }
     }

@@ -89,6 +89,8 @@ data class UiGlobalSearchActions(
     val onRetryChats: () -> Unit = {},
     val onRetryPublic: () -> Unit = {},
     val onRetryMessages: () -> Unit = {},
+    /** Enter in the search field: run the search immediately and open the first result. */
+    val onSubmitSearch: (() -> Unit)? = null,
     val onClose: (() -> Unit)? = null,
 )
 

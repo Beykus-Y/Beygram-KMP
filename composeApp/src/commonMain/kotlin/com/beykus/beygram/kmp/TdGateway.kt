@@ -559,6 +559,14 @@ class TdGateway internal constructor(
         scopeMedia = ::profileMediaSummary,
     )
 
+    override suspend fun selfProfile(): SelfProfile? = try {
+        profiles().selfProfile()?.let { SelfProfile(it.title, it.username, it.phone, it.avatar) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     private fun profileAvatarRef(chatId: Long, file: File?): ChatMediaRef? {
         if (file == null || file.id <= 0) return null
         val size = maxOf(file.size, file.expectedSize).takeIf { it > 0 }
