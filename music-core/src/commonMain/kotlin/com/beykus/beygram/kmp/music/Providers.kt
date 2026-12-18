@@ -51,7 +51,7 @@ class MusicTransport(client: HttpClient) {
                     status == 408 || status == 429 || status in 500..599 -> Lookup.Retry(status, r.headers[HttpHeaders.RetryAfter])
                     status !in 200..299 -> Lookup.Invalid(status)
                     else -> {
-                        val max = 1_048_576
+                        val max = 512 * 1024
                         if ((r.contentLength() ?: 0) > max) return@execute Lookup.Invalid(status)
                         val data = ByteArray(max + 1)
                         val ch = r.bodyAsChannel()
@@ -95,7 +95,34 @@ class YandexMusic(private val net: MusicTransport, private val token: suspend ()
     }
 }
 
+/** The CDN URL is ephemeral, not a cache key or a loggable data class property. */
+class PlaybackStream(val url: String, val isHls: Boolean, val previewOnly: Boolean) {
+    override fun toString() = "PlaybackStream(isHls=$isHls, previewOnly=$previewOnly)"
+}
 class SoundCloud(private val net: MusicTransport, private val token: suspend () -> String?) : MusicCatalog {
+    suspend fun resolve(id: TrackId): Lookup<PlaybackStream> {
+        if (id.provider != Provider.SOUNDCLOUD || !Regex("(?:soundcloud:tracks:)?[0-9]+").matches(id.id)) return Lookup.Invalid(null)
+        val auth = token() ?: return Lookup.Unauthorized
+        val urn = "soundcloud:tracks:" + id.id.substringAfterLast(':')
+        val response = net.read("https://api.soundcloud.com/tracks/$urn/streams", emptyMap(), auth)
+        val parsed = response.convert { json ->
+            val o = json.obj()
+            listOf("hls_aac_160_url", "hls_aac_96_url", "preview_mp3_128_url").firstNotNullOfOrNull { field ->
+                val uri = o.str(field) ?: return@firstNotNullOfOrNull null
+                val u = Url(uri)
+                val allowed = listOf("soundcloud.cloud", "sndcdn.com").any { u.host == it || u.host.endsWith(".$it") }
+                if (u.protocol != URLProtocol.HTTPS || !allowed || u.user != null || u.password != null || u.port != 443)
+                    null else PlaybackStream(uri, field.startsWith("hls_"), field.startsWith("preview_"))
+            }
+        }
+        return when (parsed) {
+            is Lookup.Found -> parsed.value?.let { Lookup.Found(it) } ?: Lookup.Missing
+            is Lookup.Retry -> parsed
+            is Lookup.Invalid -> parsed
+            is Lookup.Missing -> parsed
+            is Lookup.Unauthorized -> parsed
+        }
+    }
     override suspend fun search(query: String): Lookup<List<Track>> {
         val q = query.trim()
         if (q.isEmpty()) return Lookup.Found(emptyList())
@@ -112,14 +139,19 @@ class SoundCloud(private val net: MusicTransport, private val token: suspend () 
     }
 }
 
-/** Already-sanitized metadata admitted by the *host's existing* external metadata policy.
- * Null means no HTTP request. The core neither changes toggles nor performs local recognition. */
-data class LyricsQuery(val track: String, val artist: String, val album: String?, val durationSeconds: Int?)
+private data class LyricsQuery(val track: String, val artist: String, val album: String?, val durationSeconds: Int?)
 data class Lyrics(val plain: String?, val synced: String?, val instrumental: Boolean)
-class LrcLib(private val net: MusicTransport) {
-    suspend fun lookup(permittedQuery: LyricsQuery?): Lookup<Lyrics> {
-        val q = permittedQuery ?: return Lookup.Unauthorized
-        if (q.track.isBlank() || q.artist.isBlank()) return Lookup.Invalid(null)
+data class LyricsIdentity(val title: String, val artist: String, val album: String?, val durationMs: Long,
+    val systemPrivate: Boolean, val protectedChat: Boolean?, val isMusic: Boolean, val restrictedCatalog: Boolean)
+
+/** Same external metadata rules as Android TrackIdentity: unknown/private/protected or no opt-in
+ * means no request. Restricted catalog is not an additional veto. ASR is not evaluated here. */
+class LrcLib(private val net: MusicTransport, private val externalLookupOptIn: () -> Boolean) {
+    suspend fun lookup(identity: LyricsIdentity): Lookup<Lyrics> {
+        if (!identity.isMusic || identity.systemPrivate || identity.protectedChat != false || !externalLookupOptIn()) return Lookup.Unauthorized
+        val q = LyricsQuery(identity.title.trim(), identity.artist.trim(), identity.album?.trim(),
+            (identity.durationMs / 1000L).takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt())
+        if (q.track.isBlank()) return Lookup.Invalid(null)
         val params = mutableMapOf("track_name" to q.track, "artist_name" to q.artist)
         q.album?.takeIf { it.isNotBlank() }?.let { params["album_name"] = it }
         q.durationSeconds?.takeIf { it > 0 }?.let { params["duration"] = it.toString() }
