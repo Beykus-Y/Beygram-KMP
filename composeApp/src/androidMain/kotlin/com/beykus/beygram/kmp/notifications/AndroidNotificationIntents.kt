@@ -71,14 +71,14 @@ object AndroidNotificationIntents {
             .putExtra(TOKEN, token)
 
     private fun verifiedShape(context: Context, intent: Intent?, open: Boolean): NotificationIntentRoute? {
-        if (intent?.action != if (open) OPEN_CHAT else DISMISS) return null
+        if (intent?.action != (if (open) OPEN_CHAT else DISMISS)) return null
         val message = intent ?: return null
         val route = NotificationIntentRoute(
             message.getLongExtra(CHAT_ID, 0), message.getIntExtra(GROUP_ID, 0),
             message.getIntExtra(MAX_ID, 0), message.getLongExtra(TOPIC, 0),
         )
         if (route.groupId <= 0 || route.maxId <= 0 || route.topicId !in 0..Int.MAX_VALUE.toLong()) return null
-        if (open && route.chatId == 0L || !open && (route.chatId != 0L || route.topicId != 0L)) return null
+        if ((open && route.chatId == 0L) || (!open && (route.chatId != 0L || route.topicId != 0L))) return null
         val token = message.getStringExtra(TOKEN)?.takeIf {
             it.length == 36 && it.all { c -> c in '0'..'9' || c in 'a'..'f' || c == '-' }
         } ?: return null

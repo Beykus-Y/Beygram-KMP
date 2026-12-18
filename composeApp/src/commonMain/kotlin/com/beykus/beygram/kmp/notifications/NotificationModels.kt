@@ -5,8 +5,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Decides what a notification may reveal. Secret chats hide their title and sender entirely;
- * chats with protected content keep their title but never show message text or the sender.
+ * Platforms consume the controller's redacted projection. Unknown metadata, secret or protected
+ * content, and notices opted out of previews cannot reveal their title, sender, or message body.
  */
 object NotificationPreviewPolicy {
     fun hideTitle(isSecret: Boolean, metadataReady: Boolean): Boolean = isSecret || !metadataReady

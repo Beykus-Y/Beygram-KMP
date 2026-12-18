@@ -113,11 +113,9 @@ internal class TdNotificationsController(
                         else groups[group.groupId] = group.copy(notices = notices)
                     }
                 }
-                is UpdateDeleteMessages -> if (!update.fromCache) {
-                    groups.entries.removeAll { (_, group) ->
-                        group.chatId == update.chatId && group.notices.any { it.messageId in update.messageIds }
-                    }
-                }
+                is UpdateDeleteMessages -> if (!update.fromCache) removeNoticesLocked(update.chatId, update.messageIds.toSet())
+                is UpdateMessageContent -> removeNoticesLocked(update.chatId, setOf(update.messageId))
+                is UpdateMessageEdited -> removeNoticesLocked(update.chatId, setOf(update.messageId))
                 else -> return
             }
             trimLocked()
@@ -155,6 +153,15 @@ internal class TdNotificationsController(
         )
     }
 
+    private fun removeNoticesLocked(chatId: Long, changed: Set<Long>) {
+        val affected = groups.values.filter { it.chatId == chatId }
+        for (group in affected) {
+            val remaining = group.notices.filterNot { it.messageId in changed }
+            if (remaining.isEmpty()) groups.remove(group.groupId)
+            else if (remaining.size != group.notices.size) groups[group.groupId] = group.copy(notices = remaining)
+        }
+    }
+
     private fun verifyAccount(epoch: Long) = scope.launch {
         val user = native { td.send(GetMe()) } ?: return@launch
         if (user.id <= 0L) return@launch
@@ -165,6 +172,11 @@ internal class TdNotificationsController(
             resolveLocked()
         }
         launchLookups(lookups)
+        // These are local TDLib options enabling bounded notification updates, not OS permission or posting.
+        for ((name, value) in listOf("notification_group_size_max" to 10L, "notification_group_count_max" to 25L)) {
+            if (!lock.withLock { currentLocked(epoch) }) return@launch
+            native { td.send(SetOption(name = name, value = OptionValueInteger(value = value))) }
+        }
         for ((key, notificationScope) in listOf(
             ScopeKey.Private to NotificationSettingsScopePrivateChats,
             ScopeKey.Group to NotificationSettingsScopeGroupChats,
