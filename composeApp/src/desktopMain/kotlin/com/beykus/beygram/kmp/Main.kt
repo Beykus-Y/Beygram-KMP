@@ -9,7 +9,9 @@ import java.nio.file.Path
 fun main(args: Array<String>) {
     val report = args.firstOrNull { it.startsWith("--smoke-report=") }?.substringAfter('=')
     val smoke = "--smoke" in args
+    val token = args.singleOrNull { it.startsWith("--ota-smoke-token=") }?.substringAfter('=')
     require(report == null || smoke)
+    require(token == null || (smoke && report != null && token.matches(Regex("[0-9a-f]{32}"))))
     var verifiedVersion: String? = null
     val dir = if (smoke) Files.createTempDirectory("beygram-kmp-smoke") else
         try { WindowsSession.resolveDefault() } catch (e: Exception) {
@@ -45,5 +47,13 @@ fun main(args: Array<String>) {
         try { runBlocking { withTimeout(15_000) { gateway.shutdown() } } }
         finally { lease?.close(); if (smoke) dir.toFile().deleteRecursively() }
     }
-    if (report != null) Files.writeString(Path.of(report), "window-visible; TDLib=" + checkNotNull(verifiedVersion))
+    if (report != null) {
+        Files.writeString(Path.of(report), "window-visible; TDLib=" + checkNotNull(verifiedVersion))
+        if (token != null) {
+            // No tag argument, inferred metadata or dev fallback: this value comes from the actual jpackage launcher.
+            val packageVersion = checkNotNull(System.getProperty("jpackage.app-version"))
+            val proof = Path.of(report).resolveSibling("ota-" + token + ".version")
+            Files.writeString(proof, token + "\n" + packageVersion + "\n", java.nio.file.StandardOpenOption.CREATE_NEW)
+        }
+    }
 }

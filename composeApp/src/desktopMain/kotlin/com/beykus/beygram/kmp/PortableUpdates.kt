@@ -17,7 +17,12 @@ internal const val WINDOWS_RELEASE_KEY_SPKI = ""
 internal object PortableUpdates {
     private const val ZIP_BUDGET=2L*1024*1024*1024
     private val filename=Regex("[A-Za-z0-9_@().+ ,$~-]{1,120}")
-    private val reserved=Regex("(?i)CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]")
+    private const val NOTICE="LICENSE-concentus-1.0.2.txt"
+    // The ASCII whitelist also excludes the documented superscript 1, 2 and 3 device aliases.
+    private val reserved=Regex("(?i)CON|PRN|AUX|NUL|CLOCK\\$|CONIN\\$|CONOUT\\$|COM[0-9]+|LPT[0-9]+")
+    fun allowedComponent(part:String):Boolean = filename.matches(part) && part!="." && part!=".." &&
+        !part.startsWith(" ") && !part.endsWith(" ") && !part.endsWith(".") &&
+        !reserved.matches(part.substringBefore('.').trimEnd(' ','.'))
     fun manifestHash(tag:String,size:Long,manifest:ByteArray,sig:ByteArray,publicKey:PublicKey):String {
         require(manifest.size in 1..1024 && sig.size==64)
         val verifier=Signature.getInstance("Ed25519"); verifier.initVerify(publicKey); verifier.update(manifest)
@@ -70,7 +75,7 @@ internal object PortableUpdates {
             .mapNotNull { System.getenv(it)?.takeIf(String::isNotBlank)?.let(Path::of)?.toAbsolutePath()?.normalize() }
         check(protected.none { root.startsWith(it) } && Files.isWritable(root.parent)) { "Move the complete portable app to a writable personal folder first." }
         check(plainDir(root.resolve("app")) && plainDir(root.resolve("runtime")))
-        check(Files.newDirectoryStream(root).use { entries -> entries.all { it.fileName.toString().lowercase(Locale.ROOT) in setOf("app","runtime","beygram-kmp.exe") } }) {
+        check(Files.newDirectoryStream(root).use { entries -> entries.all { it.fileName.toString().lowercase(Locale.ROOT) in setOf("app","runtime","beygram-kmp.exe") || (it.fileName.toString()==NOTICE && Files.isRegularFile(it,NOFOLLOW_LINKS)) } }) {
             "Unmanaged files are present in the app folder. Use a manual update; nothing was changed."
         }
         return root
@@ -91,10 +96,10 @@ internal object PortableUpdates {
                 require(mode==0 || mode==(if(e.isDirectory) 0x4000 else 0x8000))
                 val relative=raw.removePrefix("BeyGram-KMP/")
                 val pieces=relative.split('/')
-                require(relative.length<=220 && pieces.all { filename.matches(it) && it!="." && it!=".." &&
-                    !it.startsWith(" ") && !it.endsWith(" ") && !it.endsWith(".") && !reserved.matches(it.substringBefore('.')) })
+                require(relative.length<=220 && pieces.all(::allowedComponent))
                 require(names.add(relative.lowercase(Locale.ROOT)))
-                require(pieces.first() in setOf("app","runtime","BeyGram-KMP.exe"))
+                require(pieces.first() in setOf("app","runtime") || (pieces.size==1 && !e.isDirectory &&
+                    (relative=="BeyGram-KMP.exe" || (relative==NOTICE && e.size in 1..65536))))
                 val p=target.resolve(relative).normalize(); require(p.startsWith(target))
                 if(e.isDirectory) { Files.createDirectories(p); continue }
                 require(archive.canReadEntryData(e) && e.size in 0..(512L*1024*1024) && e.size<=ZIP_BUDGET-total)
@@ -114,11 +119,14 @@ internal object PortableUpdates {
         require(Files.isRegularFile(target.resolve("BeyGram-KMP.exe"),NOFOLLOW_LINKS) &&
             Files.isRegularFile(target.resolve("app/BeyGram-KMP.cfg"),NOFOLLOW_LINKS) &&
             Files.isRegularFile(target.resolve("runtime/bin/server/jvm.dll"),NOFOLLOW_LINKS))
+        if(names.any { it.startsWith("app/") && it.substringAfterLast('/').matches(Regex("concentus-1[.]0[.]2.*[.]jar")) })
+            require(Files.isRegularFile(target.resolve(NOTICE),NOFOLLOW_LINKS)) { "Decoder redistribution notice is missing." }
         Files.writeString(index,rows.sorted().joinToString(""),StandardOpenOption.CREATE_NEW)
     }
-    data class Staged(val root:Path,val transaction:Path,val indexHash:String)
+    data class Staged(val root:Path,val transaction:Path,val indexHash:String,val expectedVersion:String)
     fun stage(release:ReleaseCatalog.Release):Staged {
         check(WINDOWS_RELEASE_KEY_SPKI.isNotBlank()) { "Windows release trust is not configured in this build." }
+        check(ReleaseCatalog.newer(release.tag,System.getProperty("jpackage.app-version"))) { "Release must be newer than the running launcher." }
         val root=installRoot()
         fun bytes(asset:ReleaseCatalog.Asset?)=ByteArrayOutputStream().also { ReleaseCatalog.download(requireNotNull(asset),it) }.toByteArray()
         val zip=requireNotNull(release.zip)
@@ -134,7 +142,7 @@ internal object PortableUpdates {
             val indexHash=fileHash(index)
             requireNotNull(javaClass.getResourceAsStream("/updates/apply-portable.ps1")).use { Files.copy(it,txn.resolve("apply-portable.ps1")) }
             Files.delete(payload)
-            return Staged(root,txn,indexHash)
+            return Staged(root,txn,indexHash,release.tag.removePrefix("v"))
         } catch(t:Throwable) {
             // No installed directory is under this fresh transaction before handoff.
             Files.walk(txn).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.deleteIfExists(it) } } }
@@ -169,7 +177,7 @@ internal object PortableUpdates {
         require(Files.isRegularFile(ps,NOFOLLOW_LINKS))
         // Built-in, locally shipped helper, no downloaded code, elevation, execution-policy override or shell interpolation.
         val helper=ProcessBuilder(ps.toString(),"-NoProfile","-NonInteractive","-File",s.transaction.resolve("apply-portable.ps1").toString(),
-            "-OwnerPid",ProcessHandle.current().pid().toString(),"-IndexHash",s.indexHash).directory(s.transaction.toFile())
+            "-OwnerPid",ProcessHandle.current().pid().toString(),"-IndexHash",s.indexHash,"-ExpectedVersion",s.expectedVersion).directory(s.transaction.toFile())
             .redirectErrorStream(true).redirectOutput(s.transaction.resolve("status.log").toFile()).start()
         val pending=Handoff(s,helper)
         try {

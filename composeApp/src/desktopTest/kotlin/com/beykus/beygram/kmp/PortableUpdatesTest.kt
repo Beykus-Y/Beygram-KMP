@@ -8,6 +8,11 @@ import java.util.zip.ZipOutputStream
 import kotlin.test.*
 
 class PortableUpdatesTest {
+    @Test fun documentedWindowsComponentsAreClassifiedWithoutCreatingAnyDeviceOrPath() {
+        listOf("app","commons-codec-1.19.0.jar","LICENSE-concentus-1.0.2.txt").forEach { assertTrue(PortableUpdates.allowedComponent(it)) }
+        listOf("CON","PRN","AUX","NUL","CLOCK$","CONIN$","CONOUT$","com1","LPT9","LPT0",
+            "CONOUT$.txt","NUL .txt","COM¹","LPT².log","LPT³").forEach { assertFalse(PortableUpdates.allowedComponent(it)) }
+    }
     @Test fun signedManifestIsBoundToTheSpecificArtifactVersionAndLength() {
         val key=KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         val hash="be".repeat(32)
@@ -51,7 +56,8 @@ class PortableUpdatesTest {
         val tmp=Files.createTempDirectory("bg-portable-index")
         try {
             val archive=tmp.resolve("fixture.zip")
-            val names=listOf("BeyGram-KMP.exe","app/BeyGram-KMP.cfg","runtime/bin/server/jvm.dll")
+            val names=listOf("BeyGram-KMP.exe","app/BeyGram-KMP.cfg","runtime/bin/server/jvm.dll",
+                "app/concentus-1.0.2.jar","LICENSE-concentus-1.0.2.txt")
             ZipOutputStream(Files.newOutputStream(archive)).use { zip ->
                 names.forEach { name -> zip.putNextEntry(ZipEntry("BeyGram-KMP/"+name)); zip.write("benign fixture".toByteArray()); zip.closeEntry() }
             }
