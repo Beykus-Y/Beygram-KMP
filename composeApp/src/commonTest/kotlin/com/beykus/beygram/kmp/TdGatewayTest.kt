@@ -17,7 +17,9 @@ private class ScriptedTd(
     private val queueSends: Boolean = false,
     private val fullLogin: Boolean = false,
     private val requirePassword: Boolean = false,
+    private val rejectFirstDocument: Boolean = false,
 ) : TdLib {
+    private var documentSubmissions = 0
     private data class Outbox(val id: Int, val text: String, val status: TextStatus)
     private val outbox = MutableStateFlow<Outbox?>(null)
 
@@ -99,7 +101,19 @@ private class ScriptedTd(
                     put("messages",buildJsonArray { add(message(outbox.value)) })
                 }
                 "sendMessage" -> if (fullLogin) {
-                    message(null).forEach { (name,value) -> put(name,value) }
+                    val input = json.getValue("input_message_content").jsonObject
+                    if (input.getValue("@type").jsonPrimitive.content != "inputMessageDocument") {
+                        message(null).forEach { (name,value) -> put(name,value) }
+                    } else {
+                        documentSubmissions++
+                        if (rejectFirstDocument && documentSubmissions == 1) {
+                            fixtureError().forEach { (name,value) -> put(name,value) }
+                        } else {
+                            val pending = Outbox(71,"document fixture",TextStatus.Pending)
+                            outbox.value = pending
+                            message(pending).forEach { (name,value) -> put(name,value) }
+                        }
+                    }
                 } else if (queueSends) {
                     val text = json.getValue("input_message_content").jsonObject
                         .getValue("text").jsonObject.getValue("text").jsonPrimitive.content
@@ -203,6 +217,54 @@ class TdGatewayTest {
                 gateway.leave(42)
             } finally { gateway.shutdown() }
         } }
+    }
+
+    @Test fun definiteRefusalKeepsFileForOneExplicitRetryAndPendingCopyClearsOnlyAfterTerminal() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fake = ScriptedTd(fullLogin = true, rejectFirstDocument = true)
+            val gateway = TdGateway("fixture-only",fake)
+            val releases = Channel<Unit>(Channel.UNLIMITED)
+            var prepared = 0
+            var rejected = 0
+            val file = LocalDocument("/fixture/report.pdf","report.pdf",
+                started = { prepared++ },
+                accepted = { chat,msg -> check(chat == 42L && msg == 71L) },
+                rejected = { rejected++ },
+                discardCopy = { releases.trySend(Unit) },
+            )
+            fun sends() = fake.requests.filter { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
+            try {
+                gateway.start()
+                val rejectedSend = assertFailsWith<DocumentNotQueuedException> { gateway.sendDocument(42,file) }
+                assertFalse(rejectedSend.message.orEmpty().contains("report.pdf"))
+                assertEquals(1,rejected)
+                assertEquals(1,sends().size)
+                assertTrue(releases.tryReceive().isFailure)
+                gateway.sendDocument(42,file)
+                assertEquals(2,prepared)
+                assertEquals(2,sends().size)
+                assertTrue(releases.tryReceive().isFailure)
+                fake.resolveQueuedSend(TextStatus.Sent)
+                withTimeout(4_000) { releases.receive() }
+                assertTrue(releases.tryReceive().isFailure)
+                assertEquals(2,sends().size)
+            } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun earlyTerminalAndRepeatedTerminalDoNotLoseOrReleaseTheWrongUpload() = runTest {
+        val registry = DocumentUploads()
+        var released = 0
+        val file = LocalDocument("/fixture/report.pdf","report.pdf",discardCopy = { released++ })
+        registry.complete(UploadKey(6,7))
+        registry.bind(UploadKey(8,7),file)
+        assertEquals(0,released)
+        registry.bind(UploadKey(6,7),file)
+        assertEquals(1,released)
+        registry.complete(UploadKey(6,7))
+        assertEquals(1,released)
+        registry.complete(UploadKey(8,7))
+        assertEquals(2,released)
     }
 
     @Test fun acceptedSendCanFailLaterWithoutLosingItsText() = verifyOutbox(TextStatus.Failed,21L)

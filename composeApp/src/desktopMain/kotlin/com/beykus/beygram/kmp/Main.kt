@@ -15,7 +15,7 @@ fun main(args: Array<String>) {
         Path.of(System.getProperty("user.home"), ".beygram-kmp", "tdlib")
     val gateway = TdGateway(dir.toString())
     try {
-        application {
+        application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
                 App(gateway, if (smoke) null else DesktopDocuments)
                 if (smoke) LaunchedEffect(Unit) {

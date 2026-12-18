@@ -12,9 +12,11 @@ import com.beykus.beygram.kmp.DocumentChooser
 import com.beykus.beygram.kmp.DocumentError
 import com.beykus.beygram.kmp.DocumentSelectionException
 import com.beykus.beygram.kmp.LocalDocument
+import com.beykus.beygram.kmp.TdGateway
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -41,7 +43,12 @@ internal fun rememberDocuments(context: Context): DocumentChooser {
             try { launcher.launch(arrayOf("*/*")) }
             catch (e: Exception) { choice.current = null; throw e }
             val uri = request.await() ?: return@DocumentChooser null
-            stageDocument(context,uri)
+            var staged: LocalDocument? = null
+            try { stageDocument(context,uri) { staged = it } }
+            catch (e: CancellationException) {
+                staged?.discardUnsubmittedCopy()
+                throw e
+            }
         }
     }
 }
@@ -51,7 +58,9 @@ private const val MAX_DOCUMENT = 32L * 1024 * 1024
 private const val MAX_OUTBOX = 128L * 1024 * 1024
 
 /** Grant is from the user's pick only. Copy into our private, bounded cache for TDLib's asynchronous read. */
-private suspend fun stageDocument(context: Context, uri: Uri): LocalDocument = withContext(Dispatchers.IO) {
+private suspend fun stageDocument(
+    context: Context, uri: Uri, staged: (LocalDocument) -> Unit,
+): LocalDocument = withContext(Dispatchers.IO) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
     copyMutex.withLock {
         val source = context.contentResolver
@@ -61,14 +70,17 @@ private suspend fun stageDocument(context: Context, uri: Uri): LocalDocument = w
         val name = providerName.orEmpty().substringAfterLast('/').substringAfterLast('\\')
             .filterNot { it.isISOControl() }.trim().take(120)
             .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Document"
-        val root = File(context.cacheDir,"kmp-outbox")
+        val root = File(context.noBackupFilesDir,"kmp-outbox")
         if (!root.isDirectory && !root.mkdir()) throw IOException("Could not create outbox")
+        if (root.listFiles().orEmpty().size >= 64) throw DocumentSelectionException(DocumentError.OutboxFull)
         val allowed = (MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length)).coerceAtMost(MAX_DOCUMENT)
         if (allowed < 1) throw DocumentSelectionException(DocumentError.OutboxFull)
         val folder = File(root,UUID.randomUUID().toString())
         if (!folder.mkdir()) throw IOException("Could not open staging directory")
         try {
-            val target = File(folder,name)
+            val content = File(folder,"content")
+            if (!content.mkdir()) throw IOException("Could not open document staging")
+            val target = File(content,name)
             val input = source.openInputStream(uri) ?: throw IOException("Document is not readable")
             var total = 0L
             input.use { read ->
@@ -86,10 +98,50 @@ private suspend fun stageDocument(context: Context, uri: Uri): LocalDocument = w
                 }
             }
             if (total == 0L) throw DocumentSelectionException(DocumentError.Empty)
-            LocalDocument(target.absolutePath,name) { folder.deleteRecursively() }
+            ownedDocument(folder,target).also(staged)
         } catch (e: Exception) {
             folder.deleteRecursively()
             throw e
         }
     }
+}
+
+private fun ownedDocument(folder: File, content: File): LocalDocument {
+    val attempted = File(folder,"attempted")
+    val receipt = File(folder,"receipt")
+    return LocalDocument(content.absolutePath, content.name,
+        started = { attempted.writeText("submitted") },
+        accepted = { chat, message ->
+            val temp = File(folder,"receipt.tmp")
+            temp.writeText("$chat $message")
+            if (!temp.renameTo(receipt)) throw IOException("Could not preserve pending document receipt")
+        },
+        rejected = { attempted.delete() },
+        discardCopy = { folder.deleteRecursively() },
+    )
+}
+
+/** Restore only app-owned staged files. Never prune any attempted/unknown/pending upload by age. */
+internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway) = withContext(Dispatchers.IO) {
+    val retention = 24L * 60 * 60 * 1000
+    val now = System.currentTimeMillis()
+    val root = File(context.noBackupFilesDir,"kmp-outbox")
+    val pending = copyMutex.withLock {
+        root.listFiles().orEmpty().mapNotNull { folder ->
+            val receipt = File(folder,"receipt")
+            val attempted = File(folder,"attempted")
+            if (!attempted.exists() && !receipt.exists() && now - folder.lastModified() > retention) {
+                folder.deleteRecursively()
+                return@mapNotNull null
+            }
+            if (!receipt.isFile || receipt.length() !in 1L..64L) return@mapNotNull null
+            val parts = runCatching { receipt.readText().trim().split(' ') }.getOrNull() ?: return@mapNotNull null
+            val chat = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val message = parts.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+            val content = File(folder,"content").listFiles()?.singleOrNull()?.takeIf { it.isFile }
+                ?: return@mapNotNull null
+            Triple(chat,message,ownedDocument(folder,content))
+        }
+    }
+    for ((chat,message,document) in pending) gateway.restoreDocument(chat,message,document)
 }
