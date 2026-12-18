@@ -10,6 +10,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
@@ -43,6 +44,28 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "Request failed. Check your input or connection, then retry." }
             finally { busy = false }
+        }
+    }
+    val appIdentity = remember { embeddedTelegramIdentity() }
+    var triedIdentity by remember(gateway) { mutableStateOf(false) }
+    var applyingIdentity by remember(gateway) { mutableStateOf(false) }
+    LaunchedEffect(gateway, login) {
+        if (login != LoginStep.AppKeys || appIdentity == null || triedIdentity) return@LaunchedEffect
+        applyingIdentity = true
+        triedIdentity = true
+        try {
+            withTimeout(8_000L) {
+                gateway.configure(appIdentity.id, appIdentity.hash)
+                gateway.login.first { it != LoginStep.AppKeys && it != LoginStep.Loading }
+            }
+        } catch (_: TimeoutCancellationException) {
+            error = "Could not use this build’s Telegram app identity. Enter your own below."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            error = "Could not use this build’s Telegram app identity. Enter your own below."
+        } finally {
+            applyingIdentity = false
         }
     }
     LaunchedEffect(gateway) {
@@ -195,7 +218,10 @@ fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
                         LoginStep.Closed -> "Session closed"
                         else -> "This sign-in step is not supported yet"
                     }
-                    if (login in setOf(LoginStep.AppKeys, LoginStep.Phone, LoginStep.Code, LoginStep.Password)) {
+                    val preparing = login == LoginStep.AppKeys && appIdentity != null &&
+                        (!triedIdentity || applyingIdentity)
+                    if (preparing) Text("Preparing Telegram sign-in")
+                    else if (login in setOf(LoginStep.AppKeys, LoginStep.Phone, LoginStep.Code, LoginStep.Password)) {
                         OutlinedTextField(field, { field = it }, label = { Text(label) }, singleLine = true,
                             visualTransformation = if (login == LoginStep.Code || login == LoginStep.Password) PasswordVisualTransformation() else VisualTransformation.None)
                         if (login == LoginStep.AppKeys) OutlinedTextField(hash, { hash = it },

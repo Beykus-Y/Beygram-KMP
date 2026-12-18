@@ -6,6 +6,36 @@ plugins {
     id("org.jetbrains.compose")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val telegramIdentitySource = layout.buildDirectory.dir("generated/telegramIdentity")
+val generateTelegramIdentity by tasks.registering {
+    outputs.dir(telegramIdentitySource)
+    // This task reads narrowly scoped environment values only at execution time.
+    // No credential input is put into a cache key; always replace previous generated output.
+    outputs.upToDateWhen { false }
+    doLast {
+        val dir = telegramIdentitySource.get().asFile
+        val file = dir.resolve("com/beykus/beygram/kmp/BuildTelegramAppIdentity.kt")
+        file.delete()
+        val literal = when (System.getenv("BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY")) {
+            null, "", "0" -> "null"
+            "1" -> {
+                val id = System.getenv("TELEGRAM_API_ID")?.takeIf { it.matches(Regex("[1-9][0-9]{0,9}")) }
+                    ?.toIntOrNull()
+                val hash = System.getenv("TELEGRAM_API_HASH")?.takeIf { it.matches(Regex("[0-9a-fA-F]{32}")) }
+                check(id != null && id > 0 && hash != null) {
+                    "Embedding requires a positive Telegram application ID and 32 hexadecimal characters."
+                }
+                "TelegramAppIdentity($id, \"$hash\")"
+            }
+            else -> error("BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY must be 0 or 1.")
+        }
+        check(file.parentFile.mkdirs() || file.parentFile.isDirectory)
+        file.writeText(
+            "package com.beykus.beygram.kmp\n" +
+                "internal fun embeddedTelegramIdentity(): TelegramAppIdentity? = $literal\n"
+        )
+    }
+}
 kotlin {
     jvmToolchain(21)
     android {
@@ -22,6 +52,7 @@ kotlin {
         }
     }
     sourceSets {
+        commonMain { kotlin.srcDir(generateTelegramIdentity) }
         commonMain.dependencies {
             implementation(project(":design-ui"))
             implementation(project(":music-core"))

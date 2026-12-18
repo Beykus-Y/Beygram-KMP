@@ -4,6 +4,8 @@
 .idea/
 local.properties
 .env
+.env.*
+!.env.example
 *.jks
 *.keystore
 .DS_Store

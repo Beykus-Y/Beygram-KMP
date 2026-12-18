@@ -80,7 +80,7 @@ class ChatMediaTdDesktopTest {
                 fixture.complete()
                 assertEquals(ChatMediaTransfer.Unavailable,output.await())
                 assertEquals(ChatMediaTransfer.Unavailable,gateway.transferMedia(ref).first())
-                assertFalse(assertNotNull(gateway.history(42).single().media?.file).canDownload)
+                assertTrue(gateway.history(42).isEmpty()) // Non-cache inaccessibility hides stale text as well as media.
                 assertTrue(fixture.downloads.tryReceive().isFailure)
             }
         } finally {
@@ -119,7 +119,8 @@ class ChatMediaTdDesktopTest {
                 }
                 fixture.delete(permanent = true)
                 assertEquals(ChatMediaTransfer.Unavailable,revoked.await())
-                assertFalse(assertNotNull(gateway.history(42).single().media?.file).canDownload)
+                assertTrue(gateway.history(42).isEmpty())
+                fixture.messageId = 9
                 fixture.protected = true
                 val blocked = assertNotNull(gateway.history(42).single().media?.file)
                 assertFalse(blocked.canDownload)
@@ -146,9 +147,10 @@ private class TdMediaFixture(private val path: String, private val voiceSize: In
         })
         put("remote",buildJsonObject { put("@type","remoteFile") })
     }
+    @Volatile var messageId = 8
     @Volatile var marks = 0
     private fun message() = buildJsonObject {
-        put("@type","message"); put("id",8); put("chat_id",42); put("can_be_saved",true)
+        put("@type","message"); put("id",messageId); put("chat_id",42); put("can_be_saved",true)
         for (k in listOf("sender_id","receiver_id")) put(k,buildJsonObject {
             put("@type","messageSenderUser");put("user_id",9)
         })
