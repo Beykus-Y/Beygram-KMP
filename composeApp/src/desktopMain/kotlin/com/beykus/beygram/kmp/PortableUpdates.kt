@@ -128,8 +128,12 @@ internal object PortableUpdates {
         val ps=Path.of(requireNotNull(System.getenv("SystemRoot")),"System32","WindowsPowerShell","v1.0","powershell.exe")
         require(Files.isRegularFile(ps,NOFOLLOW_LINKS))
         // Built-in, locally shipped helper, no downloaded code, elevation, execution-policy override or shell interpolation.
-        ProcessBuilder(ps.toString(),"-NoProfile","-NonInteractive","-File",s.transaction.resolve("apply-portable.ps1").toString(),
+        val helper=ProcessBuilder(ps.toString(),"-NoProfile","-NonInteractive","-File",s.transaction.resolve("apply-portable.ps1").toString(),
             "-OwnerPid",ProcessHandle.current().pid().toString(),"-IndexHash",s.indexHash).directory(s.transaction.toFile())
             .redirectErrorStream(true).redirectOutput(s.transaction.resolve("status.log").toFile()).start()
+        val until=System.nanoTime()+15_000_000_000L
+        while (!Files.isRegularFile(s.transaction.resolve("ready"),NOFOLLOW_LINKS)) {
+            check(helper.isAlive && System.nanoTime()<until) { "Update helper did not start. No application files were replaced." }; Thread.sleep(100)
+        }
     }
 }

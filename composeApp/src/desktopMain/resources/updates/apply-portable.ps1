@@ -1,0 +1,79 @@
+# Locally bundled rollback helper. Never fetch code, invoke an archive script, elevate, or modify any session path.
+[CmdletBinding()]param([Parameter(Mandatory=$true)][long]$OwnerPid,
+  [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$IndexHash)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$txn=[IO.Path]::GetFullPath($PSScriptRoot)
+if ([IO.Path]::GetFileName($txn) -notmatch '^\.beygram-update-[a-zA-Z0-9-]+$') { throw 'Unexpected transaction' }
+$parent=[IO.Directory]::GetParent($txn).FullName
+$live=Join-Path $parent 'BeyGram-KMP'
+$staged=Join-Path $txn 'staged'
+$previous=Join-Path $txn 'previous'
+$failed=Join-Path $txn 'failed'
+function Assert-Plain([string]$p) {
+    $a=[IO.File]::GetAttributes($p)
+    if (($a -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Refusing a redirected entry' }
+}
+function Check-Tree {
+    $index=Join-Path $txn 'files.tsv'; Assert-Plain $index
+    if ((Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash -ine $IndexHash) { throw 'File list changed' }
+    $expected=New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in [IO.File]::ReadAllLines($index)) {
+        $parts=$line.Split([char]9)
+        if ($parts.Length -ne 2 -or $parts[0] -notmatch '^[0-9a-f]{64}$') { throw 'Invalid file list' }
+        $expected.Add($parts[1],$parts[0])
+    }
+    $dirs=New-Object 'System.Collections.Generic.Queue[string]'; $dirs.Enqueue($staged)
+    $count=0
+    while ($dirs.Count -gt 0) {
+        $d=$dirs.Dequeue(); Assert-Plain $d
+        foreach ($p in [IO.Directory]::EnumerateFileSystemEntries($d)) {
+            if ((++$count) -gt 8192) { throw 'Too many installed entries' }
+            Assert-Plain $p
+            if ([IO.Directory]::Exists($p)) { $dirs.Enqueue($p); continue }
+            $rel=$p.Substring($staged.Length+1).Replace('\','/')
+            if (!$expected.ContainsKey($rel) -or (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ine $expected[$rel]) { throw 'Staged image differs from the verified ZIP' }
+            [void]$expected.Remove($rel)
+        }
+    }
+    if ($expected.Count -ne 0) { throw 'Staged files missing' }
+}
+function Start-Image([string]$flags) {
+    $info=New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName=Join-Path $live 'BeyGram-KMP.exe'; $info.WorkingDirectory=$live
+    $info.UseShellExecute=$false; $info.Arguments=$flags
+    return [Diagnostics.Process]::Start($info)
+}
+$guard=$null; $backedUp=$false; $installed=$false
+try {
+    for ($p=New-Object IO.DirectoryInfo($txn); $null -ne $p; $p=$p.Parent) { Assert-Plain $p.FullName }
+    Assert-Plain $live; Assert-Plain $staged
+    if ([IO.Directory]::Exists($previous) -or [IO.Directory]::Exists($failed)) { throw 'Transaction already used' }
+    $lock=Join-Path $parent '.beygram-ota.lock'
+    if ([IO.File]::Exists($lock)) { Assert-Plain $lock }
+    $guard=[IO.File]::Open($lock,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    $owner=[Diagnostics.Process]::GetProcessById($OwnerPid)
+    if ($owner.MainModule.FileName -ine (Join-Path $live 'BeyGram-KMP.exe')) { throw 'Original process is not the active portable launcher' }
+    # Parent closes only after the local helper actually starts under the system execution policy.
+    [IO.File]::WriteAllText((Join-Path $txn 'ready'),'ready')
+    if (!$owner.WaitForExit(90000)) { throw 'User session is still open; nothing was replaced' }
+    Check-Tree
+    foreach ($p in [IO.Directory]::EnumerateFileSystemEntries($live)) {
+        Assert-Plain $p
+        if ([IO.Path]::GetFileName($p) -notin @('BeyGram-KMP.exe','app','runtime')) { throw 'Unmanaged files found; no replacement' }
+    }
+    [IO.Directory]::Move($live,$previous); $backedUp=$true
+    [IO.Directory]::Move($staged,$live); $installed=$true
+    $report=Join-Path $txn 'smoke.txt'
+    $p=Start-Image ('--smoke "--smoke-report='+$report+'"')
+    if (!$p.WaitForExit(100000)) { $p.Kill(); $p.WaitForExit(); throw 'Smoke launch timed out' }
+    if ($p.ExitCode -ne 0 -or ![IO.File]::Exists($report) -or
+        [IO.File]::ReadAllText($report) -notmatch '^window-visible; TDLib=[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Native/window smoke failed' }
+    [void](Start-Image '')
+    [IO.File]::WriteAllText((Join-Path $txn 'result.txt'),'Updated; previous app retained under previous/.')
+} catch {
+    if ($installed -and [IO.Directory]::Exists($live)) { [IO.Directory]::Move($live,$failed) }
+    if ($backedUp -and ![IO.Directory]::Exists($live)) { [IO.Directory]::Move($previous,$live); [void](Start-Image '') }
+    [IO.File]::WriteAllText((Join-Path $txn 'result.txt'),'Update failed. See status.log. No session data was modified.')
+    throw
+} finally { if ($null -ne $guard) { $guard.Dispose() } }
