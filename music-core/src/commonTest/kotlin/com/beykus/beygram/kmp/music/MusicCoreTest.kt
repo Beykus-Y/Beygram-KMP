@@ -1,6 +1,5 @@
 package com.beykus.beygram.kmp.music
 
-import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.test.runTest
@@ -24,6 +23,13 @@ class MusicCoreTest {
         assertEquals(listOf(1000L, 1500L), lines.single().words.map { it.startMs })
         assertEquals(2000L, lines.single().words.last().endMs)
         assertTrue(Lyrics("Plain only", null, false).timedLines().isEmpty())
+    }
+
+    @Test fun repeatedLrcLinesRespectSharedWorkBudgetWithoutInventedTimings() {
+        val tiny = "[00:01][00:02]hello"
+        assertEquals(2, EnhancedLrcParser.parseBounded(tiny, 2, 10).second.size)
+        assertEquals(LyricsSyncMode.Plain to emptyList(), EnhancedLrcParser.parseBounded(tiny, 2, 9))
+        assertEquals(LyricsSyncMode.Plain to emptyList(), EnhancedLrcParser.parseBounded(tiny, 1, 10))
     }
 
     @Test fun queueRejectsStalePagesAndKeepsPlayingSelection() {
@@ -51,19 +57,19 @@ class MusicCoreTest {
     }
 
     @Test fun streamKeepsExplicitHlsAndNeverExportsAuthorization() = runTest {
-        val client = HttpClient(MockEngine { request ->
+        val engine = MockEngine { request ->
             assertEquals("/tracks/soundcloud:tracks:71/streams", request.url.encodedPath)
             assertEquals("OAuth synthetic", request.headers[HttpHeaders.Authorization])
             respond("""{"hls_aac_160_url":"https://evil.invalid/track","hls_aac_96_url":"https://playback.media-streaming.soundcloud.cloud/path?sig=private"}""")
-        })
-        val transport = MusicTransport(client)
+        }
+        val transport = MusicTransport(engine)
         try {
             val result = SoundCloud(transport) { "synthetic" }.resolve(TrackId(Provider.SOUNDCLOUD, "71"))
             val stream = assertIs<Lookup.Found<PlaybackStream>>(result).value
             assertTrue(stream.isHls)
             assertFalse(stream.previewOnly)
             assertFalse(stream.toString().contains("private"))
-        } finally { transport.close(); client.close() }
+        } finally { transport.close() }
     }
 
     @Test fun timelineHonorsOverlapsGapsAndSeekBackwards() {
@@ -80,7 +86,7 @@ class MusicCoreTest {
 
     @Test fun hitsCorrectProvidersAndNeverCrossesAccountHeaders() = runTest {
         val hosts = mutableListOf<String>()
-        val client = HttpClient(MockEngine { request ->
+        val engine = MockEngine { request ->
             hosts += request.url.host
             val payload = when(request.url.host) {
                 "api.music.yandex.net" -> {
@@ -101,8 +107,8 @@ class MusicCoreTest {
                 else -> error("Unexpected destination")
             }
             respond(payload)
-        })
-        val transport = MusicTransport(client)
+        }
+        val transport = MusicTransport(engine)
         try {
             val identity = LyricsIdentity(" A ", "B", null, 100_000, false, false, true, true)
             val lrclib = LrcLib(transport) { true }
@@ -118,26 +124,26 @@ class MusicCoreTest {
             val lyrics = lrclib.lookup(identity)
             assertEquals(Lookup.Found(Lyrics("a", null, false)), lyrics)
             assertEquals(listOf("api.music.yandex.net","api.soundcloud.com","lrclib.net"),hosts)
-        } finally { transport.close(); client.close() }
+        } finally { transport.close() }
     }
 
     @Test fun retryAfterDoesNotPoisonLookupAndRedirectDoesNotForwardAuth() = runTest {
         var calls = 0
-        val client = HttpClient(MockEngine { request ->
+        val engine = MockEngine { request ->
             assertEquals("api.soundcloud.com", request.url.host)
             when (++calls) {
                 1 -> respond("", HttpStatusCode.TooManyRequests, headersOf("Retry-After", "4"))
                 2 -> respond("", HttpStatusCode.TemporaryRedirect, headersOf("Location", "https://other.invalid/"))
                 else -> respond("[]")
             }
-        })
-        val transport = MusicTransport(client)
+        }
+        val transport = MusicTransport(engine)
         try {
             val catalog = SoundCloud(transport) { "synthetic" }
             assertEquals(Lookup.Retry(429, "4"), catalog.search("x"))
             assertEquals(Lookup.Invalid(307), catalog.search("x"))
             assertEquals(Lookup.Found(emptyList()), catalog.search("x"))
             assertEquals(3, calls)
-        } finally { transport.close(); client.close() }
+        } finally { transport.close() }
     }
 }

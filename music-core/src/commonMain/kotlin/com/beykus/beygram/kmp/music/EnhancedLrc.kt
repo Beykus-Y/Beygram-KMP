@@ -77,11 +77,15 @@ object EnhancedLrcParser {
     private val wordTimestamp = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
     private val offsetTag = Regex("""^\[offset:\s*([+-]?\d{1,7})]$""", RegexOption.IGNORE_CASE)
 
-    fun parse(raw: String): Pair<LyricsSyncMode, List<RichLyricLine>> {
-        if (raw.isBlank() || raw.length > MAX_INPUT_CHARS) {
+    fun parse(raw: String): Pair<LyricsSyncMode, List<RichLyricLine>> =
+        parseBounded(raw, maxLines = 4096, maxExpandedChars = 512 * 1024)
+
+    internal fun parseBounded(raw: String, maxLines: Int, maxExpandedChars: Int): Pair<LyricsSyncMode, List<RichLyricLine>> {
+        if (raw.length > MAX_INPUT_CHARS || raw.isBlank()) {
             return LyricsSyncMode.Plain to emptyList()
         }
         var offsetMs = 0L
+        var work = 0L
         val pending = mutableListOf<Pair<Long, String>>()
         for (rawLine in raw.removePrefix("\uFEFF").lineSequence()) {
             val line = rawLine.trim()
@@ -90,9 +94,15 @@ object EnhancedLrcParser {
                 offsetMs = match.groupValues[1].toLongOrNull() ?: 0L
                 return@let
             }
-            val matches = lineTimestamp.findAll(line).toList()
+            val slots = maxLines - pending.size
+            val matches = lineTimestamp.findAll(line).take(slots + 1).toList()
+            if (matches.size > slots) return LyricsSyncMode.Plain to emptyList()
             if (matches.isEmpty()) continue
             val content = line.substring(matches.last().range.last + 1).trim()
+            // Charge all expansions before parsing any rich tail. This also bounds repeating
+            // identical absolute word markers at different line starts.
+            work += matches.size.toLong() * maxOf(1, content.length)
+            if (work > maxExpandedChars) return LyricsSyncMode.Plain to emptyList()
             for (match in matches) {
                 val startMs = toMillis(match) ?: continue
                 pending += startMs to content
