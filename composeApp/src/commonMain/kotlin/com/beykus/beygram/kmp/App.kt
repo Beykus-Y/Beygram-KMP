@@ -14,6 +14,11 @@ import kotlinx.coroutines.flow.collect
 @Composable
 fun App(gateway: Telegram, documentChooser: DocumentChooser? = null) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
+    key(gateway, login == LoginStep.Ready) {
+        MusicFrame { TelegramSurface(gateway, documentChooser, login) }
+    }
+}
+@Composable private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?, login: LoginStep) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
     var rows by remember { mutableStateOf(emptyList<ChatRow>()) }

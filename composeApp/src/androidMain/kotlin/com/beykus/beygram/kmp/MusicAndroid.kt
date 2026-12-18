@@ -17,7 +17,7 @@ import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal actual fun newMusicHttpEngine(): HttpClientEngine = CIO.create()
+internal actual fun newMusicHttpEngine(): HttpClientEngine? = CIO.create()
 internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     private var mp: MediaPlayer? = null
     private var ready = false
@@ -72,7 +72,7 @@ internal class AndroidMusicDeck(private val app: Context) : MusicDeck {
     @Suppress("DEPRECATION")
     override fun clear() { ready=false; failed=false; mp?.release(); mp=null; audio.abandonAudioFocus(focus) }
 }
-@Composable internal actual fun rememberMusicDeck(): MusicDeck {
+@Composable internal actual fun rememberMusicDeck(): MusicDeck? {
     val app = LocalContext.current.applicationContext
     return remember(app) { AndroidMusicDeck(app) }
 }

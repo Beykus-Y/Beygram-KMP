@@ -1,0 +1,112 @@
+package com.beykus.beygram.kmp
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+internal class MusicSession(private val deck: MusicDeck?, private val scope: CoroutineScope) {
+    var title by mutableStateOf("")
+    var artist by mutableStateOf("")
+    var status by mutableStateOf(DeckState(0,0,false))
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf("")
+    val available get() = deck != null
+    val streamSupported get() = deck?.supportsCatalogStreams == true
+    private var preparation: Job? = null
+
+    fun play(label: String, subtitle: String, media: MusicMedia) {
+        val output = deck ?: return
+        if (busy) return
+        busy = true; error = ""; title = label; artist = subtitle; status = DeckState(0,0,false)
+        preparation = scope.launch {
+            try {
+                withTimeout(25_000) { output.load(media) }
+                output.resume(); status = output.snapshot()
+            } catch (e: TimeoutCancellationException) {
+                output.clear(); error = "Audio preparation timed out. Try again."
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { output.clear(); error = "Could not play this audio. Check the output device or choose a supported file." }
+            finally { busy = false }
+        }
+    }
+    fun tick() {
+        if(busy || title.isBlank() || error.isNotEmpty()) return
+        try { status = deck?.snapshot() ?: return }
+        catch (_: Exception) { deck?.clear(); status = DeckState(0,0,false); error = "Audio output stopped." }
+    }
+    fun toggle() {
+        if (busy || error.isNotEmpty()) return
+        try {
+            val output=deck ?: return
+            if(output.snapshot().playing) output.pause() else output.resume()
+            tick()
+        } catch (_: Exception) { error = "Audio output is unavailable."; deck?.clear(); status=DeckState(0,0,false) }
+    }
+    fun stop() { preparation?.cancel(); deck?.clear(); title=""; artist=""; status=DeckState(0,0,false); error=""; busy=false }
+}
+private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (sec/60).toString()+":"+(sec%60).toString().padStart(2,'0') }
+
+@Composable internal fun MusicFrame(content: @Composable () -> Unit) {
+    val deck=rememberMusicDeck()
+    val scope=rememberCoroutineScope()
+    val s=remember(deck,scope) { MusicSession(deck,scope) }
+    var music by remember { mutableStateOf(false) }
+    DisposableEffect(s) { onDispose { s.stop() } }
+    LaunchedEffect(s,s.title) { if(s.title.isNotBlank()) while(isActive) { s.tick(); delay(180) } }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+            TextButton(onClick={ music = !music }) { Text(if(music) "Back to BeyGram" else "Music") }
+            if(music) Text("MUSIC  /  BEYGRAM",Modifier.padding(12.dp),style=MaterialTheme.typography.caption)
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            // Keep chat and its unsent draft composed while the screen is not placed or interactive.
+            Box(Modifier.fillMaxSize().layout { measurable,constraints ->
+                val child=measurable.measure(constraints)
+                layout(child.width,child.height) { if(!music) child.place(0,0) }
+            }) { content() }
+            if(music) MusicLibrary(s)
+        }
+        if(s.title.isNotBlank()) Surface(elevation=4.dp) {
+            Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                TextButton(onClick={ music=true },modifier=Modifier.weight(1f)) { Column {
+                    Text(s.title,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(if(s.error.isNotBlank()) "Playback unavailable" else s.artist,style=MaterialTheme.typography.caption,maxLines=1)
+                    Text(clock(s.status.positionMs)+" / "+clock(s.status.durationMs),
+                        modifier=Modifier.testTag("musicClock"),style=MaterialTheme.typography.caption,maxLines=1)
+                } }
+                if(s.error.isBlank()) TextButton(onClick=s::toggle,enabled=!s.busy) { Text(if(s.busy) "Loading…" else if(s.status.playing) "Pause" else "Resume") }
+                TextButton(onClick=s::stop) { Text("Close") }
+            }
+        }
+    }
+}
+@Composable private fun MusicLibrary(s: MusicSession) {
+    val picker=rememberAudioPicker { name,source -> s.play(name,"Your library",source) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Surface(shape=RoundedCornerShape(20.dp)) {
+            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xff26203c),Color(0xff403369),Color(0xff4c446a)))).padding(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("BEYGRAM ORIGINAL",color=Color(0xffd2c4ff),style=MaterialTheme.typography.overline)
+                Text("Afterglow",color=Color.White,style=MaterialTheme.typography.h4,fontWeight=FontWeight.SemiBold)
+                Text("A twelve-second original chime. No account or connection needed.",color=Color.White)
+                Button(enabled=s.available&&!s.busy,onClick={s.play("Afterglow","BeyGram Originals",MusicMedia.Demo)}) { Text("Play Afterglow") }
+            }
+        }
+        if(picker!=null) OutlinedButton(enabled=!s.busy,onClick=picker) { Text("Open local audio") }
+        if(!s.available) Text("Audio playback is not available on this platform yet.")
+        if(s.error.isNotEmpty()) Text(s.error,color=MaterialTheme.colors.error)
+        MusicCatalogPanel(s)
+    }
+}

@@ -11,7 +11,7 @@ import javax.sound.sampled.Clip
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
-internal actual fun newMusicHttpEngine(): HttpClientEngine = CIO.create()
+internal actual fun newMusicHttpEngine(): HttpClientEngine? = CIO.create()
 internal class JvmMusicDeck : MusicDeck {
     private var clip: Clip? = null
     override val supportsCatalogStreams = false
@@ -45,7 +45,7 @@ internal class JvmMusicDeck : MusicDeck {
     override fun snapshot() = clip?.let { DeckState(it.microsecondPosition/1000, it.microsecondLength/1000,it.isRunning) } ?: DeckState(0,0,false)
     override fun clear() { clip?.close(); clip = null }
 }
-@Composable internal actual fun rememberMusicDeck(): MusicDeck = remember { JvmMusicDeck() }
+@Composable internal actual fun rememberMusicDeck(): MusicDeck? = remember { JvmMusicDeck() }
 @Composable internal actual fun rememberAudioPicker(onAudio: (String, MusicMedia.Local) -> Unit): (() -> Unit)? {
     return {
         val picker = JFileChooser().apply { fileFilter = FileNameExtensionFilter("PCM WAV (up to 16 MiB)", "wav") }
