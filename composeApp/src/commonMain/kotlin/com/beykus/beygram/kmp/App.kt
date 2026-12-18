@@ -78,8 +78,10 @@ fun App(
         )
     }
 
+    val authEpochState = (gateway as? TdGateway)?.authEpoch?.collectAsState() ?: remember { mutableStateOf(0L) }
+    val authEpoch = authEpochState.value
     AppearanceHost(appearanceStore, onLightChrome) { openAppearance ->
-        key(gateway) {
+        key(gateway, authEpoch) {
             // Android UI Automator (uiautomator dump) only sees testTag values as resource-id when
             // the app root opts in to testTagsAsResourceId. Inert on Desktop/iOS.
             Box(Modifier.fillMaxSize().appTestTagsAsResourceId()) {

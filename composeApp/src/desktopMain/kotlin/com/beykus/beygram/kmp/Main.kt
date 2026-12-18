@@ -72,6 +72,8 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
         runCatching {
             runBlocking { withTimeout(15_000) { gateway.shutdown() } }
         }
+        // The desktop mihomo process must not outlive the window, even if TDLib shutdown times out.
+        runCatching { com.beykus.beygram.kmp.proxy.mihomo.DesktopMihomoRuntime.shutdown() }
     }
     if (report != null) {
         Files.writeString(Path.of(report), "window-visible; TDLib=" + checkNotNull(verifiedVersion))

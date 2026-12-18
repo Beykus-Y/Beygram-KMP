@@ -15,10 +15,12 @@ import com.beykus.beygram.kmp.ui.sessions.ActiveSessionsScreen
 import com.beykus.beygram.kmp.ui.sessions.UiDeviceSession
 import com.beykus.beygram.kmp.ui.sessions.UiSessionDeviceKind
 import com.beykus.beygram.kmp.ui.sessions.UiSessionsActions
+import com.beykus.beygram.kmp.ui.sessions.UiSessionsLabels
 import com.beykus.beygram.kmp.ui.sessions.UiSessionsState
 import com.beykus.beygram.kmp.ui.storage.StorageSettingsScreen
 import com.beykus.beygram.kmp.ui.storage.UiStorageActions
 import com.beykus.beygram.kmp.ui.storage.UiStorageCategory
+import com.beykus.beygram.kmp.ui.storage.UiStorageLabels
 import com.beykus.beygram.kmp.ui.storage.UiStorageRetention
 import com.beykus.beygram.kmp.ui.storage.UiStorageSizeLimit
 import com.beykus.beygram.kmp.ui.storage.UiStorageState
@@ -67,6 +69,7 @@ class StorageAndSessionsUiTest {
                             state = state.copy(sizeLimit = it)
                         },
                     ),
+                    labels = UiStorageLabels.English,
                 )
             }
         }
@@ -146,6 +149,7 @@ class StorageAndSessionsUiTest {
                         },
                         onDismissTerminate = { state = state.copy(targetSession = null) },
                     ),
+                    labels = UiSessionsLabels.English,
                 )
             }
         }

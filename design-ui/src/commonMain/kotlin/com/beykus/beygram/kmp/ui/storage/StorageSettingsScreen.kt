@@ -56,7 +56,7 @@ fun StorageSettingsScreen(
     state: UiStorageState,
     actions: UiStorageActions,
     modifier: Modifier = Modifier,
-    labels: UiStorageLabels = UiStorageLabels.English,
+    labels: UiStorageLabels = UiStorageLabels.Russian,
 ) {
     val p = workspacePalette.current
     var pendingClear by remember { mutableStateOf<ClearScope?>(null) }

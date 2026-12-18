@@ -989,6 +989,6 @@ private fun SlimTrackPlayer(track: UiTrack, toggle: () -> Unit, labels: ChatLabe
 
 /** Standalone compact player kept for previews/tests; renders the same 36dp flat strip. */
 @Composable
-fun MiniPlayer(track: UiTrack, toggle: () -> Unit, labels: ChatLabels = ChatLabels.English) {
+fun MiniPlayer(track: UiTrack, toggle: () -> Unit, labels: ChatLabels = ChatLabels.Russian) {
     SlimTrackPlayer(track, toggle, labels)
 }
