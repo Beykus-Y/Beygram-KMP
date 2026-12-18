@@ -14,7 +14,12 @@ kotlin {
         compilerOptions.jvmTarget.set(JvmTarget.JVM_21)
     }
     jvm("desktop") { compilerOptions.jvmTarget.set(JvmTarget.JVM_21) }
-    iosArm64(); iosSimulatorArm64()
+    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "BeyGramKmp"
+            isStatic = false
+        }
+    }
     sourceSets {
         commonMain.dependencies {
             implementation(project(":design-ui"))
