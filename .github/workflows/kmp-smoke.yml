@@ -21,6 +21,12 @@ jobs:
         shell: pwsh
         run: |
           .\gradlew.bat :design-ui:desktopTest :composeApp:desktopTest :composeApp:run --args="--smoke" --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-proof-desktop
+          path: composeApp/build/reports/chat-media-frames/*.png
+          if-no-files-found: error
+          retention-days: 5
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 42
@@ -48,3 +54,9 @@ jobs:
           path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
           if-no-files-found: error
           retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-proof-android
+          path: build/chat-media-proof/*.png
+          if-no-files-found: error
+          retention-days: 5

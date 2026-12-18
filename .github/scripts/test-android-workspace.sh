@@ -17,3 +17,16 @@ grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
 grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+
+test_class=com.beykus.beygram.kmp.android.ChatMediaAppAndroidTest
+test_method=opensPhotoAndRequestsVoiceOnlyAfterExplicitDownload
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+mkdir -p build/chat-media-proof
+for frame in chat-media-viewer chat-media-progress; do
+    adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
+    test -s "build/chat-media-proof/$frame.png"
+done

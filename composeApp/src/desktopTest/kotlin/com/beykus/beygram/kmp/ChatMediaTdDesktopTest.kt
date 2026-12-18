@@ -1,0 +1,122 @@
+package com.beykus.beygram.kmp
+
+import io.xbot.tdlib.TdLib
+import io.xbot.tdlib.TdLibUnavailableException
+import io.xbot.tdlib.TdLogMessageHandler
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.serialization.json.*
+import java.nio.file.Files
+import kotlin.test.*
+import kotlin.time.Duration
+
+class ChatMediaTdDesktopTest {
+    @Test fun actualWrapperMapsPhotoAndReadsACompletedFileAfterNativeUpdate() = runBlocking {
+        val root = Files.createTempDirectory("media-td-test")
+        val file = root.resolve("fixture.jpg")
+        val bytes = byteArrayOf(10,20,30,40)
+        Files.write(file,bytes)
+        val fixture = TdMediaFixture(file.toString())
+        val gateway = TdGateway(root.toString(),fixture)
+        try {
+            withTimeout(12_000) {
+                assertEquals("1.8.71",gateway.start())
+                gateway.login.first { it == LoginStep.Ready }
+                val message = gateway.history(42).single()
+                assertEquals("Photo caption",message.body)
+                val asset = assertNotNull(message.media?.file)
+                assertEquals(ChatMediaKind.Photo,asset.kind)
+                assertEquals(27,asset.fileId)
+                assertTrue(asset.canDownload)
+                val transfer = async {
+                    gateway.transferMedia(asset).mapNotNull { (it as? ChatMediaTransfer.Cached)?.imageBytes }.first()
+                }
+                val request = fixture.downloads.receive()
+                assertEquals(27, request.getValue("file_id").jsonPrimitive.int)
+                assertEquals(8*1024*1024+1,request.getValue("limit").jsonPrimitive.int)
+                assertTrue(request["synchronous"] == null || !request.getValue("synchronous").jsonPrimitive.boolean)
+                fixture.complete()
+                assertContentEquals(bytes,transfer.await())
+                fixture.protected = true
+                val blocked = assertNotNull(gateway.history(42).single().media?.file)
+                assertFalse(blocked.canDownload)
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(blocked).first())
+                assertTrue(fixture.downloads.tryReceive().isFailure)
+            }
+        } finally {
+            withTimeout(4_000) { gateway.shutdown() }
+            root.toFile().deleteRecursively()
+        }
+    }
+}
+private class TdMediaFixture(private val path: String) : TdLib {
+    @Volatile var protected = false
+    val downloads = Channel<JsonObject>(Channel.UNLIMITED)
+    private val events = Channel<String>(Channel.UNLIMITED)
+    override fun createClientId() = 1
+    private fun file(complete: Boolean = false) = buildJsonObject {
+        put("@type","file"); put("id",27); put("size",4); put("expected_size",4)
+        put("local",buildJsonObject {
+            put("@type","localFile"); put("can_be_downloaded",true)
+            put("is_downloading_active",!complete); put("is_downloading_completed",complete)
+            if (complete) { put("path",path); put("downloaded_prefix_size",4) }
+        })
+        put("remote",buildJsonObject { put("@type","remoteFile") })
+    }
+    fun complete() {
+        events.trySend(buildJsonObject { put("@type","updateFile"); put("@client_id",1); put("file",file(true)) }.toString())
+    }
+    private fun authorization(type: String) {
+        events.trySend("""{"@type":"updateAuthorizationState","@client_id":1,"authorization_state":{"@type":"$type"}}""")
+    }
+    override fun send(clientId: Int, request: String) {
+        val json = Json.parseToJsonElement(request).jsonObject
+        val kind = json.getValue("@type").jsonPrimitive.content
+        val answer = buildJsonObject {
+            put("@client_id",clientId)
+            json["@extra"]?.let { put("@extra",it) }
+            when (kind) {
+                "getOption" -> { put("@type","optionValueString"); put("value","1.8.71") }
+                "getChat" -> {
+                    put("@type","chat"); put("id",42); put("title","Photo fixture")
+                    put("has_protected_content",protected)
+                    put("type",buildJsonObject { put("@type","chatTypePrivate"); put("user_id",42) })
+                    for ((key,type) in listOf("permissions" to "chatPermissions",
+                        "notification_settings" to "chatNotificationSettings", "available_reactions" to "chatAvailableReactionsAll",
+                        "video_chat" to "videoChat")) put(key,buildJsonObject { put("@type",type) })
+                }
+                "getChatHistory" -> {
+                    put("@type","messages");put("messages",buildJsonArray { add(buildJsonObject {
+                        put("@type","message"); put("id",8); put("chat_id",42); put("can_be_saved",true)
+                        for (k in listOf("sender_id","receiver_id")) put(k,buildJsonObject {
+                            put("@type","messageSenderUser");put("user_id",9)
+                        })
+                        put("content",buildJsonObject {
+                            put("@type","messagePhoto")
+                            put("photo",buildJsonObject {
+                                put("@type","photo")
+                                put("sizes",buildJsonArray { add(buildJsonObject {
+                                    put("@type","photoSize"); put("type","m");put("width",120);put("height",80);put("photo",file())
+                                }) })
+                            })
+                            put("caption",buildJsonObject { put("@type","formattedText");put("text","Photo caption") })
+                        })
+                    }) })
+                }
+                "downloadFile" -> {
+                    file().forEach { (key,value) -> put(key,value) };downloads.trySend(json)
+                }
+                else -> put("@type","ok")
+            }
+        }
+        events.trySend(answer.toString())
+        if (kind == "getOption") authorization("authorizationStateReady")
+        if (kind == "close") { authorization("authorizationStateClosed"); events.close() }
+    }
+    override suspend fun receive(timeout: Duration) =
+        events.receiveCatching().getOrNull() ?: throw TdLibUnavailableException("Fixture closed")
+    override suspend fun execute(request: String) = """{"@type":"ok"}"""
+    override fun setLogMessageHandler(maxVerbosityLevel: Int, handler: TdLogMessageHandler?) = Unit
+}

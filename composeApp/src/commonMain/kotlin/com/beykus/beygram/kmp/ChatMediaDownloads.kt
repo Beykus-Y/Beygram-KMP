@@ -45,7 +45,9 @@ internal class ChatMediaDownloads(
         val entry = lock.withLock {
             val cached = cacheLock.withLock { ready[ref.chatId to ref.fileId] }
             if (!permitted(ref)) return@withLock null
-            val current = entries[ref.fileId]
+            val current = entries[ref.fileId]?.takeUnless {
+                it.job.isCompleted && it.progress.value == ChatMediaTransfer.Failed
+            }
             val active = current ?: Entry(ref).also {
                 if (entries.size >= 48) return@withLock null
                 entries[ref.fileId] = it
@@ -74,7 +76,7 @@ internal class ChatMediaDownloads(
                     if (entry.subscribers == 0) {
                         // The native cancel runs before a replacement request for this file can begin.
                         entry.job.cancelAndJoin()
-                        entries.remove(ref.fileId)
+                        if (entries[ref.fileId] === entry) entries.remove(ref.fileId)
                     }
                 }
             }
