@@ -16,7 +16,26 @@ $report = Join-Path $extracted 'startup-proof.txt'
 $stdout = Join-Path $extracted 'launcher-out.txt'
 $stderr = Join-Path $extracted 'launcher-error.txt'
 # Do not let the launcher find the system (CI) JDK via PATH or JAVA_HOME.
-$git = (Get-Command git -CommandType Application).Source
+$commit = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}
+$env:JAVA_HOME = ''
+$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+$p = Start-Process -FilePath $launchers[0].FullName -WorkingDirectory $extracted -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @('--smoke', ('"--smoke-report=' + $report + '"'))
+if (!$p.WaitForExit(95000)) {
+    Stop-Process -Id $p.Id
+    throw "Portable smoke did not exit in time"
+}
+if ($p.ExitCode -ne 0 -or !(Test-Path $report) -or (Get-Content -Raw $report) -ne 'window-visible; TDLib=1.8.71') {
+    Get-Content -LiteralPath $stdout,$stderr -ErrorAction SilentlyContinue
+    throw "Portable launcher exit=$($p.ExitCode); smoke-report-present=$(Test-Path $report)"
+}
+$commit | Set-Content -Encoding ascii (Join-Path $out.FullName 'BUILD-COMMIT.txt')
+Copy-Item docs/portable-builds.md (Join-Path $out.FullName 'SETUP.md')
+Copy-Item $report (Join-Path $out.FullName 'STARTUP-PROOF.txt')
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  BeyGram-KMP-Windows-x64.zip" | Set-Content -Encoding ascii (Join-Path $out.FullName 'SHA256SUMS.txt')
+Write-Host 'Extracted Windows launcher displayed a real window and loaded bundled native TDLib 1.8.71 without JAVA_HOME.'
+) { throw "Could not determine checked-out commit" }
 $env:JAVA_HOME = ''
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $p = Start-Process -FilePath $launchers[0].FullName -WorkingDirectory $extracted -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @('--smoke', ('"--smoke-report=' + $report + '"'))
