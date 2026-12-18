@@ -54,6 +54,7 @@ fun App(
     var notificationPreferences by remember(gateway) { mutableStateOf(NotificationPreferences()) }
     var selfProfile by remember(gateway) { mutableStateOf<SelfProfile?>(null) }
     val drawerNavigation = remember(gateway) { DesktopDrawerNavigation() }
+    var playerPanelOpenSignal by remember(gateway) { mutableIntStateOf(0) }
 
     LaunchedEffect(gateway, login) {
         selfProfile = if (login == LoginStep.Ready) {
@@ -90,6 +91,7 @@ fun App(
                 },
                 onOpenSaved = { drawerNavigation.requestSaved() },
                 onOpenContacts = { drawerNavigation.requestContacts() },
+                onPlayerPanelOpened = { playerPanelOpenSignal++ },
             ) {
                 TelegramSurface(
                     gateway,
@@ -97,6 +99,7 @@ fun App(
                     login,
                     onOpenSettings = { settingsOpen = true },
                     drawerNavigation = drawerNavigation,
+                    playerPanelOpenSignal = playerPanelOpenSignal,
                 )
             }
             if (settingsOpen && login == LoginStep.Ready) {
@@ -120,6 +123,7 @@ private fun TelegramSurface(
     login: LoginStep,
     onOpenSettings: () -> Unit = {},
     drawerNavigation: DesktopDrawerNavigation? = null,
+    playerPanelOpenSignal: Int = 0,
 ) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
@@ -154,6 +158,10 @@ private fun TelegramSurface(
     val searchSession = remember(gateway) { GlobalSearchSessionState() }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
     var contactsOpen by remember(gateway) { mutableStateOf(false) }
+
+    LaunchedEffect(playerPanelOpenSignal) {
+        if (playerPanelOpenSignal > 0) profileChatId = null
+    }
 
     var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
@@ -340,7 +348,7 @@ private fun TelegramSurface(
         }
         val chatMedia = remember(gateway) { mediaLoader(gateway) }
         val rawLoader = remember(richGateway) { richGateway?.let(::rawMediaLoader) }
-        val clipboard = LocalClipboardManager.current
+        val safeCopy = rememberSafeClipboardCopy()
 
         fun chatRowFor(ui: UiChat): ChatRow =
             rows.firstOrNull { it.id == ui.id }
@@ -509,7 +517,7 @@ private fun TelegramSurface(
                                     UiMessageAction.Copy -> scope.launch {
                                         val copied = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
                                             ?.ifBlank { msg.text } ?: msg.text
-                                        if (copied.isNotBlank()) clipboard.setText(AnnotatedString(copied))
+                                        if (copied.isNotBlank()) safeCopy(copied)
                                     }
                                     UiMessageAction.Edit -> {
                                         replyTarget = null
@@ -601,7 +609,8 @@ private fun TelegramSurface(
                 onConsumeDraftOverride = { draftOverride = null },
             )
 
-            ChatVoiceScope(gateway, chat?.id) {
+            ChatVoiceScope(gateway, chat?.id, chatTitle = chat?.title.orEmpty()) {
+                val activeVoiceBar = LocalChatMediaBarSlot.current
                 CompositionLocalProvider(
                     LocalChatMediaLoader provides chatMedia,
                     LocalRawMediaLoader provides rawLoader,
@@ -693,7 +702,7 @@ private fun TelegramSurface(
                                 }
                             },
                         ),
-                        hooks = hooks,
+                        hooks = hooks.copy(chatTopPlayerSlot = activeVoiceBar),
                     )
 
                     val msgToForward = forwardMessageId

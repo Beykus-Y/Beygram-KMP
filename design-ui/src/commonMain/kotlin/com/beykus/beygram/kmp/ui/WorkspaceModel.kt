@@ -111,6 +111,9 @@ data class DesktopChromeSlots(
     val railTop: (@Composable () -> Unit)? = null,
     val railBottom: (@Composable () -> Unit)? = null,
     val chatTopPlayer: (@Composable () -> Unit)? = null,
+    val chatListBottomDock: (@Composable () -> Unit)? = null,
+    val rightPanel: (@Composable () -> Unit)? = null,
+    val rightPanelWidth: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp(380f),
 )
 
 val LocalDesktopChrome = staticCompositionLocalOf { DesktopChromeSlots() }

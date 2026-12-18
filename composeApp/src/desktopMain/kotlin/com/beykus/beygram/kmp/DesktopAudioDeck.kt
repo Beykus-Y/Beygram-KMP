@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
@@ -145,6 +146,7 @@ internal class DesktopAudioDeck internal constructor(
     override val supportsVolume: Boolean = true
 
     private val lock = Any()
+    private val deckGeneration = AtomicLong(0L)
     private var current: Session? = null
     private var source: PreparedSource? = null
     private var sourceDurationMs: Long = 0L
@@ -152,35 +154,56 @@ internal class DesktopAudioDeck internal constructor(
     private val ffmpegFile: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { locateBundledFfmpeg() }
 
     override suspend fun load(media: MusicMedia) {
-        clear()
+        val gen = deckGeneration.incrementAndGet()
+        detachAndCloseAsync()
         var pendingSource: PreparedSource? = null
         var pendingSession: Session? = null
         try {
             val src = withContext(Dispatchers.IO) { prepareSource(media) }
+            if (deckGeneration.get() != gen) {
+                src.tempFile?.let { quiet { it.delete() } }
+                return
+            }
             pendingSource = src
             val executable = withContext(Dispatchers.IO) { ffmpegFile }
-            val created = Session(executable, src, tap, sinkProvider, initialVolume = synchronized(lock) { outputVolume })
+            if (deckGeneration.get() != gen) {
+                src.tempFile?.let { quiet { it.delete() } }
+                return
+            }
+            val created = withContext(Dispatchers.IO) {
+                Session(executable, src, tap, sinkProvider, initialVolume = synchronized(lock) { outputVolume })
+            }
             pendingSession = created
-            synchronized(lock) {
-                source = src
-                current = created
+            val adopted = synchronized(lock) {
+                if (deckGeneration.get() == gen) {
+                    source = src
+                    current = created
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!adopted) {
+                closeSessionAsync(created, src)
+                pendingSource = null
+                pendingSession = null
+                return
             }
             withContext(Dispatchers.IO) {
                 runInterruptible { created.awaitPrepared(prepareTimeoutMs) }
             }
             val duration = runCatching { created.snapshot().durationMs }.getOrDefault(0L)
-            synchronized(lock) { if (current === created) sourceDurationMs = duration }
+            synchronized(lock) { if (current === created && deckGeneration.get() == gen) sourceDurationMs = duration }
             pendingSource = null
             pendingSession = null
         } catch (t: Throwable) {
             val failedSession = pendingSession
             val failedSource = pendingSource
-            failedSession?.close()
             synchronized(lock) {
                 if (current === failedSession) current = null
                 if (source === failedSource) source = null
             }
-            failedSource?.tempFile?.let { quiet { it.delete() } }
+            closeSessionAsync(failedSession, failedSource)
             throw t
         }
     }
@@ -219,34 +242,36 @@ internal class DesktopAudioDeck internal constructor(
             volume = outputVolume
         }
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
+        val gen = deckGeneration.get()
         if (wasPlaying) old.pause()
         val fresh = try {
             val executable = withContext(Dispatchers.IO) { ffmpegFile }
-            val created = Session(
-                executable,
-                src,
-                tap,
-                sinkProvider,
-                startPositionMs = target,
-                knownDurationMs = duration,
-                initialVolume = volume,
-            )
+            val created = withContext(Dispatchers.IO) {
+                Session(
+                    executable,
+                    src,
+                    tap,
+                    sinkProvider,
+                    startPositionMs = target,
+                    knownDurationMs = duration,
+                    initialVolume = volume,
+                )
+            }
             try {
                 withContext(Dispatchers.IO) {
                     runInterruptible { created.awaitPrepared(prepareTimeoutMs) }
                 }
             } catch (t: Throwable) {
-                created.close()
+                closeSessionAsync(created, null)
                 throw t
             }
             created
         } catch (t: Throwable) {
-            synchronized(lock) { if (current === old && wasPlaying) old.resume() }
+            synchronized(lock) { if (current === old && deckGeneration.get() == gen && wasPlaying) old.resume() }
             throw t
         }
-        old.close()
         val adopted = synchronized(lock) {
-            if (source === src) {
+            if (source === src && deckGeneration.get() == gen) {
                 current = fresh
                 true
             } else {
@@ -254,9 +279,10 @@ internal class DesktopAudioDeck internal constructor(
             }
         }
         if (!adopted) {
-            fresh.close()
+            closeSessionAsync(fresh, null)
             return false
         }
+        closeSessionAsync(old, null)
         if (wasPlaying) fresh.resume()
         return true
     }
@@ -280,6 +306,11 @@ internal class DesktopAudioDeck internal constructor(
     }
 
     override fun clear() {
+        deckGeneration.incrementAndGet()
+        detachAndCloseAsync()
+    }
+
+    private fun detachAndCloseAsync() {
         val session: Session?
         val src: PreparedSource?
         synchronized(lock) {
@@ -289,8 +320,17 @@ internal class DesktopAudioDeck internal constructor(
             source = null
             sourceDurationMs = 0L
         }
-        session?.close()
-        src?.tempFile?.let { quiet { it.delete() } }
+        closeSessionAsync(session, src)
+    }
+
+    private fun closeSessionAsync(session: Session?, src: PreparedSource?) {
+        if (session == null && src?.tempFile == null) return
+        // Immediately silence output without blocking the UI/EDT thread, then join process/threads off-EDT.
+        session?.requestStopFast()
+        thread(start = true, isDaemon = true, name = "beygram-audio-cleanup") {
+            quiet { session?.close() }
+            src?.tempFile?.let { quiet { it.delete() } }
+        }
     }
 
     private fun prepareSource(media: MusicMedia): PreparedSource = when (media) {
@@ -302,15 +342,16 @@ internal class DesktopAudioDeck internal constructor(
                 quiet { file.delete() }
                 throw t
             }
-            PreparedSource(file.absolutePath, file, isStream = false)
+            PreparedSource(file.absolutePath, file, isStream = false, trackId = "demo:afterglow", urlHost = "local")
         }
         is MusicMedia.Local -> {
             val file = File(media.ref).absoluteFile
             require(file.isFile) { "Audio file is not available" }
-            PreparedSource(file.path, null, isStream = false)
+            PreparedSource(file.path, null, isStream = false, trackId = "local:${file.name}", urlHost = "local")
         }
         is MusicMedia.Stream -> {
-            val scheme = runCatching { URI(media.url).scheme?.lowercase() }.getOrNull()
+            val uri = runCatching { URI(media.url) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase()
             require(scheme == "http" || scheme == "https") { "Unsupported audio stream" }
             val headers = media.headers.mapKeys { (name, _) ->
                 require(name.matches(Regex("[A-Za-z0-9-]+"))) { "Unsupported audio stream header" }
@@ -319,7 +360,15 @@ internal class DesktopAudioDeck internal constructor(
                 require(value.none { it == '\r' || it == '\n' || it.code < 0x20 }) { "Unsupported audio stream header" }
                 value
             }
-            PreparedSource(media.url, null, isStream = true, headers = headers)
+            val safeHost = uri?.host.orEmpty().ifBlank { "unknown" }
+            PreparedSource(
+                input = media.url,
+                tempFile = null,
+                isStream = true,
+                headers = headers,
+                trackId = media.trackId.ifBlank { "stream" },
+                urlHost = safeHost,
+            )
         }
     }
 
@@ -328,6 +377,8 @@ internal class DesktopAudioDeck internal constructor(
         val tempFile: File?,
         val isStream: Boolean,
         val headers: Map<String, String> = emptyMap(),
+        val trackId: String = "",
+        val urlHost: String = "",
     )
 
     private class Session(
@@ -350,15 +401,22 @@ internal class DesktopAudioDeck internal constructor(
         private val workerThread: Thread
 
         @Volatile private var closed = false
+        @Volatile private var disposed = false
         @Volatile private var volume: Float = initialVolume.coerceIn(0f, 1f)
+        private val sourceMeta = source
         private var wantPlay = false
         private var started = false
         private var ended = false
+        private var endedNaturally = false
+        private var earlyEof = false
+        private var endReason: String? = null
         private var prepared = false
         private var probed = false
         private var pending: ByteArray? = null
         private var error: String? = null
         private var durationMs = if (knownDurationMs > 0L) knownDurationMs else 0L
+        private var bytesRead = 0L
+        private val stderrTail = ArrayDeque<String>(14)
 
         init {
             val command = buildList {
@@ -372,6 +430,17 @@ internal class DesktopAudioDeck internal constructor(
                     // Remote streams must never be able to read local files through a playlist.
                     add("-protocol_whitelist")
                     add("http,https,tcp,tls,crypto")
+                    // Resilient HTTP reconnects prevent ~10s CDN hiccups from causing silent early EOF.
+                    add("-reconnect")
+                    add("1")
+                    add("-reconnect_streamed")
+                    add("1")
+                    add("-reconnect_on_network_error")
+                    add("1")
+                    add("-reconnect_delay_max")
+                    add("2")
+                    add("-rw_timeout")
+                    add("15000000")
                     val userAgent = source.headers.entries
                         .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
                     if (userAgent != null) {
@@ -478,7 +547,24 @@ internal class DesktopAudioDeck internal constructor(
             val rawPosition = (startPositionMs + sink.positionMs()).coerceAtLeast(0L)
             val position = if (duration > 0) rawPosition.coerceAtMost(duration) else rawPosition
             when {
-                ended -> DeckState(if (duration > 0) duration else position, duration, false, false)
+                earlyEof -> DeckState(
+                    positionMs = position,
+                    durationMs = duration,
+                    playing = false,
+                    starting = false,
+                    endedNaturally = false,
+                    earlyEof = true,
+                    endReason = endReason,
+                )
+                ended -> DeckState(
+                    positionMs = if (duration > 0) duration else position,
+                    durationMs = duration,
+                    playing = false,
+                    starting = false,
+                    endedNaturally = endedNaturally,
+                    earlyEof = false,
+                    endReason = endReason,
+                )
                 !wantPlay -> DeckState(position, duration, false, false)
                 else -> {
                     val playing = started
@@ -488,9 +574,23 @@ internal class DesktopAudioDeck internal constructor(
             }
         }
 
-        fun close() {
+        fun requestStopFast() {
             stateLock.withLock {
                 if (closed) return
+                closed = true
+                wantPlay = false
+                started = false
+                gate.reset()
+                stateChanged.signalAll()
+            }
+            preparedLatch.countDown()
+            quiet { sink.pause() }
+        }
+
+        fun close() {
+            stateLock.withLock {
+                if (disposed) return
+                disposed = true
                 closed = true
                 wantPlay = false
                 started = false
@@ -522,6 +622,10 @@ internal class DesktopAudioDeck internal constructor(
                 BufferedReader(InputStreamReader(process.errorStream, Charsets.UTF_8)).use { input ->
                     while (true) {
                         val line = input.readLine() ?: break
+                        stateLock.withLock {
+                            if (stderrTail.size >= 12) stderrTail.removeFirst()
+                            stderrTail.addLast(line.take(200))
+                        }
                         val match = DURATION_PATTERN.find(line)
                         if (match != null) {
                             val hours = match.groupValues[1].toLongOrNull()
@@ -595,6 +699,7 @@ internal class DesktopAudioDeck internal constructor(
                         while (!wantPlay && !closed) stateChanged.await()
                         if (closed) return
                         if (error != null) return
+                        bytesRead += chunk.size
                         started = true
                     }
                     deliverTap(chunk)
@@ -611,10 +716,25 @@ internal class DesktopAudioDeck internal constructor(
             val code = waitForExit()
             if (closed) return
             quiet { stderrThread.join(500) }
+            val actualPosMs = (startPositionMs + sink.positionMs()).coerceAtLeast(0L)
+            val snapDuration: Long
+            val snapBytes: Long
+            val tail: String
+            stateLock.withLock {
+                snapDuration = durationMs
+                snapBytes = bytesRead
+                tail = stderrTail.joinToString(" | ")
+            }
             if (code == 0) {
+                val isEarly = isEarlyStreamEof(actualPosMs, snapDuration)
+                val reason = if (isEarly) "early_eof" else "natural_eof"
+                logStreamEvent(reason, code, actualPosMs, snapDuration, snapBytes, tail)
                 stateLock.withLock {
                     if (closed) return
-                    ended = true
+                    ended = !isEarly
+                    endedNaturally = !isEarly
+                    earlyEof = isEarly
+                    endReason = reason
                     wantPlay = false
                     started = false
                     gate.reset()
@@ -622,8 +742,24 @@ internal class DesktopAudioDeck internal constructor(
                     stateChanged.signalAll()
                 }
             } else {
+                logStreamEvent("exit_error", code, actualPosMs, snapDuration, snapBytes, tail)
                 fail("Audio decoder failed (exit $code)")
             }
+        }
+
+        private fun logStreamEvent(
+            reason: String,
+            exitCode: Int?,
+            positionMs: Long,
+            durationMs: Long,
+            bytes: Long,
+            tail: String,
+        ) {
+            System.err.println(
+                "[BeyGramAudio] stream_event trackId=${sourceMeta.trackId} host=${sourceMeta.urlHost} " +
+                    "bytesRead=$bytes exitCode=${exitCode ?: "n/a"} positionMs=$positionMs " +
+                    "durationMs=$durationMs reason=$reason stderrTail=\"${tail.replace('\n', ' ').take(400)}\"",
+            )
         }
 
         private fun waitForExit(): Int {
@@ -641,14 +777,22 @@ internal class DesktopAudioDeck internal constructor(
         }
 
         private fun fail(message: String) {
+            val actualPosMs = (startPositionMs + sink.positionMs()).coerceAtLeast(0L)
+            val snapDuration: Long
+            val snapBytes: Long
+            val tail: String
             stateLock.withLock {
                 if (closed) return
+                snapDuration = durationMs
+                snapBytes = bytesRead
+                tail = stderrTail.joinToString(" | ")
                 if (error == null) error = message
                 wantPlay = false
                 started = false
                 gate.reset()
                 stateChanged.signalAll()
             }
+            logStreamEvent("error:$message", null, actualPosMs, snapDuration, snapBytes, tail)
             preparedLatch.countDown()
             quiet { sink.pause() }
             quiet { process.destroy() }

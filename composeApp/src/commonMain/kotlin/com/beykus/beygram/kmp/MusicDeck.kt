@@ -12,9 +12,25 @@ internal sealed interface MusicMedia {
         val url: String,
         val hls: Boolean,
         val headers: Map<String, String> = emptyMap(),
+        val trackId: String = "",
     ) : MusicMedia { override fun toString() = "Catalog stream" }
 }
-internal data class DeckState(val positionMs: Long, val durationMs: Long, val playing: Boolean, val starting:Boolean = false)
+internal data class DeckState(
+    val positionMs: Long,
+    val durationMs: Long,
+    val playing: Boolean,
+    val starting: Boolean = false,
+    val endedNaturally: Boolean = false,
+    val earlyEof: Boolean = false,
+    val endReason: String? = null,
+)
+
+/**
+ * Returns true when a stream terminates noticeably before the known track duration,
+ * indicating a truncated/dropped stream rather than natural playback completion.
+ */
+internal fun isEarlyStreamEof(positionMs: Long, durationMs: Long): Boolean =
+    durationMs > 10_000L && positionMs < durationMs - 3_000L
 internal interface MusicDeck {
     val supportsCatalogStreams: Boolean
     val supportsSeek: Boolean get() = false

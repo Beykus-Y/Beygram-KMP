@@ -83,6 +83,8 @@ import com.beykus.beygram.kmp.music.YandexWaveSettingGroup
 import com.beykus.beygram.kmp.music.YandexWaveSettings
 import com.beykus.beygram.kmp.music.seedsFor
 import com.beykus.beygram.kmp.music.titlesFor
+import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
+import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import com.beykus.beygram.kmp.ui.workspaceColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -263,7 +265,8 @@ internal fun YandexMusicPanel(
     val platformOpenUrl = rememberExternalUrlOpener()
     val openUrl = openUrlOverride ?: platformOpenUrl
     val deviceId = remember { newDeviceId() }
-    val clipboard = LocalClipboardManager.current
+    val safeCopy = rememberSafeClipboardCopy()
+    var copyError by remember { mutableStateOf<String?>(null) }
 
     var pending by remember { mutableStateOf<YandexDeviceCode?>(null) }
     var authBusy by remember { mutableStateOf(false) }
@@ -489,8 +492,13 @@ internal fun YandexMusicPanel(
                         }
                         Button(
                             onClick = {
-                                clipboard.setText(AnnotatedString(code.userCode))
-                                copied = true
+                                if (safeCopy(code.userCode)) {
+                                    copied = true
+                                    copyError = null
+                                } else {
+                                    copied = false
+                                    copyError = CLIPBOARD_BUSY_MESSAGE
+                                }
                             },
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -507,6 +515,13 @@ internal fun YandexMusicPanel(
                                 color = Color(0xff1f7a3a),
                                 style = MaterialTheme.typography.caption,
                                 modifier = Modifier.testTag("yandexCopiedIndicator"),
+                            )
+                        } else if (copyError != null) {
+                            Text(
+                                copyError!!,
+                                color = p.muted,
+                                style = MaterialTheme.typography.caption,
+                                modifier = Modifier.testTag("yandexCopyError"),
                             )
                         }
                         OutlinedButton(
@@ -699,8 +714,18 @@ internal fun YandexMusicPanel(
         return effective.seeds(YandexWave.MY_WAVE_SEED) + catalog?.seedsFor(waveServerChoice).orEmpty()
     }
 
+    val activeYandexTrackId = session.currentTrack?.key
+        ?.takeIf { it.startsWith("yandex:") }
+        ?.removePrefix("yandex:")
+        ?.substringBefore(':')
+    val activeYandexPlaying = session.status.playing || session.status.starting
+
     fun playTrack(track: Track, queueSource: List<Track> = listOf(track), report: (String) -> Unit) {
-        if (resolving != null || session.busy) return
+        if (activeYandexTrackId == track.id.id && session.error.isBlank()) {
+            session.toggle()
+            return
+        }
+        if (resolving != null) return
         resolving = track.id.id
         report("")
         scope.launch {
@@ -717,15 +742,13 @@ internal fun YandexMusicPanel(
                                 key = "yandex:${item.id.id}:$index",
                                 title = item.title,
                                 artist = item.artist + if (isCurrent && stream.previewOnly) " · preview" else "",
-                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls) else null,
+                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id) else null,
                                 artworkUrl = item.artworkUrl,
                                 durationMs = item.durationMs,
                                 bgMixEligible = false,
-                                resolve = if (isCurrent) null else {
-                                    {
-                                        val next = authorized { api.resolve(item.id) }
-                                        if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls) else null
-                                    }
+                                resolve = {
+                                    val next = authorized { api.resolve(item.id) }
+                                    if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls, trackId = item.id.id) else null
                                 },
                             )
                         }
@@ -992,6 +1015,8 @@ internal fun YandexMusicPanel(
                     busy = session.busy || collectionBusy,
                     resolvingId = resolving,
                     likingId = likingId,
+                    activeTrackId = activeYandexTrackId,
+                    activePlaying = activeYandexPlaying,
                     onPlay = { track -> playTrack(track, tracks) { collectionNote = it } },
                     onLike = { track -> toggleLike(track) },
                 )
@@ -1069,6 +1094,8 @@ internal fun YandexMusicPanel(
                 busy = session.busy || waveBusy,
                 resolvingId = resolving,
                 likingId = likingId,
+                activeTrackId = activeYandexTrackId,
+                activePlaying = activeYandexPlaying,
                 onPlay = { track -> playTrack(track, waveTracks) { waveNote = it } },
                 onLike = { track -> toggleLike(track) },
             )
@@ -1273,6 +1300,8 @@ internal fun YandexMusicPanel(
                 busy = session.busy || searchBusy,
                 resolvingId = resolving,
                 likingId = likingId,
+                activeTrackId = activeYandexTrackId,
+                activePlaying = activeYandexPlaying,
                 onPlay = { track -> playTrack(track, results) { note = it } },
                 onLike = { track -> toggleLike(track) },
             )
@@ -1635,6 +1664,8 @@ internal fun YandexTrackListCard(
     busy: Boolean,
     resolvingId: String?,
     likingId: String?,
+    activeTrackId: String? = null,
+    activePlaying: Boolean = false,
     onPlay: (Track) -> Unit,
     onLike: (Track) -> Unit,
 ) {
@@ -1661,6 +1692,7 @@ internal fun YandexTrackListCard(
                         if (index > 0) {
                             Divider(color = p.text.copy(alpha = 0.08f), modifier = Modifier.padding(start = 70.dp))
                         }
+                        val isActive = activeTrackId == track.id.id
                         YandexTrackRow(
                             track = track,
                             liked = track.id.id in likedIds,
@@ -1668,6 +1700,8 @@ internal fun YandexTrackListCard(
                             busy = busy,
                             resolving = resolvingId == track.id.id,
                             liking = likingId == track.id.id,
+                            isActive = isActive,
+                            isPlaying = isActive && activePlaying,
                             onPlay = { onPlay(track) },
                             onLike = { onLike(track) },
                         )
@@ -1686,16 +1720,20 @@ private fun YandexTrackRow(
     busy: Boolean,
     resolving: Boolean,
     liking: Boolean,
+    isActive: Boolean = false,
+    isPlaying: Boolean = false,
     onPlay: () -> Unit,
     onLike: () -> Unit,
 ) {
     val p = workspaceColors()
-    val enabled = canPlay && !busy && !resolving
+    val enabled = canPlay && (!busy || isActive) && !resolving
     Row(
         Modifier
             .fillMaxWidth()
+            .then(if (isActive) Modifier.background(p.selection) else Modifier)
             .then(if (enabled) Modifier.clickable(onClick = onPlay) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .testTag(if (isActive) "yandexActiveTrackRow-${track.id.id}" else "yandexTrackRow-${track.id.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         YandexCoverBox(
@@ -1710,7 +1748,8 @@ private fun YandexTrackRow(
             Text(
                 track.title,
                 style = MaterialTheme.typography.subtitle1,
-                fontWeight = FontWeight.Medium,
+                color = if (isActive) p.accentInk else p.text,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1745,7 +1784,11 @@ private fun YandexTrackRow(
         if (canPlay) {
             TextButton(enabled = enabled, onClick = onPlay) {
                 Text(
-                    if (resolving) "…" else "Play",
+                    when {
+                        resolving -> "…"
+                        isPlaying -> "Пауза"
+                        else -> "Play"
+                    },
                     color = if (enabled) p.accentInk else p.muted,
                     fontWeight = FontWeight.SemiBold,
                 )
