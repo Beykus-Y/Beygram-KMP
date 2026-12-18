@@ -1,0 +1,40 @@
+package com.beykus.beygram.kmp
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
+
+enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupported, Closed }
+data class ChatRow(val id: Long, val title: String)
+/** Sent means TDLib accepted the message on the server, not delivery or read by the recipient. */
+enum class TextStatus { Sent, Pending, Failed }
+data class TextRow(val id: Long, val body: String, val outgoing: Boolean, val status: TextStatus = TextStatus.Sent)
+
+/** The only contract application code needs. Wrapper-generated classes stay in TdGateway. */
+interface Telegram : AutoCloseable {
+    val login: Flow<LoginStep>
+    val changedChats: Flow<Long>
+    suspend fun start(): String
+    suspend fun configure(apiId: Int, apiHash: String)
+    suspend fun authenticate(step: LoginStep, value: String)
+    suspend fun chats(): List<ChatRow>
+    suspend fun open(chat: Long)
+    suspend fun history(chat: Long): List<TextRow>
+    suspend fun leave(chat: Long)
+    /** Returns after the request is accepted by TDLib, not after server confirmation. */
+    suspend fun send(chat: Long, text: String)
+    suspend fun shutdown()
+}
+
+/** Subscribe before the first snapshot. Coalesce only relevant updates, not updates across chats. */
+internal fun Telegram.observeHistory(chat: Long): Flow<List<TextRow>> = channelFlow {
+    val refresh = Channel<Unit>(Channel.CONFLATED)
+    launch(start = CoroutineStart.UNDISPATCHED) {
+        changedChats.filter { it == chat }.collect { refresh.trySend(Unit) }
+    }
+    refresh.trySend(Unit)
+    for (request in refresh) send(history(chat))
+}
