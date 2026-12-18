@@ -58,6 +58,7 @@ data class FolderChatItem(
     val isGroup: Boolean = false,
     val isChannel: Boolean = false,
     val isSecret: Boolean = false,
+    internal val previewAllowed: Boolean = false,
 )
 
 val telegramChatListOrder: Comparator<FolderChatItem> =

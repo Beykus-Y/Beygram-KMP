@@ -11,7 +11,9 @@ import com.beykus.beygram.kmp.search.parseGlobalSearchQuery
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.TdLibUnavailableException
 import io.xbot.tdlib.TdLogMessageHandler
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -31,11 +33,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
 
 private class FoldersAndSearchTdFixture : TdLib {
-    val requests = mutableListOf<JsonObject>()
+    val requests = CopyOnWriteArrayList<JsonObject>()
     private val events = Channel<String>(Channel.UNLIMITED)
     var failServerChatSearch = false
+    var incrementalFolder = false
+    private var loadedFixtureCount = 0
+    @Volatile var freezeChatId: Long? = null
+    val delayedReply = CompletableDeferred<String>()
+    suspend fun releaseDelayedReply() { events.send(delayedReply.await()) }
 
     fun emitAuth(type: String) {
         events.trySend(
@@ -112,11 +120,13 @@ private class FoldersAndSearchTdFixture : TdLib {
 
     override fun createClientId() = 1
 
-    private fun chatJson(id: Long, title: String, isSecret: Boolean = false, folderId: Int? = null): JsonObject =
+    private fun chatJson(id: Long, title: String, isSecret: Boolean = false, folderId: Int? = null,
+        protected: Boolean = false): JsonObject =
         buildJsonObject {
             put("@type", "chat")
             put("id", id)
             put("title", title)
+            put("has_protected_content", protected)
             put(
                 "type",
                 buildJsonObject {
@@ -161,6 +171,24 @@ private class FoldersAndSearchTdFixture : TdLib {
             )) put(k, buildJsonObject { put("@type", t) })
         }
 
+    private fun messageJson(id:Long, chat:Long, body:String, sender:Long = 7L,
+        saved:Boolean = true, ephemeral:Boolean = false) = buildJsonObject {
+        put("@type","message")
+        put("id",id)
+        put("chat_id",chat)
+        put("date",1_700_000_000)
+        put("can_be_saved",saved)
+        if (ephemeral) put("self_destruct_type", buildJsonObject {
+            put("@type", "messageSelfDestructTypeTimer"); put("self_destruct_time", 5)
+        })
+        put("sender_id",buildJsonObject { put("@type","messageSenderUser"); put("user_id",sender) })
+        put("receiver_id",buildJsonObject { put("@type","messageSenderUser"); put("user_id",8L) })
+        put("content",buildJsonObject {
+            put("@type","messageText")
+            put("text",buildJsonObject { put("@type","formattedText"); put("text",body) })
+        })
+    }
+
     override fun send(clientId: Int, request: String) {
         val json = Json.parseToJsonElement(request).jsonObject
         requests += json
@@ -174,9 +202,15 @@ private class FoldersAndSearchTdFixture : TdLib {
                     put("value", "1.8.71")
                 }
                 "loadChats" -> {
-                    put("@type", "error")
-                    put("code", 404)
-                    put("message", "No more chats")
+                    if (incrementalFolder && loadedFixtureCount < 3) {
+                        // Native is allowed to deliver fewer than the requested page size.
+                        loadedFixtureCount += 1
+                        put("@type", "ok")
+                    } else {
+                        put("@type", "error")
+                        put("code", 404)
+                        put("message", "No more chats")
+                    }
                 }
                 "getChats" -> {
                     val listType = json["chat_list"]?.jsonObject?.get("@type")?.jsonPrimitive?.content
@@ -186,8 +220,10 @@ private class FoldersAndSearchTdFixture : TdLib {
                         "chat_ids",
                         buildJsonArray {
                             if (listType == "chatListFolder") {
-                                add(JsonPrimitive(101L))
-                                add(JsonPrimitive(102L))
+                                val max = json.getValue("limit").jsonPrimitive.int
+                                val ids = if (incrementalFolder) (101L..103L).take(loadedFixtureCount)
+                                    else listOf(101L,102L)
+                                ids.take(max).forEach { add(JsonPrimitive(it)) }
                             } else {
                                 add(JsonPrimitive(101L))
                             }
@@ -199,7 +235,10 @@ private class FoldersAndSearchTdFixture : TdLib {
                     val obj = when (id) {
                         101L -> chatJson(101L, "Alpha Chat", folderId = 10)
                         102L -> chatJson(102L, "Pinned Work", folderId = 10)
+                        103L -> chatJson(103L, "Older Work", folderId = 10)
                         201L -> chatJson(201L, "Public News")
+                        993L -> chatJson(993L, "Protected fixture", protected = true)
+                        998L -> buildJsonObject { put("@type", "error"); put("code", 404); put("message", "No chat") }
                         999L -> chatJson(999L, "Secret Whisper", isSecret = true)
                         else -> chatJson(id, "Chat $id")
                     }
@@ -243,58 +282,14 @@ private class FoldersAndSearchTdFixture : TdLib {
                         "messages",
                         buildJsonArray {
                             if (offset.isEmpty()) {
-                                add(
-                                    buildJsonObject {
-                                        put("@type", "message")
-                                        put("id", 501L)
-                                        put("chat_id", 101L)
-                                        put("date", 1_700_000_000)
-                                        put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
-                                        put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
-                                        put(
-                                            "content",
-                                            buildJsonObject {
-                                                put("@type", "messageText")
-                                                put("text", buildJsonObject { put("@type", "formattedText"); put("text", "Hello global match") })
-                                            }
-                                        )
-                                    }
-                                )
-                                add(
-                                    buildJsonObject {
-                                        put("@type", "message")
-                                        put("id", 502L)
-                                        put("chat_id", 999L)
-                                        put("date", 1_700_000_001)
-                                        put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
-                                        put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
-                                        put(
-                                            "content",
-                                            buildJsonObject {
-                                                put("@type", "messageText")
-                                                put("text", buildJsonObject { put("@type", "formattedText"); put("text", "Secret must be hidden") })
-                                            }
-                                        )
-                                    }
-                                )
+                                add(messageJson(501,101,"Hello global match"))
+                                add(messageJson(502,999,"Secret must be hidden",sender=97))
+                                add(messageJson(504,998,"Unknown chat must be hidden",sender=98))
+                                add(messageJson(505,993,"Protected chat preview must be hidden",sender=93))
+                                add(messageJson(506,101,"Restricted message preview must be hidden",sender=96,saved=false))
+                                add(messageJson(507,101,"Ephemeral preview must be hidden",sender=95,ephemeral=true))
                             } else {
-                                add(
-                                    buildJsonObject {
-                                        put("@type", "message")
-                                        put("id", 503L)
-                                        put("chat_id", 102L)
-                                        put("date", 1_700_000_010)
-                                        put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
-                                        put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
-                                        put(
-                                            "content",
-                                            buildJsonObject {
-                                                put("@type", "messageText")
-                                                put("text", buildJsonObject { put("@type", "formattedText"); put("text", "Page two hit") })
-                                            }
-                                        )
-                                    }
-                                )
+                                add(messageJson(503,102,"Page two hit"))
                             }
                         }
                     )
@@ -302,7 +297,13 @@ private class FoldersAndSearchTdFixture : TdLib {
                 else -> put("@type", "ok")
             }
         }
-        events.trySend(answer.toString())
+        if (kind == "getChat" && json["chat_id"]?.jsonPrimitive?.content?.toLongOrNull() == freezeChatId &&
+            freezeChatId != null) {
+            freezeChatId = null
+            delayedReply.complete(answer.toString())
+        } else {
+            events.trySend(answer.toString())
+        }
         if (kind == "getOption") emitAuth("authorizationStateReady")
         if (kind == "close") {
             emitAuth("authorizationStateClosed")
@@ -403,7 +404,11 @@ class FoldersAndSearchTdDesktopTest {
                     )
                     val page1 = gateway.searchGlobalMessages("hello", offset = "", filter = filter, limit = 20).getOrThrow()
                     assertEquals(listOf(501L), page1.messages.map { it.messageId })
-                    assertFalse(page1.chats.containsKey(999L))
+                    assertEquals(setOf(101L), page1.chats.keys)
+                    assertTrue(fixture.requests.none { request ->
+                        request["@type"]?.jsonPrimitive?.content == "getUser" &&
+                            request["user_id"]?.jsonPrimitive?.content in setOf("93","95","96","97","98")
+                    })
                     assertEquals("Alice Smith", page1.messages.single().senderName)
                     assertEquals("page_2", page1.nextOffset)
 
@@ -421,4 +426,67 @@ class FoldersAndSearchTdDesktopTest {
             gateway.shutdown()
         }
     }
+
+    @Test
+    fun shortNativeFolderPageAdvancesWithCumulativeLookupAnd404Terminates(): Unit = runBlocking {
+        val fixture = FoldersAndSearchTdFixture().also { it.incrementalFolder = true }
+        val gateway = TdGateway("fixture-folder-pages", fixture)
+        try {
+            withTimeout(12_000) {
+                gateway.start()
+                gateway.login.first { it == LoginStep.Ready }
+                fixture.emitFolders(listOf(10 to "Work"), mainPos = 0)
+                gateway.chatFolders.first { it.initialized }
+                assertTrue(fixture.requests.none { it["@type"]?.jsonPrimitive?.content == "loadChats" })
+                gateway.loadMoreFolderChats(10, limit = 2).getOrThrow()
+                assertEquals(listOf(101L), gateway.folderChats.value[10]!!.map { it.id })
+                assertTrue(gateway.folderLoadStates.value[10]!!.hasMore)
+                gateway.loadMoreFolderChats(10, limit = 2).getOrThrow()
+                assertEquals(listOf(102L,101L), gateway.folderChats.value[10]!!.map { it.id })
+                gateway.loadMoreFolderChats(10, limit = 2).getOrThrow()
+                assertEquals(listOf(102L,103L,101L), gateway.folderChats.value[10]!!.map { it.id })
+                gateway.loadMoreFolderChats(10, limit = 2).getOrThrow()
+                assertFalse(gateway.folderLoadStates.value[10]!!.hasMore)
+                assertEquals(listOf(2,3,4,5), fixture.requests.filter {
+                    it["@type"]?.jsonPrimitive?.content == "getChats"
+                }.map { it.getValue("limit").jsonPrimitive.int })
+            }
+        } finally { gateway.shutdown() }
+    }
+
+    @Test
+    fun lateFolderOrSearchRequestCannotPopulateNextAccount(): Unit = runBlocking {
+        suspend fun exercise(search: Boolean) {
+            val fixture = FoldersAndSearchTdFixture()
+            val gateway = TdGateway("fixture-retired-scope", fixture)
+            try {
+                withTimeout(12_000) {
+                    gateway.start()
+                    gateway.login.first { it == LoginStep.Ready }
+                    fixture.emitFolders(listOf(10 to "Old account"), mainPos = 0)
+                    gateway.chatFolders.first { it.initialized }
+                    fixture.freezeChatId = 101L
+                    val pending = async {
+                        if (search) gateway.searchGlobalMessages("old query").getOrThrow()
+                        else gateway.selectChatList(ChatListFilterTarget.Folder(10)).getOrThrow()
+                    }
+                    fixture.delayedReply.await()
+                    fixture.emitAuth("authorizationStateClosing")
+                    gateway.chatFolders.first { !it.initialized }
+                    pending.join()
+                    assertTrue(pending.isCancelled)
+                    fixture.emitAuth("authorizationStateReady")
+                    gateway.login.first { it == LoginStep.Ready }
+                    fixture.emitFolders(listOf(10 to "Next account"), mainPos = 0)
+                    gateway.chatFolders.first { it.folders.singleOrNull()?.title == "Next account" }
+                    fixture.releaseDelayedReply()
+                    assertTrue(gateway.activeChats.value.isEmpty())
+                    assertTrue(gateway.folderChats.value[10].orEmpty().isEmpty())
+                }
+            } finally { gateway.shutdown() }
+        }
+        exercise(search = false)
+        exercise(search = true)
+    }
+
 }

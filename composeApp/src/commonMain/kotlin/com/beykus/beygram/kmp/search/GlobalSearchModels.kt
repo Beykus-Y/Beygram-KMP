@@ -62,6 +62,7 @@ data class GlobalSearchChatItem(
     val isSecret: Boolean = false,
     val isPublic: Boolean = false,
     val subtitle: String? = null,
+    val canShowMessagePreview: Boolean = false,
 )
 
 data class GlobalSearchMessageHit(

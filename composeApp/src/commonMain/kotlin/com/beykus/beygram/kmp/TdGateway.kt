@@ -39,8 +39,11 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage) },
     )
-    private val foldersController = TdChatFoldersController(td, lifetime, ::rememberChat) { issued(it.avatarRef()) }
-    private val searchController = TdGlobalSearchController(td, ::rememberChat) { issued(it.avatarRef()) }
+    private val featureAccount = FeatureAccountScope(lifetime.coroutineContext[Job]) {
+        td.authorizationState.value is AuthorizationStateReady
+    }
+    private val foldersController = TdChatFoldersController(td, featureAccount, ::rememberChat) { issued(it.avatarRef()) }
+    private val searchController = TdGlobalSearchController(td, featureAccount, ::rememberChat) { issued(it.avatarRef()) }
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean =
         td.authorizationState.value is AuthorizationStateReady &&
@@ -89,6 +92,8 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
                         downloads.disallow(update.chatId)
                     }
                     is UpdateAuthorizationState -> if (update.authorizationState !is AuthorizationStateReady) {
+                        featureAccount.invalidate()
+                        foldersController.reset()
                         revokedMediaChats.value = emptySet()
                         allowedChats.value = emptyMap()
                         issuedMedia.value = emptySet()
