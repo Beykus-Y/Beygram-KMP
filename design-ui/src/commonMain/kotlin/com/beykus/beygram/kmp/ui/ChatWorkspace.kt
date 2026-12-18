@@ -23,12 +23,12 @@ import kotlin.coroutines.cancellation.CancellationException
 
 data class ChatLabels(val chats:String, val back:String, val select:String, val noChats:String,
     val noMessages:String, val message:String, val send:String, val play:String, val pause:String,
-    val loading:String, val failedSend:String, val unread:(Int)->String) {
+    val loading:String, val failedSend:String, val pending:String, val failed:String, val unread:(Int)->String) {
     companion object {
         val English = ChatLabels("Chats","Back","Select a chat","No chats yet","No messages yet",
-            "Message","Send","Play","Pause","Loading","Couldn’t send. Your text is still here; try again.") { "$it unread" }
+            "Message","Send","Play","Pause","Loading","Couldn’t send. Your text is still here; try again.","Sending…","Not sent") { "$it unread" }
         val Russian = ChatLabels("Чаты","Назад","Выберите чат","Чатов пока нет","Сообщений пока нет",
-            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка","Не удалось отправить. Текст остался в поле.") { "Непрочитанных: $it" }
+            "Сообщение","Отправить","Воспроизвести","Пауза","Загрузка","Не удалось отправить. Текст остался в поле.","Отправляется…","Не отправлено") { "Непрочитанных: $it" }
     }
 }
 
@@ -151,9 +151,18 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
             contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             items(reversed,key={it.id}) { msg ->
                 Box(Modifier.fillMaxWidth(),contentAlignment=if(msg.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
-                    Text(msg.text,Modifier.widthIn(max=510.dp)
+                    Column(Modifier.widthIn(max=510.dp)
                         .background(if(msg.outgoing)p.outgoing else p.surface,RoundedCornerShape(16.dp))
-                        .padding(horizontal=14.dp,vertical=9.dp),color=p.text,style=MaterialTheme.typography.bodyLarge)
+                        .padding(horizontal=14.dp,vertical=9.dp)) {
+                        Text(msg.text,color=p.text,style=MaterialTheme.typography.bodyLarge)
+                        if(msg.outgoing && msg.status != UiMessageStatus.Sent) {
+                            val wasRejected = msg.status==UiMessageStatus.Failed
+                            Text(if(wasRejected) labels.failed else labels.pending,
+                                modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite },
+                                style=MaterialTheme.typography.labelSmall,
+                                color=if(wasRejected) MaterialTheme.colorScheme.error else p.muted)
+                        }
+                    }
                 }
             }
         }
