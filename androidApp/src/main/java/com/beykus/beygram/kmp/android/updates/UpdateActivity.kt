@@ -36,7 +36,7 @@ class UpdateActivity : Activity() {
     private fun show(note:String, label:String, callback:()->Unit) {
         message.text=note; action.text=label; action.isEnabled=true; action.setOnClickListener { callback() }
     }
-    private fun ready(note:String) = show(note,"Check for updates",::checkRelease)
+    private fun ready(note:String):Unit = show(note,"Check for updates",::checkRelease)
     private fun task(note:String, block:suspend ()->Unit) {
         action.isEnabled=false; message.text=note
         ui.launch {
@@ -44,7 +44,7 @@ class UpdateActivity : Activity() {
             catch (e:Exception) { ready(e.localizedMessage?.take(160) ?: "Update unavailable.") }
         }
     }
-    private fun checkRelease() = task("Checking GitHub Releases…") {
+    private fun checkRelease():Unit = task("Checking GitHub Releases…") {
         val r=runInterruptible(Dispatchers.IO) { ReleaseCatalog.latest() }
         val me=installed()
         when {
@@ -57,7 +57,7 @@ class UpdateActivity : Activity() {
                 "Download APK ("+((r.apk.size+1048575)/1048576)+" MiB)") { download(r) }
         }
     }
-    private fun download(r:ReleaseCatalog.Release) = task("Downloading and verifying…") {
+    private fun download(r:ReleaseCatalog.Release):Unit = task("Downloading and verifying…") {
         val file=runInterruptible(Dispatchers.IO) {
             val folder=File(cacheDir,"verified-updates"); check(folder.mkdirs()||folder.isDirectory)
             // Only our private, expired, self-named downloads are pruned. Never touch application data.
@@ -78,7 +78,7 @@ class UpdateActivity : Activity() {
     private fun installed():PackageInfo = packageManager.getPackageInfo(packageName, if (Build.VERSION.SDK_INT>=28)
         PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
 
-    private fun verify(apk:File,r:ReleaseCatalog.Release) = AndroidApkTrust.verify(this,apk,r.tag)
+    private fun verify(apk:File,r:ReleaseCatalog.Release):Unit = AndroidApkTrust.verify(this,apk,r.tag)
     private fun offerInstall(r:ReleaseCatalog.Release,apk:File) {
         show("Verified "+r.tag+". Android will ask for your confirmation.", "Open system installer") {
             try {
