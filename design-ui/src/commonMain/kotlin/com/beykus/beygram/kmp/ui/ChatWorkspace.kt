@@ -100,11 +100,7 @@ private fun ChatList(state:ChatWorkspaceState, open:(Long)->Unit, labels:ChatLab
                     .background(if(active) p.selection else p.surface)
                     .clickable { open(chat.id) }.semantics { selected=active }
                     .padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Box(Modifier.size(44.dp).background(p.selection,CircleShape),
-                        contentAlignment=Alignment.Center) {
-                        Text(chat.title.trim().firstOrNull()?.toString().orEmpty(),color=p.accentInk,
-                            fontWeight=FontWeight.Bold)
-                    }
+                    WorkspaceAvatar(chat.title, chat.avatar, 44.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         OneLine(chat.title, true)
@@ -139,7 +135,12 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
             if(back) TextButton(onClick=goBack){ Text(labels.back, color=p.accentInk) }
-            OneLine(state.chats.firstOrNull { it.id==id }?.title.orEmpty(),true)
+            val chat = state.chats.firstOrNull { it.id == id }
+            if (chat != null) {
+                WorkspaceAvatar(chat.title, chat.avatar, 36.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            OneLine(chat?.title.orEmpty(),true)
         }
         val scroll=rememberLazyListState()
         val reversed=remember(state.messages){state.messages.asReversed()}
@@ -154,7 +155,8 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
                     Column(Modifier.widthIn(max=510.dp)
                         .background(if(msg.outgoing)p.outgoing else p.surface,RoundedCornerShape(16.dp))
                         .padding(horizontal=14.dp,vertical=9.dp)) {
-                        Text(msg.text,color=p.text,style=MaterialTheme.typography.bodyLarge)
+                        msg.media?.let { WorkspaceMediaBubble(it) }
+                        if (msg.text.isNotBlank()) Text(msg.text,color=p.text,style=MaterialTheme.typography.bodyLarge)
                         if(msg.outgoing && msg.status != UiMessageStatus.Sent) {
                             val wasRejected = msg.status==UiMessageStatus.Failed
                             Text(if(wasRejected) labels.failed else labels.pending,

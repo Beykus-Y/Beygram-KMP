@@ -1,6 +1,19 @@
 name: Portable test builds
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'composeApp/**'
+      - 'androidApp/**'
+      - 'design-ui/**'
+      - 'music-core/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/portable-build.yml'
+      - '.github/scripts/package-windows.ps1'
+      - '.github/scripts/launch-android.sh'
   pull_request:
     paths:
       - .github/workflows/portable-build.yml
