@@ -175,6 +175,7 @@ internal class ScriptedTd(
         events.receiveCatching().getOrNull() ?: throw TdLibUnavailableException("Fixture closed")
     override suspend fun execute(request: String) = """{"@type":"ok"}"""
     override fun setLogMessageHandler(maxVerbosityLevel: Int, handler: TdLogMessageHandler?) {}
+    fun closeEvents() { events.close() }
 }
 class TdGatewayTest {
     @Test fun nativeProtocolRoutesAuthListOpenSendAndClose() = runTest {

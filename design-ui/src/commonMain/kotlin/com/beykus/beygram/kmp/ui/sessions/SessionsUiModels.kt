@@ -113,17 +113,69 @@ data class UiSessionsLabels(
     val permissionsTitle: String = "Permissions",
     val permissionCalls: String = "Accept calls",
     val permissionSecretChats: String = "Accept secret chats",
+    val ttlWeek: String = "1 week",
+    val ttlMonth: String = "1 month",
+    val ttlThreeMonths: String = "3 months",
+    val ttlSixMonths: String = "6 months",
+    val ttlYear: String = "1 year",
+    val ttlDaysSuffix: String = "days",
 ) {
     fun ttlLabel(days: Int): String = when (days) {
-        7 -> "1 week"
-        30 -> "1 month"
-        90 -> "3 months"
-        180 -> "6 months"
-        365 -> "1 year"
-        else -> "$days days"
+        7 -> ttlWeek
+        30 -> ttlMonth
+        90 -> ttlThreeMonths
+        180 -> ttlSixMonths
+        365 -> ttlYear
+        else -> "$days $ttlDaysSuffix"
     }
 
     companion object {
         val English = UiSessionsLabels()
+
+        val Russian = UiSessionsLabels(
+            screenTitle = "Устройства",
+            backLabel = "Назад",
+            refreshLabel = "Обновить",
+            retryLabel = "Повторить",
+            introText = "Ваши активные авторизации Telegram на устройствах. Выберите сеанс, чтобы посмотреть сведения, разрешения или завершить его удалённо.",
+            currentDeviceGroup = "Это устройство",
+            otherDevicesPrefix = "Активные сеансы",
+            noOtherDevices = "Нет других активных сеансов",
+            emptySessions = "Активные сеансы не найдены",
+            autoTerminateGroup = "Автозавершение",
+            autoTerminateTitle = "Если неактивно",
+            autoTerminateNote = "Telegram автоматически завершает сеансы устройств, неактивных дольше выбранного срока.",
+            unknownValue = "Не указано",
+            terminateAllButton = "Завершить все другие сеансы",
+            terminateSessionTitle = "Завершить сеанс?",
+            terminateAllTitle = "Завершить все другие сеансы?",
+            terminateWarning = "Это устройство будет разлогинено, и потребуется войти снова.",
+            terminateAllWarning = "Все другие устройства будут немедленно разлогинены.",
+            confirmButton = "Завершить",
+            cancelButton = "Отмена",
+            closeButton = "Закрыть",
+            unconfirmedBanner = "Неподтверждённый вход с нового устройства. Проверьте сведения, прежде чем доверять ему.",
+            passwordPendingBanner = "Ожидается ввод пароля двухэтапной аутентификации на этом устройстве.",
+            confirmItIsMeButton = "Да, это я",
+            terminateSessionButton = "Завершить сеанс",
+            detailModel = "Устройство",
+            detailType = "Тип платформы",
+            detailSystem = "Система",
+            detailApp = "Клиент",
+            detailLoggedIn = "Первый вход",
+            detailLastActive = "Последняя активность",
+            detailIp = "IP-адрес",
+            detailLocation = "Местоположение",
+            locationNote = "Местоположение и IP показывают, где была создана авторизация, а не отслеживание в реальном времени.",
+            permissionsTitle = "Разрешения",
+            permissionCalls = "Принимать звонки",
+            permissionSecretChats = "Принимать секретные чаты",
+            ttlWeek = "1 неделя",
+            ttlMonth = "1 месяц",
+            ttlThreeMonths = "3 месяца",
+            ttlSixMonths = "6 месяцев",
+            ttlYear = "1 год",
+            ttlDaysSuffix = "дн.",
+        )
     }
 }

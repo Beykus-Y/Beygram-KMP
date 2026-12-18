@@ -41,14 +41,22 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
     private var onLoss: (() -> Unit)? = null
     private var visibilityGeneration = 0L
     private var predictedStart: kotlin.time.TimeMark? = null
+    private var speed = 1f
+    override val supportsSpeed: Boolean = true
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change < 0) pause()
+        // AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK (negative in the legacy API) must never pause a voice note.
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pause()
     }
     private val request = if (Build.VERSION.SDK_INT >= 26) AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-        .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener).setWillPauseWhenDucked(true).build() else null
+        .setAudioAttributes(attrs).setOnAudioFocusChangeListener(focusListener).setWillPauseWhenDucked(false).build() else null
 
     fun foregrounded() { canStart = true }
-    fun backgrounded() { canStart = false; visibilityGeneration++; onLoss?.invoke(); pause() }
+    fun backgrounded() {
+        canStart = false
+        visibilityGeneration++
+        runCatching { onLoss?.invoke() }
+        pause()
+    }
     override fun onForegroundLost(callback: (() -> Unit)?) { onLoss = callback }
 
     override suspend fun load(bytes: ByteArray) {
@@ -57,6 +65,10 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
         val generation = visibilityGeneration
         suspendCancellableCoroutine { result ->
             val media = MediaPlayer().also { current = it }
+            result.invokeOnCancellation {
+                if (current === media) current = null
+                runCatching { media.release() }
+            }
             try {
                 media.setAudioAttributes(attrs)
                 media.setDataSource(object : MediaDataSource() {
@@ -84,6 +96,7 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
                 media.setOnCompletionListener { if (current === it) { ended = true; abandon() } }
                 media.prepareAsync()
             } catch (e: Exception) {
+                if (current === media) { current = null; clear() }
                 if (result.isActive) result.resumeWithException(e)
             }
         }
@@ -95,19 +108,32 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
         val authorized = if (Build.VERSION.SDK_INT >= 26 && request != null) audio.requestAudioFocus(request)
             else @Suppress("DEPRECATION") audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         if (authorized != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
-        if (ended) { media.seekTo(0); ended = false }
+        if (ended) { runCatching { media.seekTo(0) }; ended = false }
         media.start()
+        if (speed != 1f) applySpeed(media, speed)
         predictedStart = kotlin.time.TimeSource.Monotonic.markNow()
         return true
     }
+    override fun setSpeed(speed: Float): Boolean {
+        val clamped = speed.coerceIn(0.5f, 2f)
+        this.speed = clamped
+        val media = current ?: return true
+        return applySpeed(media, clamped)
+    }
+    private fun applySpeed(media: MediaPlayer, value: Float): Boolean = runCatching {
+        media.playbackParams = media.playbackParams.setSpeed(value)
+        true
+    }.getOrDefault(false)
     override fun pause() {
         predictedStart = null
         runCatching { current?.pause() }
         abandon()
     }
     private fun abandon() {
-        if (Build.VERSION.SDK_INT >= 26 && request != null) audio.abandonAudioFocusRequest(request)
-        else @Suppress("DEPRECATION") audio.abandonAudioFocus(focusListener)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26 && request != null) audio.abandonAudioFocusRequest(request)
+            else @Suppress("DEPRECATION") audio.abandonAudioFocus(focusListener)
+        }
     }
     override fun snapshot(): VoiceSnapshot {
         val media = checkNotNull(current)
@@ -116,5 +142,12 @@ private class AndroidChatVoice(context: Context) : ChatVoicePlayer {
             media.duration.toLong(), media.isPlaying,
             predictedStart?.elapsedNow()?.inWholeMilliseconds?.let { it < 1500 } ?: false)
     }
-    override fun clear() { current?.release(); current = null; ended = false; predictedStart = null; abandon() }
+    override fun clear() {
+        predictedStart = null
+        ended = false
+        val media = current
+        current = null
+        abandon()
+        runCatching { media?.release() }
+    }
 }

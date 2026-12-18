@@ -85,6 +85,11 @@ interface Telegram : AutoCloseable {
     suspend fun setOnline(online: Boolean): GhostRequestResult = GhostRequestResult.Suppressed
     /** Privacy-safe content-open signal (`OpenMessageContent`), refused when Ghost Mode hides content opens. */
     suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult = GhostRequestResult.Suppressed
+    /**
+     * Signs the current account out via TDLib `LogOut`. Implementations without an account session may keep the
+     * default no-op so fixtures and non-TDLib gateways remain source compatible.
+     */
+    suspend fun logout() {}
     suspend fun shutdown()
 }
 

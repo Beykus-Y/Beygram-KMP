@@ -23,10 +23,10 @@ class ChatVoiceNativeAndroidTest {
         fun time() = onNodeWithTag("chatVoiceClock",useUnmergedTree = true)
             .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
         setContent { App(fixture) }
-        onNodeWithText("Native voice fixture").performClick()
-        onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+        onNodeWithTag("chatListRow-42").performClick()
+        onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
         runOnIdle { check(fixture.requests == 0) }
-        onNodeWithContentDescription("Play voice note").performClick()
+        onNodeWithContentDescription("Воспроизвести голосовое сообщение").performClick()
         waitUntil(12_000) { onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() }
         val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
         try {
@@ -34,15 +34,16 @@ class ChatVoiceNativeAndroidTest {
                 check(screen.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
             }
         } finally { screen.recycle() }
-        onNodeWithContentDescription("Pause voice note").performClick()
+        onNodeWithContentDescription("Пауза голосового сообщения").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("Продолжить голосовое сообщение").assertIsDisplayed()
         val paused = time()
-        Thread.sleep(1100)
         check(time() == paused)
-        onNodeWithContentDescription("Resume voice note").performClick()
+        onNodeWithContentDescription("Продолжить голосовое сообщение").performClick()
         waitUntil(10_000) { time() != paused }
-        onNodeWithContentDescription("Back").performClick()
-        onNodeWithText("Native voice fixture").performClick()
-        onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+        onNodeWithTag("chatBackButton").performClick()
+        onNodeWithTag("chatListRow-42").performClick()
+        onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
         onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
         runOnIdle { check(fixture.requests == 1); check(fixture.listened == 1) }
     }

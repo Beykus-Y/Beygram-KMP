@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp.music.lyrics.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.beykus.beygram.kmp.music.lyrics.LyricsDiskStorage
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -19,9 +20,18 @@ private class DesktopLyricsDiskStorage(private val dir: Path) : LyricsDiskStorag
         runCatching {
             Files.createDirectories(dir)
             val target = dir.resolve("$key.json")
-            val temp = dir.resolve("$key.tmp")
-            Files.writeString(temp, value)
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            // Unique temp name per writer (two panels may write concurrently).
+            val temp = Files.createTempFile(dir, ".$key-", ".tmp")
+            try {
+                Files.writeString(temp, value)
+                try {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                Files.deleteIfExists(temp)
+            }
         }
     }
 

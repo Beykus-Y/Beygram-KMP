@@ -106,7 +106,7 @@ fun GlobalSearchWorkspaceHost(
     session: GlobalSearchSessionState = remember { GlobalSearchSessionState() },
     recentChats: List<GlobalSearchChatItem> = emptyList(),
     offline: Boolean = false,
-    labels: UiGlobalSearchLabels = UiGlobalSearchLabels.English,
+    labels: UiGlobalSearchLabels = UiGlobalSearchLabels.Russian,
     onOpenChat: (GlobalSearchChatItem) -> Unit = {},
     onOpenPublicChat: (GlobalSearchChatItem) -> Unit = {},
     onOpenMessage: (chatId: Long, messageId: Long) -> Unit = { _, _ -> },
@@ -248,7 +248,7 @@ fun GlobalSearchWorkspaceHost(
             UiSearchMessageResult(
                 chatId = hit.chatId,
                 messageId = hit.messageId,
-                chatTitle = chat?.title ?: "Chat #${hit.chatId}",
+                chatTitle = chat?.title ?: "Чат #${hit.chatId}",
                 chatAvatar = chat?.avatar?.workspaceRef(),
                 senderName = hit.senderName,
                 preview = hit.text,
@@ -457,9 +457,9 @@ private fun UiGlobalSearchFilter.toDomainFilter() = GlobalSearchFilter(
 )
 
 private fun ChatMediaKind.toUiMediaLabel(): String = when (this) {
-    ChatMediaKind.Photo -> "Photo"
-    ChatMediaKind.Voice -> "Voice message"
-    ChatMediaKind.Audio -> "Audio"
-    ChatMediaKind.Document -> "Document"
-    ChatMediaKind.Avatar, ChatMediaKind.Thumbnail -> "Media"
+    ChatMediaKind.Photo -> "Фото"
+    ChatMediaKind.Voice -> "Голосовое сообщение"
+    ChatMediaKind.Audio -> "Аудио"
+    ChatMediaKind.Document -> "Документ"
+    ChatMediaKind.Avatar, ChatMediaKind.Thumbnail -> "Медиа"
 }

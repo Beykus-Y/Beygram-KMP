@@ -480,10 +480,10 @@ fun Modifier.workspaceSurface(
                     1.dp,
                     Brush.linearGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.62f),
-                            Color.White.copy(alpha = 0.10f),
-                            p.accent.copy(alpha = 0.34f),
-                            Color.White.copy(alpha = 0.30f),
+                            p.rim,
+                            p.rim.copy(alpha = 0.35f),
+                            p.accent.copy(alpha = 0.45f),
+                            p.rim.copy(alpha = 0.65f),
                         ),
                     ),
                     shape,
@@ -507,7 +507,7 @@ fun Modifier.workspaceBubble(shape: Shape, fill: Color): Modifier {
         base.border(
             1.dp,
             Brush.linearGradient(
-                listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.22f)),
+                listOf(p.rim, p.rim.copy(alpha = 0.35f), p.rim.copy(alpha = 0.7f)),
             ),
             shape,
         )
@@ -519,10 +519,12 @@ fun Modifier.workspaceBubble(shape: Shape, fill: Color): Modifier {
 fun LiquidGlassBackdrop(modifier: Modifier = Modifier) {
     val p = workspacePalette.current
     val dark = p.feed.luminance() < 0.5f
+    // Created once per composition instead of allocating a new Skia BlurEffect on every frame/layer.
+    val backdropBlur = remember { BlurEffect(64f, 64f, TileMode.Clamp) }
     Box(modifier.background(p.feed)) {
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                renderEffect = BlurEffect(64f, 64f, TileMode.Clamp)
+                renderEffect = backdropBlur
             },
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -596,8 +598,8 @@ fun WorkspaceSwitch(
             .width(44.dp)
             .height(24.dp)
             .clip(CircleShape)
-            .background(if (checked) p.accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.24f))
-            .border(1.dp, Color.White.copy(alpha = if (checked) 0.56f else 0.38f), CircleShape)
+            .background(if (checked) p.accent else p.switchTrack)
+            .border(1.dp, if (checked) p.accent.copy(alpha = 0.85f) else p.rim, CircleShape)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(3.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
@@ -606,7 +608,7 @@ fun WorkspaceSwitch(
             Modifier
                 .size(18.dp)
                 .clip(CircleShape)
-                .background(if (checked) Color.White else Color.White.copy(alpha = 0.82f)),
+                .background(Color.White),
         )
     }
 }
@@ -667,7 +669,7 @@ fun DesktopIconButton(
                     focused -> Modifier.border(1.dp, p.focus, effectiveShape)
                     g.glass && (filled || selected || hovered) -> Modifier.border(
                         1.dp,
-                        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.34f))),
+                        Brush.linearGradient(listOf(p.rim, p.rim.copy(alpha = 0.35f), p.rim.copy(alpha = 0.75f))),
                         effectiveShape,
                     )
                     else -> Modifier

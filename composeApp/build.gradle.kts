@@ -1,5 +1,7 @@
+import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
     id("com.android.kotlin.multiplatform.library")
@@ -57,27 +59,27 @@ kotlin {
             implementation(project(":design-ui"))
             implementation(project(":music-core"))
             implementation(project(":ghost-core"))
-            implementation("org.jetbrains.compose.material3:material3:1.13.0")
-            implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
-            implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
-            implementation("org.jetbrains.compose.material:material:1.13.0")
-            implementation("io.github.xephosbot:tdlib-kmp-client:1.8.71-1.0.0-alpha05")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-            implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
+            implementation(libs.compose.material3)
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.foundation)
+            implementation(libs.compose.material)
+            implementation(libs.tdlib.kmp.client)
+            implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.kotlinx.datetime)
         }
         androidMain.dependencies {
-            implementation("androidx.activity:activity-compose:1.12.4")
-            implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
-            implementation("io.ktor:ktor-client-cio:3.3.3")
+            implementation(libs.androidx.activity.compose)
+            implementation(libs.androidx.lifecycle.runtime.compose)
+            implementation(libs.ktor.client.cio)
         }
         val desktopMain by getting { dependencies {
             implementation(compose.desktop.currentOs)
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
-            implementation("io.ktor:ktor-client-cio:3.3.3")
-            implementation("net.java.dev.jna:jna:5.17.0")
-            implementation("io.github.jaredmdobson:concentus:1.0.2")
-            implementation("ws.schild:jave-core:4.2.0")
-            runtimeOnly("org.slf4j:slf4j-nop:2.0.18")
+            implementation(libs.kotlinx.coroutines.swing)
+            implementation(libs.ktor.client.cio)
+            implementation(libs.jna)
+            implementation(libs.concentus)
+            implementation(libs.jave.core)
+            runtimeOnly(libs.slf4j.nop)
             // Bundle only this host's FFmpeg executable (JAVE resource jar); other OS builds get their own.
             val audioOs = System.getProperty("os.name").lowercase()
             val audioArch = System.getProperty("os.arch").lowercase()
@@ -90,17 +92,17 @@ kotlin {
                 audioOs.contains("mac") && audioArch == "aarch64" -> "jave-nativebin-osxm1"
                 else -> null
             }
-            if (audioNative != null) runtimeOnly("ws.schild:$audioNative:4.2.0")
+            if (audioNative != null) runtimeOnly("ws.schild:$audioNative:${libs.versions.jave.get()}")
         } }
         val desktopTest by getting
         desktopTest.dependencies {
-            implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0")
-            implementation("io.ktor:ktor-client-mock:3.3.3")
+            implementation(libs.compose.ui.test.junit4)
+            implementation(libs.ktor.client.mock)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+            implementation(libs.kotlinx.serialization.json)
+            implementation(libs.kotlinx.coroutines.test)
         }
     }
 }
@@ -116,22 +118,38 @@ compose.desktop.application {
     }
 }
 
-kotlin.sourceSets.getByName("desktopMain").dependencies { implementation(project(":update-core")); implementation("org.apache.commons:commons-compress:1.28.0") }
+kotlin.sourceSets.getByName("desktopMain").dependencies {
+    implementation(project(":update-core"))
+    implementation(libs.commons.compress)
+}
+
+val desktopTestTask = tasks.named<Test>("desktopTest") {
+    // Screenshot harnesses render PNG files and are run explicitly via desktopScreenshotTest.
+    filter { excludeTestsMatching("*ScreenshotHarness*") }
+}
+tasks.register<Test>("desktopScreenshotTest") {
+    group = "verification"
+    description = "Runs desktop screenshot harnesses (Tg*ScreenshotHarness) separately from unit tests."
+    dependsOn("desktopTestClasses")
+    testClassesDirs = desktopTestTask.get().testClassesDirs
+    classpath = desktopTestTask.get().classpath
+    filter { includeTestsMatching("*ScreenshotHarness*") }
+    reports {
+        junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/desktopScreenshotTest"))
+        html.outputLocation.set(layout.buildDirectory.dir("reports/tests/desktopScreenshotTest"))
+    }
+    outputs.upToDateWhen { false }
+    shouldRunAfter(desktopTestTask)
+}
 
 // Yandex Music build config: generated from environment variables into build/ (gitignored), never logged.
 // Variables absent from the environment become empty strings, so the app still builds without them.
 val yandexBuildConfigDir = layout.buildDirectory.dir("generated/yandex/kotlin")
 val generateYandexBuildConfig = tasks.register("generateYandexBuildConfig") {
     val outputDir = yandexBuildConfigDir
-    val clientId = providers.environmentVariable("OAUTH_CLIENT_ID").orElse("")
-    val clientSecret = providers.environmentVariable("OAUTH_CLIENT_SECRET").orElse("")
-    val mp3Salt = providers.environmentVariable("MP3_SALT").orElse("")
-    val signKey = providers.environmentVariable("SIGN_KEY").orElse("")
-    inputs.property("oauthClientId", clientId)
-    inputs.property("oauthClientSecret", clientSecret)
-    inputs.property("mp3Salt", mp3Salt)
-    inputs.property("signKey", signKey)
+    // Never put credential-derived values into cache keys or task history; always regenerate at execution time.
     outputs.dir(outputDir)
+    outputs.upToDateWhen { false }
     doLast {
         fun escapeKotlin(value: String): String = buildString {
             for (ch in value) {
@@ -146,6 +164,10 @@ val generateYandexBuildConfig = tasks.register("generateYandexBuildConfig") {
                 }
             }
         }
+        val clientId = System.getenv("OAUTH_CLIENT_ID").orEmpty()
+        val clientSecret = System.getenv("OAUTH_CLIENT_SECRET").orEmpty()
+        val mp3Salt = System.getenv("MP3_SALT").orEmpty()
+        val signKey = System.getenv("SIGN_KEY").orEmpty()
         val dir = outputDir.get().asFile.resolve("com/beykus/beygram/kmp")
         dir.mkdirs()
         dir.resolve("YandexBuildConfig.kt").writeText(
@@ -154,10 +176,10 @@ val generateYandexBuildConfig = tasks.register("generateYandexBuildConfig") {
 
             /** Generated from build environment variables; empty when unset. Never committed. */
             internal object YandexBuildConfig {
-                const val OAUTH_CLIENT_ID: String = "${escapeKotlin(clientId.get())}"
-                const val OAUTH_CLIENT_SECRET: String = "${escapeKotlin(clientSecret.get())}"
-                const val MP3_SALT: String = "${escapeKotlin(mp3Salt.get())}"
-                const val SIGN_KEY: String = "${escapeKotlin(signKey.get())}"
+                const val OAUTH_CLIENT_ID: String = "${escapeKotlin(clientId)}"
+                const val OAUTH_CLIENT_SECRET: String = "${escapeKotlin(clientSecret)}"
+                const val MP3_SALT: String = "${escapeKotlin(mp3Salt)}"
+                const val SIGN_KEY: String = "${escapeKotlin(signKey)}"
             }
             """.trimIndent() + "\n",
         )

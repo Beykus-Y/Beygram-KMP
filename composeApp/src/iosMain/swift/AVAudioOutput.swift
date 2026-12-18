@@ -129,6 +129,7 @@ final class AVAudioOutput: NSObject, AppleAudioOutput {
         player?.status == .failed || player?.currentItem?.status == .failed ||
             (requested && !isPlaying() && waitingSince.map { ProcessInfo.processInfo.systemUptime - $0 > 20 } == true)
     }
+    func endedNaturally() -> Bool { ended && !requested }
     func closeAudio() {
         pauseAudio()
         for o in observers { NotificationCenter.default.removeObserver(o) }

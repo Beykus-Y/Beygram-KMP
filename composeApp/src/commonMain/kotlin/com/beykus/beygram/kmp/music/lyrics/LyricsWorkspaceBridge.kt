@@ -32,26 +32,44 @@ import kotlinx.coroutines.launch
  * Creates the lyrics repository from the project's existing Yandex configuration (`SIGN_KEY` from
  * build config / desktop environment), the stored OAuth token and the platform disk cache.
  */
+// Process-wide transport/repository: switching tabs or closing a lyrics panel must not recreate
+// the HTTP client or drop the lyrics cache. The app-lifetime transport comes from MusicRuntime
+// when available; otherwise one shared transport lives for the process.
+private val sharedLyricsTransport: MusicTransport? by lazy { newMusicHttpEngine()?.let(::MusicTransport) }
+private var sharedLyricsRepository: LyricsRepository? = null
+
 @Composable
 fun rememberLyricsRepository(): LyricsRepository {
-    val transport = remember { newMusicHttpEngine()?.let(::MusicTransport) }
-    DisposableEffect(transport) {
-        onDispose { transport?.close() }
-    }
+    val runtimeTransport = com.beykus.beygram.kmp.LocalMusicRuntime.current?.transport
     val config = remember { yandexMusicConfig() }
     val tokenStore: YandexTokensStore = rememberPlatformYandexTokensStore()
     val disk = rememberPlatformLyricsDiskStorage()
-    return remember(transport, config, tokenStore, disk) {
-        val cache = LyricsCache(disk = disk)
-        val primary = transport?.let { net ->
-            YandexLyricsProvider(
-                transport = net,
-                token = { tokenStore.read()?.accessToken },
-                signKey = { config.signKey },
-            )
+    return remember(runtimeTransport, config, tokenStore, disk) {
+        sharedLyricsRepository ?: run {
+            val transport = runtimeTransport ?: sharedLyricsTransport
+            val cache = LyricsCache(disk = disk)
+            val primary = transport?.let { net ->
+                YandexLyricsProvider(
+                    transport = net,
+                    token = { tokenStore.read()?.accessToken },
+                    signKey = { config.signKey },
+                    refreshToken = {
+                        val current = tokenStore.read() ?: return@YandexLyricsProvider null
+                        val refresh = current.refreshToken ?: return@YandexLyricsProvider null
+                        val oauth = com.beykus.beygram.kmp.music.YandexOAuth(net)
+                        val result = kotlinx.coroutines.withTimeoutOrNull(18_000) { oauth.refresh(config, refresh) }
+                        if (result is com.beykus.beygram.kmp.music.Lookup.Found) {
+                            tokenStore.write(result.value)
+                            result.value.accessToken
+                        } else {
+                            null
+                        }
+                    },
+                )
+            }
+            val fallback = transport?.let { net -> LrcLibLyricsProvider(net) }
+            LyricsRepository(primary = primary, fallback = fallback, cache = cache).also { sharedLyricsRepository = it }
         }
-        val fallback = transport?.let { net -> LrcLibLyricsProvider(net) }
-        LyricsRepository(primary = primary, fallback = fallback, cache = cache)
     }
 }
 
@@ -74,7 +92,10 @@ class LyricsWorkspaceController internal constructor(
         val title = session.title.trim()
         if (title.isEmpty()) return null
         val queueTrack = session.currentTrack
-        val artist = session.artist.substringBefore(" · preview").trim()
+        val artist = session.artist
+            .substringBefore(" · preview")
+            .substringBefore(" · превью 30 с")
+            .trim()
         val durationMs = session.status.durationMs.takeIf { it > 0L } ?: queueTrack?.durationMs
         return queueTrack.toLyricsTrack(title, artist, durationMs)
     }
@@ -169,7 +190,8 @@ internal fun LyricsWorkspaceHost(
     val controller = rememberLyricsWorkspaceController(session)
     LyricsPanel(
         state = controller.state,
-        positionMs = session.status.positionMs,
+        positionMs = 0L,
+        positionMsProvider = { session.status.positionMs },
         onSeekTo = controller::seekTo,
         onRetry = controller::retry,
         modifier = modifier,

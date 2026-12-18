@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp.storage
 
+import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.FileType
 import io.xbot.tdlib.api.GetStorageStatistics
 import io.xbot.tdlib.api.GetStorageStatisticsFast
@@ -20,14 +21,16 @@ import kotlinx.coroutines.withTimeout
  */
 internal class MaintenanceLane {
     private val mutex = Mutex()
+    private val tokenLock = Mutex()
     private var latestToken = 0L
 
     suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
 
     suspend fun <T> latestOnly(skipped: T, block: suspend () -> T): T {
-        val token = ++latestToken
+        val token = tokenLock.withLock { ++latestToken }
         return mutex.withLock {
-            if (token != latestToken) skipped else block()
+            val current = tokenLock.withLock { latestToken }
+            if (token != current) skipped else block()
         }
     }
 }
@@ -64,6 +67,7 @@ internal class ClientStorageTransport(
 class TdStorageRepository internal constructor(
     private val transport: TdStorageTransport,
     private val measureUploadBytes: suspend () -> Long = { 0L },
+    private val onStorageCleared: suspend () -> Unit = {},
 ) : StorageRepository {
     private val lane = MaintenanceLane()
 
@@ -102,6 +106,13 @@ class TdStorageRepository internal constructor(
                 freed += deleted.size
             }
             onProgress(targets.size, targets.size)
+            // In-memory decoded media caches live in the gateway; clearing on-disk storage must drop them too.
+            try {
+                onStorageCleared()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+            }
             freed
         }
     }
@@ -119,14 +130,6 @@ class TdStorageRepository internal constructor(
 
     private fun StorageStatistics.fileTypeEntries(): List<StorageStatisticsByFileType> =
         byChat.flatMap { it.byFileType }
-
-    private inline fun <T> runCatchingExceptCancellation(block: () -> T): Result<T> = try {
-        Result.success(block())
-    } catch (c: CancellationException) {
-        throw c
-    } catch (t: Throwable) {
-        Result.failure(t)
-    }
 
     private companion object {
         const val STORAGE_TIMEOUT_MS = 120_000L

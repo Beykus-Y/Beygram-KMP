@@ -5,9 +5,11 @@ import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 
 actual fun safeSetClipboardTextPlatform(text: String): Boolean? = writeClipboardWithRetry(
-    maxAttempts = 5,
+    // Single attempt on the caller (EDT) thread: never Thread.sleep on the UI thread.
+    // A busy Windows clipboard returns false and the UI shows CLIPBOARD_BUSY_MESSAGE.
+    maxAttempts = 1,
     baseDelayMs = 45L,
-    sleep = { ms -> Thread.sleep(ms) },
+    sleep = {},
     isRetryable = { it is IllegalStateException },
     isSuppressed = { it is IllegalStateException || it is HeadlessException || it is SecurityException },
 ) {

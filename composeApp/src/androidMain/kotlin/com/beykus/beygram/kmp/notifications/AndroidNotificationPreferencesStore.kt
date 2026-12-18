@@ -3,9 +3,25 @@ package com.beykus.beygram.kmp.notifications
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 private val AccountIdPattern = Regex("^[a-zA-Z0-9_-]{1,64}$")
+private const val QUEUED_REPLIES_KEY = "queued_replies"
+private const val KNOWN_ACCOUNTS_KEY = "known_accounts"
+private const val MAX_QUEUED_REPLIES = 16
+
+internal data class QueuedNotificationReply(
+    val id: String,
+    val chatId: Long,
+    val groupId: Int,
+    val maxId: Int,
+    val replyToMessageId: Long,
+    val topicId: Long,
+    val text: String,
+    val session: String,
+)
 
 internal fun isValidNotificationAccountId(accountId: String): Boolean =
     AccountIdPattern.matches(accountId)
@@ -72,6 +88,7 @@ class AndroidNotificationPreferencesStore(
                 preferences.all.keys
                     .filter { it.startsWith("handled_") || it.startsWith("dismissed_") || it.startsWith("pending_") }
                     .forEach(editor::remove)
+                editor.remove(QUEUED_REPLIES_KEY)
                 editor.apply()
                 rotateReplyToken()
             }
@@ -81,7 +98,7 @@ class AndroidNotificationPreferencesStore(
     @Synchronized
     internal fun retireForRemoval() {
         check(preferences.edit().clear().commit()) {
-            "Unable to flush notification session before deletion"
+            "Не удалось сохранить состояние уведомлений перед удалением"
         }
     }
 
@@ -104,9 +121,91 @@ class AndroidNotificationPreferencesStore(
         key.removePrefix("pending_").toIntOrNull()?.takeIf { key.startsWith("pending_") }?.let { it to (value as? Int ?: 0) }
     }.toMap()
 
+    internal fun registerAccount(accountId: String) {
+        if (accountId == "legacy") return
+        val existing = preferences.getStringSet(KNOWN_ACCOUNTS_KEY, emptySet()).orEmpty()
+        if (accountId in existing) return
+        preferences.edit().putStringSet(KNOWN_ACCOUNTS_KEY, existing + accountId).apply()
+    }
+
+    internal fun knownAccounts(): Set<String> =
+        preferences.getStringSet(KNOWN_ACCOUNTS_KEY, emptySet()).orEmpty().filter { isValidNotificationAccountId(it) }.toSet()
+
     fun acknowledge(groupId: Int, maxId: Int) {
         if (preferences.getInt("pending_$groupId", 0) <= maxId) {
             preferences.edit().remove("pending_$groupId").apply()
+        }
+    }
+
+    @Synchronized
+    internal fun queueReply(reply: QueuedNotificationReply) {
+        val updated = (queuedReplies() + reply).takeLast(MAX_QUEUED_REPLIES)
+        val array = JSONArray()
+        updated.forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("chatId", item.chatId)
+                    .put("groupId", item.groupId)
+                    .put("maxId", item.maxId)
+                    .put("replyToMessageId", item.replyToMessageId)
+                    .put("topicId", item.topicId)
+                    .put("text", item.text)
+                    .put("session", item.session)
+            )
+        }
+        preferences.edit().putString(QUEUED_REPLIES_KEY, array.toString()).apply()
+    }
+
+    @Synchronized
+    internal fun queuedReplies(): List<QueuedNotificationReply> {
+        val raw = preferences.getString(QUEUED_REPLIES_KEY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val text = item.optString("text", "")
+                    val session = item.optString("session", "")
+                    if (text.isBlank() || session.isBlank()) continue
+                    add(
+                        QueuedNotificationReply(
+                            id = item.optString("id", ""),
+                            chatId = item.optLong("chatId", 0L),
+                            groupId = item.optInt("groupId", 0),
+                            maxId = item.optInt("maxId", 0),
+                            replyToMessageId = item.optLong("replyToMessageId", 0L),
+                            topicId = item.optLong("topicId", 0L),
+                            text = text,
+                            session = session,
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList()).filter { it.id.isNotBlank() && it.chatId != 0L && it.groupId > 0 && it.maxId > 0 }
+    }
+
+    @Synchronized
+    internal fun removeQueuedReply(id: String) {
+        val remaining = queuedReplies().filterNot { it.id == id }
+        if (remaining.isEmpty()) {
+            preferences.edit().remove(QUEUED_REPLIES_KEY).apply()
+        } else {
+            val array = JSONArray()
+            remaining.forEach { item ->
+                array.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("chatId", item.chatId)
+                        .put("groupId", item.groupId)
+                        .put("maxId", item.maxId)
+                        .put("replyToMessageId", item.replyToMessageId)
+                        .put("topicId", item.topicId)
+                        .put("text", item.text)
+                        .put("session", item.session)
+                )
+            }
+            preferences.edit().putString(QUEUED_REPLIES_KEY, array.toString()).apply()
         }
     }
 }

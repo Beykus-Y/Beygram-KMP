@@ -55,7 +55,7 @@ data class UiFolderTabLabels(
 ) {
     companion object {
         val English = UiFolderTabLabels(
-            allChats = "Все",
+            allChats = "All chats",
             unread = { "$it unread" },
         )
         val Russian = UiFolderTabLabels(
@@ -76,11 +76,12 @@ fun FolderTabsBar(
     selectedFolderId: Int?,
     onSelectFolder: (Int?) -> Unit,
     modifier: Modifier = Modifier,
-    labels: UiFolderTabLabels = UiFolderTabLabels.English,
+    labels: UiFolderTabLabels = UiFolderTabLabels.Russian,
     onLongPressFolder: ((Int?) -> Unit)? = null,
 ) {
     if (tabs.isEmpty()) return
     val p = workspacePalette.current
+    val geometry = com.beykus.beygram.kmp.ui.workspaceGeometry()
     val isGlass = workspaceStyle.current == BeyGramStyle.LiquidGlass
     val listState = rememberLazyListState()
     val selectedIndex = tabs.indexOfFirst { it.id == selectedFolderId }.takeIf { it >= 0 } ?: 0
@@ -112,7 +113,7 @@ fun FolderTabsBar(
             val active = tab.id == selectedFolderId
             val displayTitle = if (tab.isMain && tab.title.isBlank()) labels.allChats else tab.title
             val unread = tab.unreadCount?.takeIf { it > 0 }
-            val chipShape = RoundedCornerShape(18.dp)
+            val chipShape = RoundedCornerShape(if (geometry.classic) 6.dp else geometry.buttonRadius)
             val containerColor = when {
                 active && isGlass -> p.selection
                 active -> p.accent

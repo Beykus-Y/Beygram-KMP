@@ -57,7 +57,7 @@ fun ActiveSessionsScreen(
     state: UiSessionsState,
     actions: UiSessionsActions,
     modifier: Modifier = Modifier,
-    labels: UiSessionsLabels = UiSessionsLabels.English,
+    labels: UiSessionsLabels = UiSessionsLabels.Russian,
 ) {
     val p = workspacePalette.current
     val dangerColor = MaterialTheme.colorScheme.error

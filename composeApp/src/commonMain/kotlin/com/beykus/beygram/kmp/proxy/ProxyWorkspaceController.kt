@@ -17,6 +17,7 @@ import com.beykus.beygram.kmp.ui.proxy.UiProxyState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,14 +28,19 @@ import kotlinx.coroutines.launch
 /**
  * Bridges the TDLib proxy gateway, the mihomo core controller and local settings.
  * The UI only sees [UiProxyState] and [UiProxyActions].
+ *
+ * All mutable state is confined to a single-threaded dispatcher
+ * ([Dispatchers.Default.limitedParallelism] by default): every collector and every UI action runs
+ * on [scope], so maps/sets and plain fields are never touched concurrently.
  */
 class ProxyWorkspaceController internal constructor(
     private val gateway: ProxyGateway,
     private val mihomo: MihomoCoreController,
     store: ProxySettingsStore,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
     private val restoreOnStart: Boolean = true,
 ) {
+    private val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val settingsRepo = ProxySettingsRepository(store)
     private var settings = settingsRepo.load()
 
@@ -54,13 +60,15 @@ class ProxyWorkspaceController internal constructor(
     private var errorMessage: String? = null
     private var noticeMessage: String? = null
     private var restored = false
+    private var importedProfileVersion = 0L
+    private var proxySaveVersion = 0L
 
     private val _state = MutableStateFlow(UiProxyState())
     val state: StateFlow<UiProxyState> = _state.asStateFlow()
 
     val uiActions = UiProxyActions(
         onToggleProxy = { enabled -> scope.launch { toggleProxy(enabled) } },
-        onSelectMode = ::selectMode,
+        onSelectMode = { mode -> scope.launch { selectMode(mode) } },
         onRefresh = { scope.launch { refresh() } },
         onParseLink = { raw -> ProxyLinkParser.parse(raw)?.let(::toDraft) },
         onSaveProxy = { draft, id -> scope.launch { saveProxy(draft, id) } },
@@ -73,9 +81,11 @@ class ProxyWorkspaceController internal constructor(
         onSelectMihomoNode = { name -> scope.launch { selectMihomoNode(name) } },
         onPingMihomoNode = { name -> scope.launch { pingMihomoNode(name) } },
         onDismissMessage = {
-            errorMessage = null
-            noticeMessage = null
-            publish()
+            scope.launch {
+                errorMessage = null
+                noticeMessage = null
+                publish()
+            }
         },
     )
 
@@ -165,6 +175,8 @@ class ProxyWorkspaceController internal constructor(
             busy = busy || coreBusy,
             error = errorMessage,
             notice = noticeMessage,
+            importedProfileVersion = importedProfileVersion,
+            proxySaveVersion = proxySaveVersion,
         )
     }
 
@@ -175,15 +187,21 @@ class ProxyWorkspaceController internal constructor(
             val proxies = gateway.listProxies()
             allProxies = proxies
             val enabled = proxies.firstOrNull { it.enabled }
-            if (enabled != null) {
-                settings = settings.copy(useProxy = true)
-            }
             val profile = mihomo.loadProfile()
             profileLoaded = profile != null
             if (profile != null && baseNodes.isEmpty()) {
                 baseNodes = parseProfileNodes(profile, selectedNode ?: settings.selectedMihomoNode)
             }
-            settings = settings.copy(profileLoaded = profileLoaded)
+            val nextMode = when {
+                enabled == null -> settings.mode
+                enabled.comment == PROXY_COMMENT_MIHOMO -> ProxyRouteMode.Mihomo
+                else -> ProxyRouteMode.Tdlib
+            }
+            settings = settings.copy(
+                useProxy = enabled != null,
+                mode = nextMode,
+                profileLoaded = profileLoaded,
+            )
             settingsRepo.save(settings)
             publish()
             if (restoreOnStart && !restored) {
@@ -195,33 +213,56 @@ class ProxyWorkspaceController internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: "Could not load proxies"
+            errorMessage = e.message ?: "Не удалось загрузить прокси"
         } finally {
             loading = false
             publish()
         }
     }
 
-    private fun selectMode(mode: UiProxyMode) {
-        settings = settings.copy(mode = if (mode == UiProxyMode.Mihomo) ProxyRouteMode.Mihomo else ProxyRouteMode.Tdlib)
-        settingsRepo.save(settings)
-        publish()
+    private suspend fun selectMode(mode: UiProxyMode) {
+        val target = if (mode == UiProxyMode.Mihomo) ProxyRouteMode.Mihomo else ProxyRouteMode.Tdlib
+        if (target == settings.mode) return
+        if (target == ProxyRouteMode.Mihomo) {
+            if (!profileLoaded) {
+                errorMessage = "Сначала загрузите профиль mihomo"
+                noticeMessage = null
+                publish()
+                return
+            }
+            settings = settings.copy(mode = ProxyRouteMode.Mihomo)
+            settingsRepo.save(settings)
+            if (settings.useProxy) startMihomo() else publish()
+        } else {
+            if (coreState.status == MihomoStatus.Running || coreState.status == MihomoStatus.Starting) {
+                stopMihomo(restorePrevious = true)
+            } else {
+                settings = settings.copy(mode = ProxyRouteMode.Tdlib)
+                settingsRepo.save(settings)
+                publish()
+            }
+        }
     }
 
     private suspend fun saveProxy(draft: UiProxyDraft, id: Int?) {
         val port = draft.port.toIntOrNull()
         if (draft.server.isBlank() || port == null || port !in 1..65_535) {
-            errorMessage = "Enter a server and a valid port"
+            errorMessage = "Укажите сервер и корректный порт"
+            noticeMessage = null
+            proxySaveVersion++
             publish()
             return
         }
         if (draft.kind == UiProxyKind.Mtproto && draft.secret.isBlank()) {
-            errorMessage = "Enter the MTProto secret"
+            errorMessage = "Укажите секрет MTProto"
+            noticeMessage = null
+            proxySaveVersion++
             publish()
             return
         }
         busy = true
         errorMessage = null
+        noticeMessage = null
         publish()
         try {
             if (coreState.status == MihomoStatus.Running || coreState.status == MihomoStatus.Starting) {
@@ -246,12 +287,14 @@ class ProxyWorkspaceController internal constructor(
             }
             settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Tdlib, previousProxyId = 0)
             settingsRepo.save(settings)
-            noticeMessage = "Proxy saved"
+            noticeMessage = "Прокси сохранён"
+            publish()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: "Could not save proxy"
+            errorMessage = e.message ?: "Не удалось сохранить прокси"
         } finally {
+            proxySaveVersion++
             busy = false
             refresh()
         }
@@ -260,6 +303,7 @@ class ProxyWorkspaceController internal constructor(
     private suspend fun enableProxy(id: Int) {
         busy = true
         errorMessage = null
+        noticeMessage = null
         publish()
         try {
             if (coreState.status == MihomoStatus.Running || coreState.status == MihomoStatus.Starting) {
@@ -271,7 +315,7 @@ class ProxyWorkspaceController internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: "Could not enable proxy"
+            errorMessage = e.message ?: "Не удалось включить прокси"
         } finally {
             busy = false
             refresh()
@@ -281,6 +325,7 @@ class ProxyWorkspaceController internal constructor(
     private suspend fun deleteProxy(id: Int) {
         busy = true
         errorMessage = null
+        noticeMessage = null
         publish()
         try {
             val wasEnabled = allProxies.firstOrNull { it.id == id }?.enabled == true
@@ -293,7 +338,7 @@ class ProxyWorkspaceController internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: "Could not delete proxy"
+            errorMessage = e.message ?: "Не удалось удалить прокси"
         } finally {
             busy = false
             refresh()
@@ -319,6 +364,8 @@ class ProxyWorkspaceController internal constructor(
     private suspend fun toggleProxy(enabled: Boolean) {
         if (!enabled) {
             busy = true
+            errorMessage = null
+            noticeMessage = null
             try {
                 if (coreState.status != MihomoStatus.Stopped) mihomo.stop()
                 gateway.disableProxy()
@@ -327,7 +374,7 @@ class ProxyWorkspaceController internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = e.message ?: "Could not disable proxy"
+                errorMessage = e.message ?: "Не удалось отключить прокси"
             } finally {
                 busy = false
                 refresh()
@@ -336,7 +383,7 @@ class ProxyWorkspaceController internal constructor(
         }
         if (settings.mode == ProxyRouteMode.Mihomo) {
             if (!profileLoaded) {
-                errorMessage = "Load a mihomo profile first"
+                errorMessage = "Сначала загрузите профиль mihomo"
                 publish()
                 return
             }
@@ -345,7 +392,7 @@ class ProxyWorkspaceController internal constructor(
             val target = allProxies.firstOrNull { it.enabled && it.comment != PROXY_COMMENT_MIHOMO }
                 ?: allProxies.firstOrNull { it.comment != PROXY_COMMENT_MIHOMO }
             if (target == null) {
-                errorMessage = "Add a TDLib proxy first"
+                errorMessage = "Сначала добавьте прокси TDLib"
                 publish()
             } else enableProxy(target.id)
         }
@@ -353,7 +400,7 @@ class ProxyWorkspaceController internal constructor(
 
     private suspend fun importMihomo(raw: String) {
         if (raw.isBlank()) {
-            errorMessage = "Paste a mihomo profile or proxy links"
+            errorMessage = "Вставьте профиль mihomo или прокси-ссылки"
             publish()
             return
         }
@@ -362,25 +409,76 @@ class ProxyWorkspaceController internal constructor(
         noticeMessage = null
         publish()
         try {
-            val result = mihomo.saveProfile(raw)
-            if (result.isFailure) throw result.exceptionOrNull() ?: IllegalStateException("Profile import failed")
             val wasRunning = coreState.status == MihomoStatus.Running || coreState.status == MihomoStatus.Starting
-            if (wasRunning) mihomo.stop()
-            profileLoaded = true
+            val previousProfile = if (wasRunning) runCatching { mihomo.loadProfile() }.getOrNull() else null
+            val previousEnabledId = if (wasRunning) findPreviousTdlibProxyId() else settings.previousProxyId.takeIf { it > 0 }
+            val result = mihomo.saveProfile(raw)
+            if (result.isFailure) throw result.exceptionOrNull() ?: IllegalStateException("Импорт профиля не удался")
             val profile = mihomo.loadProfile()
-            baseNodes = if (profile != null) parseProfileNodes(profile, selectedNode ?: settings.selectedMihomoNode) else emptyList()
+            profileLoaded = profile != null
+            baseNodes = if (profile != null) {
+                parseProfileNodes(profile, selectedNode ?: settings.selectedMihomoNode)
+            } else {
+                emptyList()
+            }
             selectedNode = selectedNode?.takeIf { name -> baseNodes.any { it.name == name } }
-            settings = settings.copy(profileLoaded = true, selectedMihomoNode = selectedNode)
+                ?: settings.selectedMihomoNode?.takeIf { name -> baseNodes.any { it.name == name } }
+            settings = settings.copy(profileLoaded = profileLoaded, selectedMihomoNode = selectedNode)
             settingsRepo.save(settings)
-            noticeMessage = "Profile imported (${baseNodes.size} nodes)" + if (wasRunning) ". Start Mihomo again." else ""
+            if (wasRunning) {
+                val restarted = restartMihomoAfterImport(previousProfile, previousEnabledId)
+                if (restarted.isFailure) {
+                    throw restarted.exceptionOrNull() ?: IllegalStateException("Не удалось перезапустить mihomo с новым профилем")
+                }
+                noticeMessage = "Профиль импортирован (${baseNodes.size} узлов). Mihomo перезапущен на ${mihomo.endpoint.host}:${mihomo.endpoint.port}"
+            } else {
+                noticeMessage = "Профиль импортирован (${baseNodes.size} узлов)"
+            }
+            importedProfileVersion++
             publish()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: "Profile import failed"
+            errorMessage = e.message ?: "Импорт профиля не удался"
+            publish()
         } finally {
             busy = false
-            publish()
+            refresh()
+        }
+    }
+
+    /** Restarts a running mihomo with a freshly imported profile; rolls TDLib and the profile back on failure. */
+    private suspend fun restartMihomoAfterImport(previousProfile: String?, previousEnabledId: Int?): Result<Unit> {
+        return try {
+            mihomo.stop()
+            val started = mihomo.start()
+            if (started.isFailure) throw started.exceptionOrNull() ?: IllegalStateException("Запуск mihomo не удался")
+            routeThroughMihomoEndpoint()
+            settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Mihomo)
+            settingsRepo.save(settings)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            runCatching { mihomo.stop() }
+            runCatching { restoreTdlibRoute(previousEnabledId) }
+            if (previousProfile != null) {
+                val restored = runCatching { mihomo.saveProfile(previousProfile) }
+                if (restored.isSuccess) {
+                    val profile = runCatching { mihomo.loadProfile() }.getOrNull()
+                    profileLoaded = profile != null
+                    baseNodes = if (profile != null) {
+                        parseProfileNodes(profile, settings.selectedMihomoNode)
+                    } else {
+                        emptyList()
+                    }
+                    selectedNode = settings.selectedMihomoNode?.takeIf { name -> baseNodes.any { it.name == name } }
+                    settings = settings.copy(profileLoaded = profileLoaded, selectedMihomoNode = selectedNode)
+                    runCatching { settingsRepo.save(settings) }
+                }
+            }
+            val reason = e.message ?: "ошибка запуска"
+            Result.failure(IllegalStateException("Не удалось перезапустить mihomo с новым профилем ($reason). Восстановлено предыдущее подключение."))
         }
     }
 
@@ -390,51 +488,66 @@ class ProxyWorkspaceController internal constructor(
         errorMessage = null
         noticeMessage = null
         publish()
+        val previousEnabledId = findPreviousTdlibProxyId()
         try {
             val started = mihomo.start()
             if (started.isFailure) {
-                throw started.exceptionOrNull() ?: IllegalStateException("Mihomo failed to start")
+                throw started.exceptionOrNull() ?: IllegalStateException("Запуск mihomo не удался")
             }
-            val proxies = gateway.listProxies()
-            val endpoint = mihomo.endpoint
-            val existing = proxies.firstOrNull {
-                it.comment == PROXY_COMMENT_MIHOMO && it.kind == ProxyKind.Socks5 && it.server == endpoint.host
-            }
-            val currentEnabled = proxies.firstOrNull { it.enabled && it.comment != PROXY_COMMENT_MIHOMO }
-            if (currentEnabled != null) {
-                settings = settings.copy(previousProxyId = currentEnabled.id)
-            }
-            val local = if (existing != null &&
-                existing.port == endpoint.port &&
-                existing.username == endpoint.username &&
-                existing.password == endpoint.password
-            ) existing else {
-                if (existing != null) gateway.removeProxy(existing.id)
-                val created = ProxyServer(
-                    kind = ProxyKind.Socks5,
-                    server = endpoint.host,
-                    port = endpoint.port,
-                    username = endpoint.username,
-                    password = endpoint.password,
-                    comment = PROXY_COMMENT_MIHOMO,
-                )
-                val id = gateway.addProxy(created, enable = false)
-                created.copy(id = id)
-            }
-            gateway.enableProxy(local.id)
+            routeThroughMihomoEndpoint()
             settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Mihomo)
             settingsRepo.save(settings)
-            noticeMessage = "Mihomo started on ${endpoint.host}:${endpoint.port}"
+            noticeMessage = "Mihomo запущен на ${mihomo.endpoint.host}:${mihomo.endpoint.port}"
             publish()
             refresh()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             runCatching { mihomo.stop() }
-            errorMessage = e.message ?: "Mihomo failed to start"
+            runCatching { restoreTdlibRoute(previousEnabledId) }
+            errorMessage = e.message ?: "Запуск mihomo не удался"
+            refresh()
         } finally {
             mihomoBusy = false
             publish()
+        }
+    }
+
+    /** Creates/updates the loopback TDLib proxy entry, enables it and remembers the previous TDLib proxy id. */
+    private suspend fun routeThroughMihomoEndpoint() {
+        val proxies = gateway.listProxies()
+        val endpoint = mihomo.endpoint
+        val existing = proxies.firstOrNull {
+            it.comment == PROXY_COMMENT_MIHOMO && it.kind == ProxyKind.Socks5 && it.server == endpoint.host
+        }
+        val currentEnabled = proxies.firstOrNull { it.enabled && it.comment != PROXY_COMMENT_MIHOMO }
+        if (currentEnabled != null) {
+            settings = settings.copy(previousProxyId = currentEnabled.id)
+        }
+        val local = if (existing != null &&
+            existing.port == endpoint.port &&
+            existing.username == endpoint.username &&
+            existing.password == endpoint.password
+        ) {
+            existing
+        } else {
+            if (existing != null) gateway.removeProxy(existing.id)
+            val created = ProxyServer(
+                kind = ProxyKind.Socks5,
+                server = endpoint.host,
+                port = endpoint.port,
+                username = endpoint.username,
+                password = endpoint.password,
+                comment = PROXY_COMMENT_MIHOMO,
+            )
+            val id = gateway.addProxy(created, enable = false)
+            created.copy(id = id)
+        }
+        try {
+            gateway.enableProxy(local.id)
+        } catch (e: Throwable) {
+            if (existing == null || existing.id != local.id) runCatching { gateway.removeProxy(local.id) }
+            throw e
         }
     }
 
@@ -452,30 +565,68 @@ class ProxyWorkspaceController internal constructor(
                 if (current?.comment == PROXY_COMMENT_MIHOMO) {
                     val previousId = settings.previousProxyId
                     val previous = proxies.firstOrNull { it.id == previousId && it.comment != PROXY_COMMENT_MIHOMO }
-                    if (previous != null) gateway.enableProxy(previous.id) else gateway.disableProxy()
-                    settings = settings.copy(
-                        useProxy = previous != null,
-                        mode = if (previous != null) ProxyRouteMode.Tdlib else settings.mode,
-                        previousProxyId = 0,
-                    )
+                    if (previous != null) {
+                        gateway.enableProxy(previous.id)
+                        settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Tdlib, previousProxyId = 0)
+                    } else {
+                        gateway.disableProxy()
+                        settings = settings.copy(useProxy = false, mode = ProxyRouteMode.Tdlib, previousProxyId = 0)
+                    }
                 } else if (current != null) {
-                    settings = settings.copy(useProxy = true)
+                    settings = settings.copy(useProxy = true, previousProxyId = 0)
                 } else {
-                    settings = settings.copy(useProxy = false)
+                    settings = settings.copy(useProxy = false, previousProxyId = 0)
                 }
             } else {
                 if (allProxies.any { it.enabled }) gateway.disableProxy()
                 settings = settings.copy(useProxy = false, previousProxyId = 0)
             }
             settingsRepo.save(settings)
-            noticeMessage = "Mihomo stopped"
+            noticeMessage = "Mihomo остановлен"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            errorMessage = e.message ?: "Could not stop mihomo"
+            errorMessage = e.message ?: "Не удалось остановить mihomo"
         } finally {
             mihomoBusy = false
             refresh()
+        }
+    }
+
+    private suspend fun findPreviousTdlibProxyId(): Int {
+        val proxies = runCatching { gateway.listProxies() }.getOrNull().orEmpty()
+        return proxies.firstOrNull { it.enabled && it.comment != PROXY_COMMENT_MIHOMO }?.id
+            ?: settings.previousProxyId.takeIf { it > 0 }
+            ?: 0
+    }
+
+    /** Restores the TDLib route after a failed Mihomo start; disables the proxy if nothing can be restored. */
+    private suspend fun restoreTdlibRoute(fallbackProxyId: Int?) {
+        val proxies = runCatching { gateway.listProxies() }.getOrNull().orEmpty()
+        val current = proxies.firstOrNull { it.enabled }
+        if (current != null && current.comment != PROXY_COMMENT_MIHOMO) {
+            settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Tdlib, previousProxyId = 0)
+            settingsRepo.save(settings)
+            return
+        }
+        val candidates = listOfNotNull(fallbackProxyId?.takeIf { it > 0 }, settings.previousProxyId.takeIf { it > 0 }).distinct()
+        var restored: ProxyServer? = null
+        for (candidateId in candidates) {
+            val proxy = proxies.firstOrNull { it.id == candidateId && it.comment != PROXY_COMMENT_MIHOMO }
+            if (proxy != null) {
+                if (runCatching { gateway.enableProxy(proxy.id) }.isSuccess) {
+                    restored = proxy
+                    break
+                }
+            }
+        }
+        if (restored != null) {
+            settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Tdlib, previousProxyId = 0)
+            settingsRepo.save(settings)
+        } else {
+            runCatching { gateway.disableProxy() }
+            settings = settings.copy(useProxy = false, mode = ProxyRouteMode.Tdlib, previousProxyId = 0)
+            settingsRepo.save(settings)
         }
     }
 
@@ -483,7 +634,7 @@ class ProxyWorkspaceController internal constructor(
         errorMessage = null
         val result = mihomo.selectNode(name)
         if (result.isFailure) {
-            errorMessage = result.exceptionOrNull()?.message ?: "Could not select node"
+            errorMessage = result.exceptionOrNull()?.message ?: "Не удалось выбрать узел"
         } else {
             selectedNode = name
             settings = settings.copy(selectedMihomoNode = name)
@@ -498,7 +649,7 @@ class ProxyWorkspaceController internal constructor(
         try {
             val result = mihomo.pingNode(name)
             nodeDelays[name] = result.getOrNull() ?: -1L
-            if (result.isFailure) errorMessage = result.exceptionOrNull()?.message ?: "Node did not answer"
+            if (result.isFailure) errorMessage = result.exceptionOrNull()?.message ?: "Узел не ответил"
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {

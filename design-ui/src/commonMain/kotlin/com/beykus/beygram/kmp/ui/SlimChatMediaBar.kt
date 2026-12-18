@@ -52,6 +52,7 @@ fun SlimChatMediaBar(
     onJumpToMessage: (Long) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    showSpeed: Boolean = true,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -75,7 +76,7 @@ fun SlimChatMediaBar(
             .fillMaxWidth()
             .background(bg)
             .then(
-                if (geometry.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.22f))
+                if (geometry.glass) Modifier.border(0.75.dp, p.rim)
                 else Modifier,
             )
             .testTag("slimChatMediaBar"),
@@ -132,21 +133,23 @@ fun SlimChatMediaBar(
                     modifier = Modifier.testTag("chatMediaBarClock"),
                 )
             }
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(p.selection)
-                    .clickable(role = Role.Button, onClick = onCycleSpeed)
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                    .testTag("chatMediaBarSpeed"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = speedLabel,
-                    color = p.accentInk,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            if (showSpeed) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(p.selection)
+                        .clickable(role = Role.Button, onClick = onCycleSpeed)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("chatMediaBarSpeed"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = speedLabel,
+                        color = p.accentInk,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
             DesktopIconButton(
                 glyph = DesktopGlyph.Close,

@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -169,7 +170,7 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
         ) {
             Image(
                 bitmap = image,
-                contentDescription = "Photo preview",
+                contentDescription = "Фото",
                 modifier = Modifier.fillMaxSize().then(interactive),
                 contentScale = ContentScale.Crop,
             )
@@ -181,9 +182,13 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
         }
     } else {
         val downloading = (thumbState as? UiMediaState.Downloading) ?: (fullState as? UiMediaState.Downloading)
-        val failed = thumbState == UiMediaState.Failed || fullState == UiMediaState.Failed ||
-            thumbState == UiMediaState.Unavailable || fullState == UiMediaState.Unavailable ||
-            thumbState == UiMediaState.TooLarge || fullState == UiMediaState.TooLarge
+        // Cached(null) carries no bitmap: show a failure placeholder, never an endless spinner.
+        fun isFailure(state: UiMediaState?): Boolean = when (state) {
+            UiMediaState.Failed, UiMediaState.Unavailable, UiMediaState.TooLarge -> true
+            is UiMediaState.Cached -> state.image == null
+            else -> false
+        }
+        val failed = isFailure(thumbState) || isFailure(fullState)
         Box(
             modifier = Modifier
                 .padding(top = 2.dp)
@@ -301,14 +306,14 @@ private fun AudioBubble(media: UiChatMedia) {
             }
         }
         if (!available) {
-            Text("Not available here", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            Text("Недоступно здесь", color = p.muted, style = MaterialTheme.typography.bodySmall)
         } else {
             state?.let { Text(transferLabel(it), color = p.muted, style = MaterialTheme.typography.bodySmall) }
             when (state) {
                 null, UiMediaState.Failed -> TextButton(onClick = { version++; request = version }) {
-                    Text(if (request == 0) "Download" else "Retry download")
+                    Text(if (request == 0) "Скачать" else "Повторить загрузку")
                 }
-                is UiMediaState.Downloading -> TextButton(onClick = { request = 0 }) { Text("Cancel download") }
+                is UiMediaState.Downloading -> TextButton(onClick = { request = 0 }) { Text("Отменить загрузку") }
                 else -> Unit
             }
         }
@@ -357,14 +362,14 @@ private fun DocumentBubble(media: UiChatMedia) {
             }
         }
         if (!available) {
-            Text("Not available here", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            Text("Недоступно здесь", color = p.muted, style = MaterialTheme.typography.bodySmall)
         } else {
             state?.let { Text(transferLabel(it), color = p.muted, style = MaterialTheme.typography.bodySmall) }
             when (state) {
                 null, UiMediaState.Failed -> TextButton(onClick = { version++; request = version }) {
-                    Text(if (request == 0) "Download" else "Retry download")
+                    Text(if (request == 0) "Скачать" else "Повторить загрузку")
                 }
-                is UiMediaState.Downloading -> TextButton(onClick = { request = 0 }) { Text("Cancel download") }
+                is UiMediaState.Downloading -> TextButton(onClick = { request = 0 }) { Text("Отменить загрузку") }
                 else -> Unit
             }
         }
@@ -381,16 +386,33 @@ private fun PhotoViewer(ref: UiMediaRef?, onClose: () -> Unit) {
     ) {
         Column(Modifier.fillMaxSize().background(Color(0xFF19191D)).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onClose) { Text("Close photo", color = Color.White) }
+                TextButton(onClick = onClose) { Text("Закрыть фото", color = Color.White) }
             }
             Box(Modifier.fillMaxWidth().weight(1f).padding(12.dp), contentAlignment = Alignment.Center) {
                 val image = (state as? UiMediaState.Cached)?.image
-                if (image != null) Image(image, "Full photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
-                    Spacer(Modifier.height(10.dp))
-                    Text(state?.let(::transferLabel) ?: "Загрузка фото…", color = Color.White)
-                    if (state == UiMediaState.Failed) TextButton(onClick = { attempts++ }) { Text("Retry photo load", color = Color.White) }
+                val failure = state == UiMediaState.Failed || state == UiMediaState.Unavailable ||
+                    state == UiMediaState.TooLarge || (state is UiMediaState.Cached && state.image == null)
+                when {
+                    image != null -> Image(
+                        image, "Фото",
+                        Modifier.fillMaxSize().testTag("photoViewerImage"),
+                        contentScale = ContentScale.Fit,
+                    )
+                    failure -> Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.testTag("photoViewerError"),
+                    ) {
+                        Text(state?.let(::transferLabel) ?: "Не удалось загрузить фото", color = Color.White)
+                        Spacer(Modifier.height(10.dp))
+                        if (state == UiMediaState.Failed || state is UiMediaState.Cached) {
+                            TextButton(onClick = { attempts++ }) { Text("Повторить загрузку фото", color = Color.White) }
+                        }
+                    }
+                    else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.dp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(state?.let(::transferLabel) ?: "Загрузка фото…", color = Color.White)
+                    }
                 }
             }
         }
@@ -407,11 +429,11 @@ private fun formatFileSize(bytes: Long): String = when {
     else -> "$bytes Б"
 }
 private fun transferLabel(state: UiMediaState) = when (state) {
-    UiMediaState.Unavailable -> "Media not available here."
-    UiMediaState.TooLarge -> "File is too large for this test build."
-    UiMediaState.Failed -> "Could not load the media."
-    is UiMediaState.Cached -> if (state.image != null) "Photo ready" else "Downloaded to the app cache"
+    UiMediaState.Unavailable -> "Медиа недоступно здесь."
+    UiMediaState.TooLarge -> "Файл слишком большой для этой сборки."
+    UiMediaState.Failed -> "Не удалось загрузить медиа."
+    is UiMediaState.Cached -> if (state.image != null) "Фото готово" else "Загружено в кэш приложения"
     is UiMediaState.Downloading -> if (state.total != null && state.total > 0)
-        "Downloading: " + (100 * (state.downloaded.toDouble() / state.total).coerceIn(0.0, 1.0)).toInt() + "%"
-        else "Downloading…"
+        "Загрузка: " + (100 * (state.downloaded.toDouble() / state.total).coerceIn(0.0, 1.0)).toInt() + "%"
+        else "Загрузка…"
 }

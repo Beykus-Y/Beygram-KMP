@@ -29,22 +29,23 @@ private class Choice { var current: CompletableDeferred<Uri?>? = null }
 
 @Composable
 internal fun rememberDocuments(context: Context): DocumentChooser {
+    val appContext = remember(context) { context.applicationContext }
     val choice = remember { Choice() }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val request = choice.current
         choice.current = null
         request?.complete(uri)
     }
-    return remember(launcher,context) {
+    return remember(launcher, appContext) {
         DocumentChooser {
-            check(choice.current == null) { "A document picker is already open" }
+            check(choice.current == null) { "Выбор документа уже открыт" }
             val request = CompletableDeferred<Uri?>()
             choice.current = request
             try { launcher.launch(arrayOf("*/*")) }
             catch (e: Exception) { choice.current = null; throw e }
             val uri = request.await() ?: return@DocumentChooser null
             var staged: LocalDocument? = null
-            try { stageDocument(context,uri) { staged = it } }
+            try { stageDocument(appContext, uri) { staged = it } }
             catch (e: CancellationException) {
                 staged?.discardUnsubmittedCopy()
                 throw e
@@ -69,19 +70,19 @@ private suspend fun stageDocument(
         }
         val name = providerName.orEmpty().substringAfterLast('/').substringAfterLast('\\')
             .filterNot { it.isISOControl() }.trim().take(120)
-            .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Document"
+            .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Документ"
         val root = File(context.noBackupFilesDir,"kmp-outbox")
-        if (!root.isDirectory && !root.mkdir()) throw IOException("Could not create outbox")
+        if (!root.isDirectory && !root.mkdir()) throw IOException("Не удалось создать исходящий каталог")
         if (root.listFiles().orEmpty().size >= 64) throw DocumentSelectionException(DocumentError.OutboxFull)
         val allowed = (MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length)).coerceAtMost(MAX_DOCUMENT)
         if (allowed < 1) throw DocumentSelectionException(DocumentError.OutboxFull)
         val folder = File(root,UUID.randomUUID().toString())
-        if (!folder.mkdir()) throw IOException("Could not open staging directory")
+        if (!folder.mkdir()) throw IOException("Не удалось открыть каталог подготовки документа")
         try {
             val content = File(folder,"content")
-            if (!content.mkdir()) throw IOException("Could not open document staging")
+            if (!content.mkdir()) throw IOException("Не удалось открыть каталог подготовки документа")
             val target = File(content,name)
-            val input = source.openInputStream(uri) ?: throw IOException("Document is not readable")
+            val input = source.openInputStream(uri) ?: throw IOException("Документ недоступен для чтения")
             var total = 0L
             input.use { read ->
                 target.outputStream().use { write ->
@@ -114,7 +115,7 @@ private fun ownedDocument(folder: File, content: File): LocalDocument {
         accepted = { chat, message ->
             val temp = File(folder,"receipt.tmp")
             temp.writeText("$chat $message")
-            if (!temp.renameTo(receipt)) throw IOException("Could not preserve pending document receipt")
+            if (!temp.renameTo(receipt)) throw IOException("Не удалось сохранить отметку отправленного документа")
         },
         rejected = { attempted.delete() },
         discardCopy = { folder.deleteRecursively() },

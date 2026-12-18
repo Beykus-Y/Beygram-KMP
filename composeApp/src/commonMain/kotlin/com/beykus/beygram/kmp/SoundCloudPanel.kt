@@ -68,6 +68,48 @@ private fun Lookup<*>.soundCloudDescription(): String = when (this) {
     is Lookup.Found -> ""
 }
 
+/**
+ * Builds the SoundCloud play queue. Every row (including the current one) keeps a non-null
+ * [QueueTrack.resolve] so reconnect (`forceFresh = true`) fetches a fresh signed CDN URL and the
+ * stream carries the SoundCloud track id (never the generic "stream").
+ */
+internal fun buildSoundCloudQueue(
+    source: List<SoundCloudTrack>,
+    currentTrackId: String,
+    start: Int,
+    stream: com.beykus.beygram.kmp.music.PlaybackStream,
+    resolve: suspend (String) -> com.beykus.beygram.kmp.music.PlaybackStream?,
+): List<QueueTrack> = source.mapIndexed { index, item ->
+    val isCurrent = item.id == currentTrackId && index == start
+    val baseArtist = item.artist.ifBlank { "SoundCloud" }
+    QueueTrack(
+        key = "soundcloud:${item.id}:$index",
+        title = item.title,
+        artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
+        media = if (isCurrent) {
+            MusicMedia.Stream(
+                stream.url, stream.isHls, stream.headers,
+                trackId = item.id, previewOnly = stream.previewOnly,
+            )
+        } else null,
+        artworkUrl = item.artworkUrl,
+        durationMs = item.durationMs,
+        bgMixEligible = false,
+        previewOnly = isCurrent && stream.previewOnly,
+        resolve = {
+            val next = resolve(item.id)
+            if (next != null) {
+                MusicMedia.Stream(
+                    next.url, next.isHls, next.headers,
+                    trackId = item.id, previewOnly = next.previewOnly,
+                )
+            } else {
+                null
+            }
+        },
+    )
+}
+
 private fun soundCloudDuration(ms: Long?): String {
     if (ms == null || ms <= 0L) return ""
     val totalSeconds = ms / 1000L
@@ -82,9 +124,13 @@ private fun soundCloudDuration(ms: Long?): String {
 }
 
 @Composable
-internal fun SoundCloudPanel(session: MusicSession) {
-    val transport = remember { newMusicHttpEngine()?.let(::MusicTransport) }
-    DisposableEffect(transport) { onDispose { transport?.close() } }
+internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTransport? = null) {
+    val runtimeTransport = LocalMusicRuntime.current?.transport
+    val ownedTransport = remember(transportOverride, runtimeTransport) {
+        if (transportOverride == null && runtimeTransport == null) newMusicHttpEngine()?.let(::MusicTransport) else null
+    }
+    val transport = transportOverride ?: runtimeTransport ?: ownedTransport
+    DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
     if (transport == null) {
         Text("SoundCloud недоступен на этой платформе: нет HTTP-движка.")
         return
@@ -115,28 +161,9 @@ internal fun SoundCloudPanel(session: MusicSession) {
                         val stream = result.value
                         val source = queueSource.ifEmpty { listOf(track) }
                         val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                        val queue = source.mapIndexed { index, item ->
-                            val isCurrent = item.id == track.id && index == start
-                            val baseArtist = item.artist.ifBlank { "SoundCloud" }
-                            QueueTrack(
-                                key = "soundcloud:${item.id}:$index",
-                                title = item.title,
-                                artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
-                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, stream.headers) else null,
-                                artworkUrl = item.artworkUrl,
-                                durationMs = item.durationMs,
-                                bgMixEligible = false,
-                                resolve = if (isCurrent) null else {
-                                    {
-                                        val next = withTimeout(30_000) { client.resolveStream(item.id) }
-                                        if (next is Lookup.Found) {
-                                            MusicMedia.Stream(next.value.url, next.value.isHls, next.value.headers)
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                },
-                            )
+                        val queue = buildSoundCloudQueue(source, track.id, start, stream) { id ->
+                            val next = withTimeout(30_000) { client.resolveStream(id) }
+                            if (next is Lookup.Found) next.value else null
                         }
                         session.playQueue(queue, start)
                     }
@@ -412,7 +439,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
                                             listOfNotNull(
                                                 item.artist.takeIf { it.isNotBlank() },
                                                 "${item.trackCount} треков",
-                                                if (item.isAlbum) "album" else null,
+                                                if (item.isAlbum) "альбом" else null,
                                             ).joinToString(" · "),
                                             style = MaterialTheme.typography.caption,
                                             color = p.text.copy(alpha = 0.7f),
@@ -548,16 +575,16 @@ private fun SoundCloudTrackRow(
             )
             val duration = soundCloudDuration(track.durationMs)
             if (duration.isNotBlank()) {
-                Text(duration, style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.55f))
+                Text(duration, style = MaterialTheme.typography.caption, color = p.muted)
             }
         }
         if (canPlay) {
             if (track.playable) {
                 TextButton(enabled = !busy && !resolving, onClick = onPlay) {
-                    Text(if (resolving) "Загрузка…" else "Play", color = p.accentInk, fontWeight = FontWeight.SemiBold)
+                    Text(if (resolving) "Загрузка…" else "Слушать", color = p.accentInk, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                Text("Недоступно", style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.55f))
+                Text("Недоступно", style = MaterialTheme.typography.caption, color = p.muted)
             }
         }
     }

@@ -194,6 +194,8 @@ def assemble(checkout, work, meta):
         for provider_key in signing.PROVIDER:
             provider_val = os.environ.get(provider_key, "")
             if provider_val:
+                need(not any(ord(c) < 32 or ord(c) == 127 for c in provider_val),
+                     "Invalid control character in provider build variable.")
                 env[provider_key] = provider_val
         target = ":composeApp:createDistributable" if meta["target"] == "windows" else ":androidApp:assembleRelease"
         wrapper = project / ("gradlew.bat" if os.name == "nt" else "gradlew")

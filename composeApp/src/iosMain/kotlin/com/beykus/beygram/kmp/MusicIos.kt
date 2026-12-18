@@ -22,7 +22,10 @@ internal class AppleMusicDeck(private val output: AppleAudioOutput) : MusicDeck 
     override fun pause() = output.pauseAudio()
     override fun snapshot(): DeckState {
         check(!output.hasFailed()) { "Apple audio playback failed" }
-        return DeckState(output.positionMs(), output.durationMs(), output.isPlaying(), output.isWaiting())
+        return DeckState(
+            output.positionMs(), output.durationMs(), output.isPlaying(), output.isWaiting(),
+            endedNaturally = output.endedNaturally(),
+        )
     }
     override fun clear() = output.closeAudio()
 }

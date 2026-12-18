@@ -5,6 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import java.security.MessageDigest
+
+private fun constantTimeEquals(expected: String?, actual: String?): Boolean {
+    if (expected == null || actual == null) return false
+    return MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))
+}
 
 internal fun notificationChatPath(
     accountId: String,
@@ -39,7 +45,10 @@ object AndroidNotificationIntents {
     private const val TOKEN = "notification_intent_token"
 
     fun valid(context: Context, intent: Intent): Boolean =
-        intent.getStringExtra(TOKEN) == AndroidNotificationRuntime.get(context).preferences.intentToken()
+        constantTimeEquals(
+            AndroidNotificationRuntime.get(context).preferences.intentToken(),
+            intent.getStringExtra(TOKEN),
+        )
 
     fun replySession(context: Context, intent: Intent, accountId: String = "legacy"): String? {
         if (replyAccount(intent) != accountId) return null
@@ -54,7 +63,7 @@ object AndroidNotificationIntents {
             replyToMessageId = intent.getLongExtra(REPLY_TO, 0L),
             topicId = intent.getLongExtra(TOPIC, 0L),
         )
-        return session.takeIf { intent.getStringExtra(TOKEN) == routing }
+        return session.takeIf { constantTimeEquals(routing, intent.getStringExtra(TOKEN)) }
     }
 
     fun replyAccount(intent: Intent): String? {
@@ -85,9 +94,19 @@ object AndroidNotificationIntents {
         topicId: Long = 0L,
         accountId: String = "legacy",
     ): PendingIntent {
-        require(isValidNotificationAccountId(accountId)) { "Invalid notification account" }
+        require(isValidNotificationAccountId(accountId)) { "Некорректный аккаунт уведомлений" }
         val path = notificationChatPath(accountId, chatId, groupId, maxId, topicId)
-        val launchIntent = (context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent())
+        val launcherIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: context.packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setPackage(context.packageName),
+                0,
+            ).firstOrNull()?.let { resolved ->
+                Intent().setClassName(resolved.activityInfo.packageName, resolved.activityInfo.name)
+            }
+            ?: error("Не найдена активность запуска приложения")
+        val launchIntent = launcherIntent
             .setAction(OPEN_CHAT)
             .setData(Uri.parse("beygram://${context.packageName}/$path"))
             .putExtra(CHAT_ID, chatId)
@@ -128,7 +147,8 @@ object AndroidNotificationIntents {
                 .setData(Uri.parse("beygram://${context.packageName}/$path"))
                 .putExtra(ACCOUNT_ID, accountId)
                 .putExtra(GROUP_ID, groupId)
-                .putExtra(MAX_ID, maxId),
+                .putExtra(MAX_ID, maxId)
+                .putExtra(TOKEN, AndroidNotificationRuntime.get(context).preferences.intentToken()),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }

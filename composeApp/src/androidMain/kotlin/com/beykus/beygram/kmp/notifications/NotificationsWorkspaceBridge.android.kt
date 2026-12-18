@@ -30,7 +30,7 @@ actual fun NotificationsWorkspaceHost(
 
     DisposableEffect(runtime, controller) {
         runtime.attachController(controller)
-        onDispose {}
+        onDispose { runtime.detachController(controller) }
     }
 
     // Download chat avatars for notification large icons when permitted
