@@ -20,6 +20,7 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
     private val mediaRevisions = MutableStateFlow<Map<Pair<Long, Long>, Long>>(emptyMap())
     private val deletedMedia = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
     private val chatMediaRevisions = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    private val timelineEdits = MutableSharedFlow<Pair<Long,Long>>(extraBufferCapacity = 32)
     private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
     private val voiceMarkLock = kotlinx.coroutines.sync.Mutex()
     private val mediaRevision = MutableStateFlow(0L)
@@ -180,7 +181,6 @@ class TdGateway internal constructor(private val databaseDirectory: String, nati
         }
     }.distinctUntilChanged()
 
-    private val timelineEdits = MutableSharedFlow<Pair<Long,Long>>(extraBufferCapacity = 32)
     override val changedTimelineRows: Flow<Pair<Long,Long>> get() = timelineEdits
 
     override val removedTimelineRows = td.updates.filterIsInstance<UpdateDeleteMessages>()
