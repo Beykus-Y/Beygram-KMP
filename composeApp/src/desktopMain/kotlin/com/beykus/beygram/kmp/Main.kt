@@ -12,7 +12,6 @@ fun main(args: Array<String>) {
     val token = args.singleOrNull { it.startsWith("--ota-smoke-token=") }?.substringAfter('=')
     require(report == null || smoke)
     require(token == null || (smoke && report != null && token.matches(Regex("[0-9a-f]{32}"))))
-    var verifiedVersion: String? = null
     val dir = if (smoke) Files.createTempDirectory("beygram-kmp-smoke") else
         try { WindowsSession.resolveDefault() } catch (e: Exception) {
             javax.swing.JOptionPane.showMessageDialog(null, e.message ?: "Cannot safely open the TDLib folder.", "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
@@ -22,7 +21,13 @@ fun main(args: Array<String>) {
         javax.swing.JOptionPane.showMessageDialog(null, "The session is in use or inaccessible. No data was changed.", "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
         return
     }
-    val gateway = try { TdGateway(dir.toString()) } catch (t: Throwable) { lease?.close(); throw t }
+    try { runBeyGramWindow(dir,smoke,report,token) }
+    finally { lease?.close(); if (smoke) dir.toFile().deleteRecursively() }
+}
+
+private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?) {
+    var verifiedVersion: String? = null
+    val gateway = TdGateway(dir.toString())
     try {
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
@@ -44,8 +49,7 @@ fun main(args: Array<String>) {
             }
         }
     } finally {
-        try { runBlocking { withTimeout(15_000) { gateway.shutdown() } } }
-        finally { lease?.close(); if (smoke) dir.toFile().deleteRecursively() }
+        runBlocking { withTimeout(15_000) { gateway.shutdown() } }
     }
     if (report != null) {
         Files.writeString(Path.of(report), "window-visible; TDLib=" + checkNotNull(verifiedVersion))
