@@ -52,7 +52,7 @@ class StorageAndSessionsTdDesktopTest {
         assertEquals(200L, stats.logBytes)
         assertEquals(6, stats.fileCount)
         assertEquals(8_500L, stats.totalBytes)
-        assertEquals(listOf(GetStorageStatisticsFast), sent)
+        assertTrue(sent.single() == GetStorageStatisticsFast)
 
         changeOwner = true
         assertTrue(repo.storageUsage().isFailure)
