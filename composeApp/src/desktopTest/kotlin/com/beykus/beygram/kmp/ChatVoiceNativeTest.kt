@@ -1,0 +1,109 @@
+package com.beykus.beygram.kmp
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.runBlocking
+import java.util.Base64
+import kotlin.test.*
+
+private fun voiceFixture(): ByteArray = ChatVoiceNativeTest::class.java.getResourceAsStream("/chat-voice.ogg.b64")!!
+    .use { Base64.getMimeDecoder().decode(it.readBytes()) }
+
+@OptIn(ExperimentalTestApi::class)
+class ChatVoiceNativeTest {
+    @Test fun packetDecodeProducesOriginalToneAndExactTrimmedLength(): Unit = runBlocking {
+        val audio = decodeOggVoice(voiceFixture())
+        assertEquals(1,audio.channels)
+        assertEquals(5 * 48_000 * 2 + 19_200,audio.pcm.size)
+        assertTrue(audio.pcm.count { it.toInt() != 0 } > 10000)
+        assertFailsWith<IllegalArgumentException> { decodeOggVoice(voiceFixture().copyOf(900)) }
+    }
+
+    @Test fun actualDesktopWorkspacePlaysPausesAndReleasesOnRouteSwitch() {
+        org.junit.Assume.assumeTrue("requires configured Java Sound output",System.getenv("BEYGRAM_VOICE_SOUND_PROOF") == "1")
+        val engines = javax.sound.sampled.AudioSystem.getMixerInfo()
+        println("Java Sound mixers: " + engines.joinToString { it.name })
+        org.junit.Assume.assumeTrue(
+            "Windows CI has no Java Sound mixer; decoded PCM and packaged startup are verified separately.",
+            engines.isNotEmpty() || System.getenv("BEYGRAM_ALLOW_HEADLESS_WINDOWS") != "1",
+        )
+        val probe = javax.sound.sampled.AudioSystem.getClip()
+        probe.close()
+        runDesktopComposeUiTest(1120,720) {
+            val fixture = VoiceFixtureTelegram()
+            fun time() = onNodeWithTag("chatVoiceClock",useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+            setContent { App(fixture) }
+            onNodeWithText("Voice fixture").performClick()
+            onNodeWithText("Play voice note").assertIsDisplayed()
+            runOnIdle { assertEquals(0,fixture.requests) }
+            onNodeWithText("Play voice note").performClick()
+            waitUntil(timeoutMillis = 12_000) {
+                onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() ||
+                    onAllNodesWithText("Could not play this voice note.").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Could not play this voice note.").assertDoesNotExist()
+            assertTrue(time() != "0:00 / 0:05")
+            onNodeWithText("Pause voice note").performClick()
+            val paused = time()
+            Thread.sleep(1100)
+            assertEquals(paused,time())
+            onNodeWithText("Resume voice note").performClick()
+            waitUntil(timeoutMillis = 10_000) { time() != paused }
+            onNodeWithText("Music").performClick()
+            onNodeWithText("Back to BeyGram").performClick()
+            onNodeWithText("Play voice note").assertIsDisplayed()
+            runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
+            onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
+        }
+    }
+
+    @Test fun paginationAndRealReadMarkerDriveWorkspace() = runDesktopComposeUiTest(1120,720) {
+        val fixture = VoiceFixtureTelegram()
+        setContent { App(fixture) }
+        onNodeWithText("Voice fixture").performClick()
+        onNodeWithContentDescription("Read").assertIsDisplayed()
+        onNodeWithContentDescription("Sent").assertIsDisplayed()
+        onNodeWithText("Load older messages").performClick()
+        onNodeWithText("First page marker").assertIsDisplayed()
+        runOnIdle { assertEquals(listOf(22L to 100L),fixture.pages) }
+    }
+}
+
+private class VoiceFixtureTelegram: Telegram, ChatMediaGateway {
+    override val login = MutableStateFlow(LoginStep.Ready)
+    override val changedChats = emptyFlow<Long>()
+    val pages = mutableListOf<Pair<Long,Long>>()
+    var requests = 0
+    var listened = 0
+    override val supportsOlderHistory get() = true
+    override suspend fun start() = "1.8.71"
+    override suspend fun configure(apiId:Int,apiHash:String) = error("Offline fixture")
+    override suspend fun authenticate(step:LoginStep,value:String) = error("Offline fixture")
+    override suspend fun chats() = listOf(ChatRow(22,"Voice fixture"))
+    override suspend fun open(chat:Long) {}
+    override suspend fun history(chat:Long) = listOf(
+        TextRow(100,"Oldest initial",true,sentAtEpochSeconds=1734480000,outboxReadThrough=100),
+        TextRow(101,"Unconfirmed read",true,sentAtEpochSeconds=1734480100,outboxReadThrough=100),
+        TextRow(102,"",false,media=ChatMediaSummary(ChatMediaKind.Voice,ref,durationSeconds=5))
+    )
+    override suspend fun olderHistory(chat:Long,before:Long): List<TextRow> {
+        pages += chat to before
+        return listOf(TextRow(98,"First page marker",false),TextRow(100,"Duplicate",true))
+    }
+    override suspend fun leave(chat:Long) {}
+    override suspend fun send(chat:Long,text:String) = error("Offline fixture")
+    override suspend fun shutdown() {}
+    override fun close() {}
+    private val ref = ChatMediaRef(22,9,ChatMediaKind.Voice,null,canDownload=true,messageId=102)
+    override fun voiceStillAllowed(ref: ChatMediaRef): Boolean = ref == this.ref
+    override suspend fun validateVoice(ref: ChatMediaRef): Boolean = voiceStillAllowed(ref)
+    override suspend fun reportVoiceStarted(ref: ChatMediaRef) { check(ref == this.ref); listened++ }
+    override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> {
+        assertEquals(this.ref,ref)
+        requests++
+        return MutableStateFlow(ChatMediaTransfer.Cached(null,voiceFixture()))
+    }
+}

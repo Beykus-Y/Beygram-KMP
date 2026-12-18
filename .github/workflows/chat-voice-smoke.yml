@@ -1,0 +1,61 @@
+name: Chat voice native playback
+on:
+  pull_request:
+    paths:
+      - 'composeApp/src/**/ChatVoice*'
+      - 'composeApp/src/desktopTest/resources/chat-voice.ogg.b64'
+      - '.github/workflows/chat-voice-smoke.yml'
+permissions:
+  contents: read
+concurrency:
+  group: chat-voice-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop-voice:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    env:
+      BEYGRAM_VOICE_SOUND_PROOF: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Give Linux a local Java Sound audio sink
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y pulseaudio pulseaudio-utils libasound2-plugins xvfb
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=voice_proof rate=48000
+          pactl set-default-sink voice_proof
+          printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > "$HOME/.asoundrc"
+      - name: Enable the disposable Windows runner's audio services
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($service in @('AudioEndpointBuilder','Audiosrv')) {
+            try { Start-Service -Name $service -ErrorAction Stop }
+            catch { Write-Host "Audio service not available: $service" }
+          }
+          Get-Service AudioEndpointBuilder,Audiosrv | Format-Table Name,Status
+          Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table FriendlyName,Status
+      - name: Actual Windows Workspace playback and decoded PCM
+        if: runner.os == 'Windows'
+        env: { BEYGRAM_ALLOW_HEADLESS_WINDOWS: '1' }
+        run: .\gradlew.bat :composeApp:desktopTest --tests '*ChatVoiceNativeTest*' --stacktrace
+      - name: Actual Linux Workspace playback and decoded PCM
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash gradlew :composeApp:desktopTest --tests '*ChatVoiceNativeTest*' --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat-voice-${{ runner.os }}
+          path: composeApp/build/test-results/desktopTest/*ChatVoiceNativeTest*.xml
+          if-no-files-found: error
+          retention-days: 5
