@@ -83,6 +83,7 @@ enum class DesktopGlyph {
     Back, Menu, Settings, Music, Appearance, Search, Phone, Info, Paperclip, Mic, Send,
     Play, Pause, Previous, Next, Close, Expand, Copy, Check, CheckDouble, Pin,
     Image, File, Link, Users, Chat, Channel, Saved, Folder, Archive, Bell, BellOff,
+    Shuffle, Repeat, RepeatOne, Heart, Volume, VolumeOff,
 }
 
 @Composable
@@ -334,6 +335,56 @@ fun DesktopGlyphIcon(
                 }
                 line(12f, 3.2f, 12f, 5f)
                 path { moveTo(10f * unit, 21f * unit); quadraticBezierTo(12f * unit, 22.2f * unit, 14f * unit, 21f * unit) }
+            }
+            DesktopGlyph.Shuffle -> {
+                path { moveTo(4f * unit, 7f * unit); lineTo(9f * unit, 7f * unit); quadraticBezierTo(11f * unit, 7f * unit, 12.5f * unit, 9f * unit); lineTo(15.5f * unit, 13f * unit); quadraticBezierTo(17f * unit, 15f * unit, 19f * unit, 15f * unit) }
+                path { moveTo(4f * unit, 15f * unit); lineTo(9f * unit, 15f * unit); quadraticBezierTo(11f * unit, 15f * unit, 12.5f * unit, 13f * unit); lineTo(15.5f * unit, 9f * unit); quadraticBezierTo(17f * unit, 7f * unit, 19f * unit, 7f * unit) }
+                path { moveTo(17f * unit, 4.5f * unit); lineTo(20f * unit, 7f * unit); lineTo(17f * unit, 9.5f * unit) }
+                path { moveTo(17f * unit, 12.5f * unit); lineTo(20f * unit, 15f * unit); lineTo(17f * unit, 17.5f * unit) }
+            }
+            DesktopGlyph.Repeat, DesktopGlyph.RepeatOne -> {
+                path {
+                    moveTo(5f * unit, 10f * unit); quadraticBezierTo(5f * unit, 6.5f * unit, 8.5f * unit, 6.5f * unit)
+                    lineTo(17f * unit, 6.5f * unit); lineTo(17f * unit, 4.5f * unit); lineTo(20f * unit, 7.5f * unit)
+                    lineTo(17f * unit, 10.5f * unit); lineTo(17f * unit, 8.5f * unit); lineTo(8.5f * unit, 8.5f * unit)
+                    quadraticBezierTo(7f * unit, 8.5f * unit, 7f * unit, 10f * unit); lineTo(7f * unit, 13f * unit)
+                    quadraticBezierTo(7f * unit, 14.5f * unit, 8.5f * unit, 14.5f * unit)
+                }
+                path {
+                    moveTo(19f * unit, 14f * unit); quadraticBezierTo(19f * unit, 17.5f * unit, 15.5f * unit, 17.5f * unit)
+                    lineTo(7f * unit, 17.5f * unit); lineTo(7f * unit, 19.5f * unit); lineTo(4f * unit, 16.5f * unit)
+                    lineTo(7f * unit, 13.5f * unit); lineTo(7f * unit, 15.5f * unit); lineTo(15.5f * unit, 15.5f * unit)
+                    quadraticBezierTo(17f * unit, 15.5f * unit, 17f * unit, 14f * unit); lineTo(17f * unit, 11f * unit)
+                    quadraticBezierTo(17f * unit, 9.5f * unit, 15.5f * unit, 9.5f * unit)
+                }
+                if (glyph == DesktopGlyph.RepeatOne) {
+                    line(11.2f, 10.5f, 12.5f, 9.3f, width = stroke * 0.9f)
+                    line(12.5f, 9.3f, 12.5f, 14.5f, width = stroke * 0.9f)
+                }
+            }
+            DesktopGlyph.Heart -> path(fill = true) {
+                moveTo(12f * unit, 20.2f * unit)
+                quadraticBezierTo(3.2f * unit, 14.6f * unit, 3.2f * unit, 8.8f * unit)
+                quadraticBezierTo(3.2f * unit, 5.2f * unit, 6.6f * unit, 4.6f * unit)
+                quadraticBezierTo(9.8f * unit, 4f * unit, 12f * unit, 7.2f * unit)
+                quadraticBezierTo(14.2f * unit, 4f * unit, 17.4f * unit, 4.6f * unit)
+                quadraticBezierTo(20.8f * unit, 5.2f * unit, 20.8f * unit, 8.8f * unit)
+                quadraticBezierTo(20.8f * unit, 14.6f * unit, 12f * unit, 20.2f * unit)
+                close()
+            }
+            DesktopGlyph.Volume, DesktopGlyph.VolumeOff -> {
+                path(fill = true) {
+                    moveTo(4f * unit, 9.2f * unit); lineTo(7.5f * unit, 9.2f * unit)
+                    lineTo(12f * unit, 5.2f * unit); lineTo(12f * unit, 18.8f * unit)
+                    lineTo(7.5f * unit, 14.8f * unit); lineTo(4f * unit, 14.8f * unit); close()
+                }
+                if (glyph == DesktopGlyph.Volume) {
+                    path { moveTo(15.2f * unit, 9f * unit); quadraticBezierTo(17.5f * unit, 12f * unit, 15.2f * unit, 15f * unit) }
+                    path { moveTo(17.6f * unit, 6.8f * unit); quadraticBezierTo(21.8f * unit, 12f * unit, 17.6f * unit, 17.2f * unit) }
+                } else {
+                    line(15.5f, 9.5f, 20f, 14.5f)
+                    line(20f, 9.5f, 15.5f, 14.5f)
+                }
             }
             DesktopGlyph.BellOff -> {
                 path {

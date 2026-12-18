@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Slider
+import androidx.compose.material.SliderDefaults
 import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
@@ -39,12 +41,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -60,12 +65,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.music.BgMixHandoverBlockReason
 import com.beykus.beygram.kmp.music.PlaybackRepeatMode
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
+import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.SlimMusicPlayerBar
 import com.beykus.beygram.kmp.ui.SlimPlayerTags
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
 import kotlin.math.min
+
+/** Optional deterministic artwork override for previews and screenshot tests. */
+val LocalTrackArtworkOverride = staticCompositionLocalOf<ImageBitmap?> { null }
 
 internal fun playerClock(ms: Long): String {
     val sec = ms.coerceAtLeast(0L) / 1000L
@@ -79,7 +90,7 @@ internal fun TrackCover(
     corner: Dp = 12.dp,
     symbolSize: TextUnit = 20.sp,
 ) {
-    val image = rememberRemoteArtwork(artworkUrl)
+    val image = LocalTrackArtworkOverride.current ?: rememberRemoteArtwork(artworkUrl)
     Box(
         modifier
             .clip(RoundedCornerShape(corner))
@@ -94,7 +105,12 @@ internal fun TrackCover(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            Text("♪", color = Color.White.copy(alpha = 0.9f), fontSize = symbolSize, fontWeight = FontWeight.Bold)
+            DesktopGlyphIcon(
+                glyph = DesktopGlyph.Music,
+                tint = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size((symbolSize.value * 1.35f).dp),
+                strokeScale = 1.15f,
+            )
         }
     }
 }
@@ -256,6 +272,7 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
     val liveFraction = if (duration > 0L) (session.status.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
     val displayedFraction = dragFraction ?: liveFraction
     val shownPosition = if (dragFraction != null) ((dragFraction ?: 0f) * duration).toLong() else session.status.positionMs
+    val artworkUrl = session.artworkUrl?.takeIf { it.isNotBlank() } ?: session.currentTrack?.artworkUrl
 
     LaunchedEffect(session.seeking) {
         if (!session.seeking && dragFraction != null) dragFraction = null
@@ -269,31 +286,46 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
         return
     }
 
-    BoxWithConstraints(
-        Modifier
+    Box(
+        modifier = Modifier
             .fillMaxSize()
             .background(p.background)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("fullPlayer"),
+        contentAlignment = Alignment.Center,
     ) {
-        val coverSize = minOf(maxWidth - 56.dp, maxHeight * 0.42f).coerceIn(120.dp, 360.dp)
         Column(
-            Modifier
-                .fillMaxSize()
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // Top row stays inside the 560dp canvas.
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onCollapse, modifier = Modifier.testTag("playerCollapse")) {
-                    Text("⌄ Свернуть", color = p.accentInk, fontWeight = FontWeight.SemiBold)
-                }
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Back,
+                    contentDescription = "Свернуть",
+                    onClick = onCollapse,
+                    size = 36.dp,
+                    glyphSize = 18.dp,
+                    tooltip = "Свернуть",
+                    modifier = Modifier.testTag("playerCollapse"),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Плеер",
+                    color = p.text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Spacer(Modifier.weight(1f))
                 BgMediaChip(session)
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 TextButton(
                     onClick = { showQueue = true },
                     enabled = session.queue.isNotEmpty(),
@@ -303,43 +335,48 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(12.dp))
             Box(
                 Modifier
-                    .size(coverSize)
-                    .shadow(16.dp, RoundedCornerShape(26.dp)),
+                    .size(320.dp)
+                    .shadow(14.dp, RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .testTag("playerCover"),
                 contentAlignment = Alignment.Center,
             ) {
-                TrackCover(session.artworkUrl, Modifier.fillMaxSize(), corner = 26.dp, symbolSize = 64.sp)
+                TrackCover(artworkUrl, Modifier.fillMaxSize(), corner = 24.dp, symbolSize = 64.sp)
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 session.title,
-                style = MaterialTheme.typography.h5,
                 color = p.text,
-                fontWeight = FontWeight.ExtraBold,
+                fontSize = 22.sp,
+                lineHeight = 27.sp,
+                fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("playerTitle"),
+                modifier = Modifier.fillMaxWidth().testTag("playerTitle"),
             )
+            Spacer(Modifier.height(3.dp))
             Text(
                 if (session.error.isNotBlank()) session.error else session.artist.ifBlank { "BeyGram" },
-                style = MaterialTheme.typography.subtitle1,
                 color = if (session.error.isNotBlank()) MaterialTheme.colors.error else p.muted,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("playerArtist"),
+                modifier = Modifier.fillMaxWidth().testTag("playerArtist"),
             )
 
             session.bgMixTransition?.let { transition ->
                 val target = session.queue.firstOrNull { it.key == transition.targetKey }?.title ?: transition.targetKey
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(p.selection)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
@@ -352,24 +389,13 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(CircleShape)
-                            .background(p.line),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(transition.progress.coerceIn(0f, 1f))
-                                .height(3.dp)
-                                .background(p.accentInk),
-                        )
+                    Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(p.line)) {
+                        Box(Modifier.fillMaxWidth(transition.progress.coerceIn(0f, 1f)).height(3.dp).background(p.accentInk))
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Column(Modifier.fillMaxWidth()) {
                 Slider(
                     value = displayedFraction,
@@ -381,9 +407,20 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
                     },
                     enabled = session.supportsSeek && !session.busy && session.error.isBlank() && duration > 0L,
                     valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = p.accent,
+                        activeTrackColor = p.accent,
+                        inactiveTrackColor = p.line,
+                        disabledThumbColor = p.disabled,
+                        disabledActiveTrackColor = p.line,
+                        disabledInactiveTrackColor = p.line,
+                    ),
                     modifier = Modifier.fillMaxWidth().testTag("playerSeek"),
                 )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
                         playerClock(shownPosition),
                         color = p.muted,
@@ -399,98 +436,123 @@ internal fun FullMusicPlayer(session: MusicSession, onCollapse: () -> Unit) {
                 }
             }
 
+            Spacer(Modifier.height(8.dp))
             Row(
-                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                PlayerIconButton(
-                    icon = "🔀",
-                    label = "Shuffle",
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Shuffle,
+                    contentDescription = "Shuffle",
+                    onClick = { session.toggleShuffle() },
                     enabled = session.queue.size > 1,
-                    active = session.shuffleEnabled,
-                    tag = "playerShuffle",
-                ) { session.toggleShuffle() }
-                PlayerIconButton(
-                    icon = "⏮",
-                    label = "Previous",
+                    selected = session.shuffleEnabled,
+                    size = 44.dp,
+                    glyphSize = 20.dp,
+                    tooltip = "Перемешать",
+                    modifier = Modifier.testTag("playerShuffle"),
+                )
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Previous,
+                    contentDescription = "Previous",
+                    onClick = { session.previous() },
                     enabled = session.hasPrevious && !session.busy,
-                    tag = "playerPrev",
-                ) { session.previous() }
+                    size = 44.dp,
+                    glyphSize = 22.dp,
+                    tooltip = "Предыдущий трек",
+                    modifier = Modifier.testTag("playerPrev"),
+                )
                 val playing = session.status.playing || session.status.starting
                 val playLabel = if (playing) "Pause" else "Resume"
-                Surface(
+                DesktopIconButton(
+                    glyph = if (playing) DesktopGlyph.Pause else DesktopGlyph.Play,
+                    contentDescription = playLabel,
+                    onClick = { session.toggle() },
+                    enabled = !session.busy && session.error.isBlank(),
+                    filled = true,
+                    size = 64.dp,
+                    glyphSize = 26.dp,
+                    tooltip = if (playing) "Пауза" else "Воспроизвести",
                     shape = CircleShape,
-                    color = MaterialTheme.colors.primary,
-                    elevation = 4.dp,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            enabled = !session.busy && session.error.isBlank(),
-                            role = Role.Button,
-                            onClick = { session.toggle() },
-                        )
-                        .semantics { contentDescription = playLabel }
-                        .testTag("playerPlayPause"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            if (session.busy || session.status.starting) "…" else if (playing) "⏸" else "▶",
-                            color = MaterialTheme.colors.onPrimary,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                PlayerIconButton(
-                    icon = "⏭",
-                    label = "Next",
+                    modifier = Modifier.testTag("playerPlayPause"),
+                )
+                DesktopIconButton(
+                    glyph = DesktopGlyph.Next,
+                    contentDescription = "Next",
+                    onClick = { session.next() },
                     enabled = session.hasNext && !session.busy,
-                    tag = "playerNext",
-                ) { session.next() }
-                PlayerIconButton(
-                    icon = if (session.repeatMode == PlaybackRepeatMode.One) "🔂" else "🔁",
-                    label = "Repeat ${session.repeatMode.name}",
+                    size = 44.dp,
+                    glyphSize = 22.dp,
+                    tooltip = "Следующий трек",
+                    modifier = Modifier.testTag("playerNext"),
+                )
+                DesktopIconButton(
+                    glyph = if (session.repeatMode == PlaybackRepeatMode.One) DesktopGlyph.RepeatOne else DesktopGlyph.Repeat,
+                    contentDescription = "Repeat ${session.repeatMode.name}",
+                    onClick = { session.toggleRepeat() },
                     enabled = true,
-                    active = session.repeatMode != PlaybackRepeatMode.Off,
-                    tag = "playerRepeat",
-                ) { session.toggleRepeat() }
+                    selected = session.repeatMode != PlaybackRepeatMode.Off,
+                    size = 44.dp,
+                    glyphSize = 20.dp,
+                    tooltip = "Повтор",
+                    modifier = Modifier.testTag("playerRepeat"),
+                )
             }
 
+            Spacer(Modifier.height(8.dp))
             Row(
                 Modifier.fillMaxWidth().padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    onClick = { session.toggleLike() },
+                Row(
                     modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) { session.toggleLike() }
+                        .semantics { contentDescription = if (session.liked) "Unlike" else "Like" }
                         .testTag("playerLike")
-                        .semantics { contentDescription = if (session.liked) "Unlike" else "Like" },
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    DesktopGlyphIcon(
+                        glyph = DesktopGlyph.Heart,
+                        tint = if (session.liked) Color(0xFFFF5C8A) else p.muted,
+                        modifier = Modifier.size(18.dp),
+                        strokeScale = 1f,
+                    )
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        (if (session.liked) "♥ " else "♡ ") + if (session.liked) "В избранном" else "Мне нравится",
-                        color = if (session.liked) Color(0xffff5c8a) else p.text,
-                        fontWeight = FontWeight.SemiBold,
+                        if (session.liked) "В избранном" else "Мне нравится",
+                        color = if (session.liked) Color(0xFFFF7AA6) else p.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
                 Spacer(Modifier.weight(1f))
                 if (session.supportsVolume) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (session.volume <= 0.01f) "🔇" else "🔊",
-                            fontSize = 16.sp,
-                            modifier = Modifier.semantics { contentDescription = "Volume" },
+                        DesktopGlyphIcon(
+                            glyph = if (session.volume <= 0.01f) DesktopGlyph.VolumeOff else DesktopGlyph.Volume,
+                            tint = p.muted,
+                            modifier = Modifier.size(18.dp).semantics { contentDescription = "Volume" },
+                            strokeScale = 1f,
                         )
+                        Spacer(Modifier.width(6.dp))
                         Slider(
                             value = session.volume,
                             onValueChange = { session.updateVolume(it) },
                             valueRange = 0f..1f,
-                            modifier = Modifier.width(132.dp).testTag("playerVolume"),
+                            colors = SliderDefaults.colors(
+                                thumbColor = p.accent,
+                                activeTrackColor = p.accent,
+                                inactiveTrackColor = p.line,
+                            ),
+                            modifier = Modifier.width(124.dp).testTag("playerVolume"),
                         )
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

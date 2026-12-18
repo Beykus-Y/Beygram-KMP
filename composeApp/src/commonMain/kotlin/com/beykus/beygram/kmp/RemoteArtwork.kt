@@ -24,11 +24,19 @@ private object RemoteArtworkCache {
     private val entries = LinkedHashMap<String, ImageBitmap?>(80, 0.75f, true)
 
     suspend fun get(url: String): Pair<Boolean, ImageBitmap?> = lock.withLock {
-        if (entries.containsKey(url)) true to entries[url] else false to null
+        val hit = entries[url]
+        if (hit != null) true to hit else {
+            entries.remove(url)
+            false to null
+        }
     }
 
     suspend fun remember(url: String, image: ImageBitmap?) {
         lock.withLock {
+            if (image == null) {
+                entries.remove(url)
+                return@withLock
+            }
             entries[url] = image
             while (entries.size > MAX_ARTWORK_ENTRIES) {
                 val oldest = entries.entries.iterator()

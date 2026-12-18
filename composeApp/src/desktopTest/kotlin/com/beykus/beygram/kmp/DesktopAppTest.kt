@@ -16,7 +16,7 @@ class DesktopAppTest {
         runDesktopComposeUiTest(1120,720) {
             setContent { App(DesktopFixture()) }
         onNodeWithContentDescription("Music").performClick()
-        onNodeWithText("Play Afterglow").performClick()
+        onNodeWithTag("musicPlayAfterglow").performClick()
         onNodeWithContentDescription("Back to BeyGram").performClick()
         waitUntil(timeoutMillis=18_000) { onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
         val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
