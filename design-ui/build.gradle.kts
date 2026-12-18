@@ -18,7 +18,10 @@ kotlin {
     applyDefaultHierarchyTemplate()
 
     sourceSets {
-        val skiaMain by creating { dependsOn(commonMain.get()) }
+        val skiaMain by creating {
+            dependsOn(commonMain.get())
+            dependencies { implementation("org.jetbrains.compose.ui:ui-skiko:1.13.0") }
+        }
         val desktopMain by getting { dependsOn(skiaMain) }
         val iosMain by getting { dependsOn(skiaMain) }
         commonMain.dependencies {

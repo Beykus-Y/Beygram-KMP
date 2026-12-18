@@ -56,8 +56,8 @@ internal fun Modifier.workspaceBar(): Modifier {
         if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawBehind {}
         val tint = p.accent
         val surface = p.surface
-        val shader = if (!portable && custom == null) renderGlassShader(size, density, tint, surface) else null
         val override = custom?.invoke(p)
+        val shader = if (!portable && override == null) renderGlassShader(size, density, tint, surface) else null
         val native = shader?.let { ShaderBrush(it) }
         val base = Brush.verticalGradient(
             0f to lerp(surface, tint, 0.21f),

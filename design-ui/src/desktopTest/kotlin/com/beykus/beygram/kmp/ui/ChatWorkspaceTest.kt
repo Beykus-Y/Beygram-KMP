@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp.ui
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.skiaShader
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -98,7 +99,7 @@ class ChatWorkspaceTest {
 
     @Test fun sharedGlassProgramCompilesWithSkia() {
         RuntimeEffect.makeForShader(GlassSkSL).close()
-        assertNotNull(renderGlassShader(Size(320f, 65f), 1f, Color.Magenta, Color.Black)).close()
+        assertNotNull(renderGlassShader(Size(320f, 65f), 1f, Color.Magenta, Color.Black)).skiaShader.close()
     }
 
     @Test fun realWorkspaceDrawsNativeGlassAndPortableGlassDifferently() = runDesktopComposeUiTest(1120,760) {

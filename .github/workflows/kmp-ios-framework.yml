@@ -8,7 +8,7 @@ on:
       - 'gradle/**'
       - '.github/workflows/kmp-ios-framework.yml'
   push:
-    branches: [main, feat/liquid-glass-ios-framework]
+    branches: [main]
     paths:
       - 'composeApp/**'
       - 'design-ui/**'
@@ -57,7 +57,11 @@ jobs:
               echo "Unresolved TDLib symbol in $target" >&2
               exit 1
             fi
-            xcrun vtool -show-build "$binary"
+            build="$(xcrun vtool -show-build "$binary")"
+            printf '%s\n' "$build"
+            expected=IOS
+            [[ "$target" != iosSimulatorArm64 ]] || expected=IOSSIMULATOR
+            grep -E "^[[:space:]]+platform[[:space:]]+${expected}[[:space:]]*$" <<< "$build"
             shasum -a 256 "$binary"
           done
       - name: Keep build evidence (no signing or application install)
