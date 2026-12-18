@@ -13,6 +13,10 @@ import com.beykus.beygram.kmp.search.GlobalSearchFilter
 import com.beykus.beygram.kmp.search.GlobalSearchGateway
 import com.beykus.beygram.kmp.search.GlobalSearchPage
 import com.beykus.beygram.kmp.search.TdGlobalSearchController
+import com.beykus.beygram.kmp.stickers.RawMediaTransfer
+import com.beykus.beygram.kmp.stickers.RichMediaMessage
+import com.beykus.beygram.kmp.stickers.StickerAndVideoNoteGateway
+import com.beykus.beygram.kmp.stickers.TdStickerAndVideoNoteController
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -31,7 +35,7 @@ class TdGateway internal constructor(
     private val databaseDirectory: String,
     native: TdLib,
     private val ghostController: GhostModeController = GhostModeController(),
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway {
     constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
     constructor(databaseDirectory: String, ghostController: GhostModeController) : this(databaseDirectory, NativeTdLib, ghostController)
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -66,6 +70,13 @@ class TdGateway internal constructor(
     private val searchController = TdGlobalSearchController(td, ::rememberChat) {
         issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
     }
+    private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
+        databaseDirectory = databaseDirectory,
+        td = td,
+        scope = lifetime,
+        onChatRemembered = ::rememberChat,
+        onThumbnailIssued = { ref -> issued(ref?.copy(revision = effectiveRevision(ref.chatId, ref.messageId))) },
+    )
 
     private fun rememberChat(chat: Chat) {
         if (chat.supportsAppMedia()) {
@@ -207,6 +218,7 @@ class TdGateway internal constructor(
                     else -> Unit
                 }
                 foldersController.handleUpdate(update)
+                stickerAndVideoNoteController.handleUpdate(update)
             }
         }
         // Chat Memory archive keeps nothing while both preservation switches are off.
@@ -453,6 +465,12 @@ class TdGateway internal constructor(
         filter: GlobalSearchFilter,
         limit: Int,
     ): Result<GlobalMessageSearchPage> = searchController.searchGlobalMessages(query, offset, filter, limit)
+
+    override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> =
+        stickerAndVideoNoteController.richMediaHistory(chatId, limit)
+
+    override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> =
+        stickerAndVideoNoteController.transferRawMedia(ref)
     override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
     override fun close() { lifetime.cancel() }
 }
