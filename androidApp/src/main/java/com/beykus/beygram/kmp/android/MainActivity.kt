@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var lightSystemBars: Boolean? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val client = synchronized(MainActivity::class.java) {
@@ -29,9 +31,17 @@ class MainActivity : ComponentActivity() {
             override fun read(): String? = preferences.getString("workspace", null)
             override fun write(record: String) { preferences.edit().putString("workspace", record).apply() }
         }
-        val systemBars: (Boolean) -> Unit = ::setLightSystemBars
+        val systemBars: (Boolean) -> Unit = { light ->
+            lightSystemBars = light
+            setLightSystemBars(light)
+        }
         setContent { App(client, rememberDocuments(this@MainActivity), appearance, systemBars) }
     }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) lightSystemBars?.let(::setLightSystemBars)
+    }
+
     @Suppress("DEPRECATION")
     private fun setLightSystemBars(light: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

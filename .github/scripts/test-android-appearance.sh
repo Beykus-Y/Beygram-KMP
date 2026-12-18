@@ -77,6 +77,8 @@ tap "Light"
 assert_saved '1:Light:Material'
 capture native-appearance-material-light
 tap "Done"
+read_bounds "Telegram API ID" >/dev/null
+sleep 0.5
 capture native-launcher-light-system-bars
 tap "Appearance"
 tap "Follow system"
