@@ -44,7 +44,7 @@ $env:SIGN_KEY = '<sign-key>'
 - Обновление `grant_type=refresh_token`; отказ (400–403) → `Lookup.Unauthorized`, `429` сохраняет `Retry-After`.
 - `YandexTokens.toString()` и `YandexDeviceCode.toString()` не раскрывают секретные части.
 
-UI входа: кнопка «Войти в Яндекс Музыку» → показ `user_code` и `verification_url` → кнопка открытия страницы в браузере (desktop `java.awt.Desktop`, Android `Intent.ACTION_VIEW`, iOS no-op) → автоматический опрос с интервалом (при `slow_down` интервал увеличивается, при `429` учитывается `Retry-After`), отмена и истечение кода. Токены живут только в памяти Compose-состояния до нажатия «Выйти» или ухода с экрана; ручной ввод токена Яндекса удалён.
+UI входа: кнопка «Войти в Яндекс Музыку» → показ `user_code` и `verification_url` с заметной кнопкой «Скопировать код» (системный буфер обмена Compose на Desktop/Android/iOS и индикация «Скопировано ✓») и кнопкой «Открыть страницу входа» (desktop `java.awt.Desktop`, Android `Intent.ACTION_VIEW`, iOS no-op) → автоматический опрос с интервалом (при `slow_down` интервал увеличивается, при `429` учитывается `Retry-After`), отмена и истечение кода. Токены хранятся в платформенном хранилище до нажатия «Выйти»; ручной ввод токена Яндекса удалён.
 
 ### Поиск и воспроизведение (`YandexMusic`)
 
@@ -57,14 +57,25 @@ UI входа: кнопка «Войти в Яндекс Музыку» → по
 - `PlaybackStream` не печатает URL в `toString()`; ссылки короткоживущие и не логируются/не сохраняются.
 - `accountStatus()` читает `/account/status`.
 
-### «Моя волна» (`YandexRadio`, `YandexWave`)
+### «Моя волна» (`YandexRadio`, `YandexWave`, `YandexWaveSettings`)
 
-- `start` / `startMyWave`: `POST /rotor/session/new` с `seeds: ["user:onyourwave"]`, `includeTracksInResponse: true`, опционально `queue`.
+- `start` / `startMyWave`: `POST /rotor/session/new` с `seeds: ["user:onyourwave", ...]`, `includeTracksInResponse: true`, опционально `queue`.
 - `next`: `POST /rotor/session/{sessionId}/tracks` с последними 50 queue id.
 - `feedback`: `POST /rotor/session/{sessionId}/feedback` (`event` с ISO-8601 timestamp, `batchId`, `from` для `radioStarted`).
-- Разбор `sequence[].track` в `Track` (`id`, `title`, артисты, `durationMs`, `albumId`); недоступные треки и записи без id/title пропускаются.
+- Разбор `sequence[].track` в `Track` (`id`, `title`, артисты, `durationMs`, `albumId`, `artworkUrl`); недоступные треки и записи без id/title пропускаются.
 - Очередь дедупликации: `YandexWave.queueId(track)` = `id:albumId` (или `id` без альбома), `YandexWave.queueHint()` ограничивает подсказку 50 id.
-- В UI: «Моя волна» запускает сессию, «Ещё треки» догружает следующую порцию с дедупликацией; ошибки и истёкшая сессия показываются текстом.
+- Настройки волны: статические группы «Занятие» (`activity:*`), «Настроение» (`settingMoodEnergy:calm|energetic`), «Характер» (`settingDiversity:*`), «Язык» (`settingLanguage:*`), encode/decode и общий summary; серверный каталог `GET /rotor/wave/settings` (`blocks` contexts + `settingRestrictions`) разбирается защитно, значения дают дополнительные seeds.
+- В UI: hero-карточка «Моя волна» с бейджем эфира/паузы, крупным заголовком, summary настроек, кнопками «Слушать»/«Пауза» и «Настроить»; карточка настроек с чипами, «Сбросить» и «Слушать» (новый запуск с выбранными seeds); «Ещё треки» догружает порцию с дедупликацией, ошибки показываются текстом.
+
+### Библиотека, лайки, плейлисты и поиск
+
+- `likedTrackIds(uid)`: `GET /users/{uid}/likes/tracks` (`result.library.tracks[].id`).
+- `tracksByIds(ids)`: `POST /tracks` form `track-ids` чанками по 50; `likedTracks(uid, limit)` сохраняет порядок лайков.
+- `playlists(uid)` / `likedPlaylists(uid)`: `GET /users/{uid}/playlists/list` и `/likes/playlists` (обёртка `playlist`), разбор kind/title/trackCount/owner/cover/ogImage/uuid.
+- `playlistTracks(uid, kind)`: `GET /users/{uid}/playlists/{kind}` с обёрткой `track`.
+- `setLiked(uid, trackId, liked)`: `POST /users/{uid}/likes/tracks/add-multiple|remove` form `track-ids`.
+- `search(query)`: `GET /search` (`type=track`), у треков парсятся `coverUri` (и обложка альбома как fallback) в `artworkUrl` `https://...` с размером `400x400`.
+- UI: секция «Моя музыка» с карточкой «Мне нравится» (обложка, счётчик, превью, прослушивание) и полкой плейлистов; экран коллекции с обложкой, списком треков, лайками и переходом «К библиотеке»; обложки грузятся через общий `rememberRemoteArtwork`; плавный поиск с debounce 350 мс, отменой устаревших запросов, кнопкой «Найти», очисткой и индикатором «Ищем…».
 
 ## Ограничения
 

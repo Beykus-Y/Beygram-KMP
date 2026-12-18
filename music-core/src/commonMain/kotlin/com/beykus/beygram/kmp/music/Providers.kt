@@ -168,16 +168,7 @@ class YandexMusic(private val net: MusicTransport, private val token: suspend ()
             val result = json.obj()["result"] as? JsonObject ?: throw IllegalArgumentException("Missing result")
             val tracks = result["tracks"] as? JsonObject
             (tracks?.get("results")?.array() ?: JsonArray(emptyList())).mapNotNull { row ->
-                val o = row as? JsonObject ?: return@mapNotNull null
-                val id = o.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val title = o.str("title") ?: return@mapNotNull null
-                val artists = (o["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("name") }
-                val albums = o["albums"] as? JsonArray
-                val albumId = (albums?.firstOrNull() as? JsonObject)?.str("id")
-                Track(
-                    TrackId(Provider.YANDEX, id), title, artists.joinToString(", "),
-                    o.str("durationMs")?.toLongOrNull(), albumId = albumId,
-                )
+                parseYandexTrack(row as? JsonObject ?: return@mapNotNull null)
             }
         }
     }
@@ -192,6 +183,30 @@ class YandexMusic(private val net: MusicTransport, private val token: suspend ()
             parseYandexAccountStatus(json)
         }
     }
+
+    /** Liked track ids, newest first (`GET /users/{uid}/likes/tracks`). */
+    suspend fun likedTrackIds(uid: String): Lookup<List<String>> = yandexLikedTrackIds(net, token, uid)
+
+    /** Fetches full track objects by id (`POST /tracks` with `track-ids`). */
+    suspend fun tracksByIds(ids: List<String>): Lookup<List<Track>> = yandexTracksByIds(net, token, ids)
+
+    /** Full liked tracks, ordered newest first, capped at [limit]. */
+    suspend fun likedTracks(uid: String, limit: Int = 50): Lookup<List<Track>> = yandexLikedTracks(net, token, uid, limit)
+
+    /** The user's own playlists (`GET /users/{uid}/playlists/list`). */
+    suspend fun playlists(uid: String): Lookup<List<YandexPlaylist>> = yandexPlaylists(net, token, uid, liked = false)
+
+    /** Playlists of other users the account liked (`GET /users/{uid}/likes/playlists`). */
+    suspend fun likedPlaylists(uid: String): Lookup<List<YandexPlaylist>> = yandexPlaylists(net, token, uid, liked = true)
+
+    /** Tracks of a playlist (`GET /users/{uid}/playlists/{kind}`). */
+    suspend fun playlistTracks(uid: String, kind: String): Lookup<List<Track>> = yandexPlaylistTracks(net, token, uid, kind)
+
+    /** Adds or removes a track from «Мне нравится» (`POST /users/{uid}/likes/tracks/{add-multiple|remove}`). */
+    suspend fun setLiked(uid: String, trackId: String, liked: Boolean): Lookup<Unit> = yandexSetLiked(net, token, uid, trackId, liked)
+
+    /** Server-described «Моя волна» settings groups (`GET /rotor/wave/settings`). */
+    suspend fun waveSettings(): Lookup<YandexWaveCatalog> = yandexWaveSettings(net, token)
 }
 
 /** The CDN URL is ephemeral, not a cache key or a loggable data class property. */

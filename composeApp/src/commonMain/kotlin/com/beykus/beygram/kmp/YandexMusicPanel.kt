@@ -1,21 +1,26 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
+import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
@@ -37,29 +42,52 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.music.Lookup
 import com.beykus.beygram.kmp.music.MusicTransport
 import com.beykus.beygram.kmp.music.Track
 import com.beykus.beygram.kmp.music.YandexDeviceCode
 import com.beykus.beygram.kmp.music.YandexMusic
+import com.beykus.beygram.kmp.music.YandexMusicConfig
 import com.beykus.beygram.kmp.music.YandexOAuth
+import com.beykus.beygram.kmp.music.YandexPlaylist
 import com.beykus.beygram.kmp.music.YandexPollOutcome
 import com.beykus.beygram.kmp.music.YandexRadio
 import com.beykus.beygram.kmp.music.YandexTokens
 import com.beykus.beygram.kmp.music.YandexWave
 import com.beykus.beygram.kmp.music.YandexWaveBatch
+import com.beykus.beygram.kmp.music.YandexWaveCatalog
+import com.beykus.beygram.kmp.music.YandexWaveSettingGroup
+import com.beykus.beygram.kmp.music.YandexWaveSettings
+import com.beykus.beygram.kmp.music.seedsFor
+import com.beykus.beygram.kmp.music.titlesFor
+import com.beykus.beygram.kmp.ui.workspaceColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlin.math.min
 import kotlin.random.Random
+
+private sealed interface YandexCollectionPage {
+    data object Liked : YandexCollectionPage
+    data class Playlist(val playlist: YandexPlaylist) : YandexCollectionPage
+}
 
 private fun Lookup<*>.catalogDescription(): String = when (this) {
     Lookup.Missing -> "Ничего не найдено."
@@ -75,16 +103,117 @@ private fun newDeviceId(): String {
     return "beygram-kmp-$a$b"
 }
 
+private fun formatDuration(ms: Long?): String {
+    if (ms == null || ms <= 0L) return ""
+    val total = ms / 1000L
+    val h = total / 3600L
+    val m = (total % 3600L) / 60L
+    val s = total % 60L
+    return if (h > 0) "$h:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    else "$m:${s.toString().padStart(2, '0')}"
+}
+
+private fun YandexWaveSettings.Activity.label(): String = when (this) {
+    YandexWaveSettings.Activity.NONE -> "Любое"
+    YandexWaveSettings.Activity.WORK -> "Работа"
+    YandexWaveSettings.Activity.FOCUS -> "Концентрация"
+    YandexWaveSettings.Activity.WORKOUT -> "Тренировка"
+    YandexWaveSettings.Activity.RELAX -> "Отдых"
+}
+
+private fun YandexWaveSettings.Mood.label(): String = when (this) {
+    YandexWaveSettings.Mood.DEFAULT -> "Любое"
+    YandexWaveSettings.Mood.CALM -> "Спокойное"
+    YandexWaveSettings.Mood.ENERGETIC -> "Бодрое"
+}
+
+private fun YandexWaveSettings.Character.label(): String = when (this) {
+    YandexWaveSettings.Character.DEFAULT -> "По вашему вкусу"
+    YandexWaveSettings.Character.DISCOVER -> "Открытия"
+    YandexWaveSettings.Character.POPULAR -> "Популярное"
+}
+
+private fun YandexWaveSettings.Language.label(): String = when (this) {
+    YandexWaveSettings.Language.DEFAULT -> "Любое"
+    YandexWaveSettings.Language.RUSSIAN -> "Русский"
+    YandexWaveSettings.Language.FOREIGN -> "Иностранный"
+}
+
+private fun waveSummary(
+    settings: YandexWaveSettings,
+    serverCatalog: YandexWaveCatalog?,
+    serverChoice: Map<String, String>,
+): String {
+    val covered = serverCatalog?.groups?.map { it.id }.orEmpty().toSet()
+    val parts = buildList {
+        if ("contexts" !in covered && "activity" !in covered && settings.activity != YandexWaveSettings.Activity.NONE) {
+            add(settings.activity.label())
+        }
+        if ("moodEnergy" !in covered && "mood" !in covered && settings.mood != YandexWaveSettings.Mood.DEFAULT) {
+            add(settings.mood.label())
+        }
+        if ("diversity" !in covered && "character" !in covered && settings.character != YandexWaveSettings.Character.DEFAULT) {
+            add(settings.character.label())
+        }
+        if ("language" !in covered && settings.language != YandexWaveSettings.Language.DEFAULT) {
+            add(settings.language.label())
+        }
+        if (serverCatalog != null) addAll(serverCatalog.titlesFor(serverChoice))
+    }
+    return if (parts.isEmpty()) "По вашему вкусу" else parts.joinToString(" · ")
+}
+
 @Composable
-internal fun YandexMusicPanel(session: MusicSession) {
-    val transport = remember { newMusicHttpEngine()?.let(::MusicTransport) }
-    DisposableEffect(transport) { onDispose { transport?.close() } }
+private fun YandexCoverBox(
+    url: String?,
+    modifier: Modifier = Modifier,
+    corner: Dp = 12.dp,
+    symbol: String = "♫",
+    symbolSize: TextUnit = 20.sp,
+) {
+    val image = rememberRemoteArtwork(url)
+    Box(
+        modifier
+            .clip(RoundedCornerShape(corner))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xff3a2a1a), Color(0xff7a5a1f), Color(0xffffcc00).copy(alpha = 0.85f)),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            Text(symbol, color = Color(0xff1a1610), fontSize = symbolSize, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+internal fun YandexMusicPanel(
+    session: MusicSession,
+    transportOverride: MusicTransport? = null,
+    configOverride: YandexMusicConfig? = null,
+    tokensStoreOverride: YandexTokensStore? = null,
+    openUrlOverride: ((String) -> Boolean)? = null,
+) {
+    val ownedTransport = remember(transportOverride) {
+        if (transportOverride == null) newMusicHttpEngine()?.let(::MusicTransport) else null
+    }
+    val transport = transportOverride ?: ownedTransport
+    DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
     if (transport == null) {
         Text("Catalog access is not available on this platform yet.")
         return
     }
     val p = workspaceColors()
-    val config = remember { yandexMusicConfig() }
+    val config = configOverride ?: remember { yandexMusicConfig() }
     if (!config.isOAuthConfigured) {
         Surface(
             shape = RoundedCornerShape(20.dp),
@@ -112,35 +241,31 @@ internal fun YandexMusicPanel(session: MusicSession) {
 
     val scope = rememberCoroutineScope()
     val oauth = remember(transport) { YandexOAuth(transport) }
-    val tokenStore = rememberPlatformYandexTokensStore()
+    val platformTokenStore = rememberPlatformYandexTokensStore()
+    val tokenStore = tokensStoreOverride ?: platformTokenStore
     val tokensState = remember(tokenStore) { mutableStateOf(tokenStore.read()) }
     val tokens = tokensState.value
     fun updateTokens(next: YandexTokens?) {
         tokensState.value = next
         tokenStore.write(next)
     }
-    val api = remember(transport, config) {
-        YandexMusic(transport, config, { tokensState.value?.accessToken })
-    }
-    val radio = remember(transport) {
-        YandexRadio(transport) { tokensState.value?.accessToken }
-    }
-    val openUrl = rememberExternalUrlOpener()
+    val api = remember(transport, config) { YandexMusic(transport, config, { tokensState.value?.accessToken }) }
+    val radio = remember(transport) { YandexRadio(transport) { tokensState.value?.accessToken } }
+    val platformOpenUrl = rememberExternalUrlOpener()
+    val openUrl = openUrlOverride ?: platformOpenUrl
     val deviceId = remember { newDeviceId() }
+    val clipboard = LocalClipboardManager.current
 
     var pending by remember { mutableStateOf<YandexDeviceCode?>(null) }
     var authBusy by remember { mutableStateOf(false) }
     var authNote by remember { mutableStateOf("") }
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf(emptyList<Track>()) }
-    var searchBusy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("") }
-    var resolving by remember { mutableStateOf<kotlin.String?>(null) }
-    var waveTracks by remember { mutableStateOf(emptyList<Track>()) }
-    var waveSessionId by remember { mutableStateOf<String?>(null) }
-    var waveQueue by remember { mutableStateOf(emptyList<String>()) }
-    var waveBusy by remember { mutableStateOf(false) }
-    var waveNote by remember { mutableStateOf("") }
+    var copied by remember(pending?.userCode) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000)
+            copied = false
+        }
+    }
 
     suspend fun refreshSession(): Boolean {
         val current = tokensState.value ?: return false
@@ -160,6 +285,14 @@ internal fun YandexMusicPanel(session: MusicSession) {
         } catch (_: TimeoutCancellationException) {
             false
         }
+    }
+
+    suspend fun <T> authorized(block: suspend () -> Lookup<T>): Lookup<T> {
+        var result = withTimeout(20_000) { block() }
+        if (result is Lookup.Unauthorized) {
+            if (refreshSession()) result = withTimeout(20_000) { block() }
+        }
+        return result
     }
 
     fun startSignIn() {
@@ -189,133 +322,6 @@ internal fun YandexMusicPanel(session: MusicSession) {
         }
     }
 
-    fun doSearch() {
-        val q = query.trim()
-        if (q.isEmpty() || searchBusy) return
-        searchBusy = true
-        note = ""
-        scope.launch {
-            try {
-                var res = withTimeout(18_000) { api.search(q) }
-                if (res is Lookup.Unauthorized) {
-                    val refreshed = refreshSession()
-                    if (refreshed) res = withTimeout(18_000) { api.search(q) }
-                    else note = if (tokensState.value == null) "Сессия истекла. Войдите снова." else "Не удалось обновить сессию. Попробуйте ещё раз или войдите снова."
-                }
-                when (res) {
-                    is Lookup.Found -> {
-                        results = res.value.take(30)
-                        note = if (results.isEmpty()) "Ничего не найдено." else ""
-                    }
-                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
-                        note = if (note.isBlank()) res.catalogDescription() else note
-                    Lookup.Unauthorized -> note = "Сессия истекла. Войдите снова."
-                }
-            } catch (_: TimeoutCancellationException) {
-                note = "Запрос не успел завершиться. Попробуйте ещё раз."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                note = "Не удалось выполнить запрос."
-            } finally {
-                searchBusy = false
-            }
-        }
-    }
-
-    fun playTrack(track: Track, report: (String) -> Unit) {
-        if (resolving != null || session.busy) return
-        resolving = track.id.id
-        report("")
-        scope.launch {
-            try {
-                var res = withTimeout(25_000) { api.resolve(track.id) }
-                if (res is Lookup.Unauthorized) {
-                    val refreshed = refreshSession()
-                    if (refreshed) res = withTimeout(25_000) { api.resolve(track.id) }
-                    else report(if (tokensState.value == null) "Сессия истекла. Войдите снова." else "Не удалось обновить сессию. Войдите снова.")
-                }
-                when (res) {
-                    is Lookup.Found -> {
-                        val stream = res.value
-                        val subtitle = track.artist + if (stream.previewOnly) " · preview" else ""
-                        session.play(track.title, subtitle, MusicMedia.Stream(stream.url, stream.isHls))
-                    }
-                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
-                        if (res !is Lookup.Unauthorized) report(res.catalogDescription())
-                    Lookup.Unauthorized -> report("Сессия истекла. Войдите снова.")
-                }
-            } catch (_: TimeoutCancellationException) {
-                report("Не удалось получить поток. Попробуйте ещё раз.")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                report("Не удалось воспроизвести трек.")
-            } finally {
-                resolving = null
-            }
-        }
-    }
-
-    fun loadWave(more: Boolean) {
-        if (waveBusy) return
-        waveBusy = true
-        waveNote = ""
-        scope.launch {
-            try {
-                suspend fun requestBatch(): Lookup<YandexWaveBatch> {
-                    val sessionId = waveSessionId
-                    return if (!more || sessionId == null) {
-                        withTimeout(18_000) { radio.startMyWave(waveQueue) }
-                    } else {
-                        withTimeout(18_000) { radio.next(sessionId, waveQueue) }
-                    }
-                }
-                var res = requestBatch()
-                if (res is Lookup.Unauthorized) {
-                    val refreshed = refreshSession()
-                    if (refreshed) res = requestBatch()
-                    else waveNote = if (tokensState.value == null) "Сессия истекла. Войдите снова." else "Не удалось обновить сессию. Войдите снова."
-                }
-                when (res) {
-                    is Lookup.Found -> {
-                        val batch = res.value
-                        val heard = waveTracks.map { it.id }.toSet()
-                        val fresh = batch.tracks
-                            .filter { it.id !in heard && YandexWave.queueId(it) !in waveQueue }
-                            .distinctBy { it.id }
-                        if (more) {
-                            waveTracks = waveTracks + fresh
-                            waveNote = if (fresh.isEmpty()) "Новых треков пока нет." else ""
-                        } else {
-                            waveTracks = batch.tracks.distinctBy { it.id }
-                            waveNote = if (waveTracks.isEmpty()) "Волна пока не вернула треки." else ""
-                        }
-                        waveQueue = (waveQueue + batch.tracks.map { YandexWave.queueId(it) })
-                            .distinct()
-                            .takeLast(YandexWave.QUEUE_HINT)
-                        waveSessionId = batch.sessionId?.takeIf { !batch.unknownSession && !batch.terminated }
-                        if (batch.unknownSession || batch.terminated) {
-                            waveNote = (if (waveNote.isBlank()) "" else waveNote + " ") +
-                                "Сессия волны завершена; следующая загрузка начнёт новую."
-                        }
-                    }
-                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
-                        if (waveNote.isBlank()) waveNote = res.catalogDescription()
-                    Lookup.Unauthorized -> waveNote = "Сессия истекла. Войдите снова."
-                }
-            } catch (_: TimeoutCancellationException) {
-                waveNote = "Волна не ответила вовремя. Попробуйте ещё раз."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                waveNote = "Не удалось загрузить волну."
-            } finally {
-                waveBusy = false
-            }
-        }
-    }
-
     // Auto-poll the device code while it is pending. slow_down increases the interval, 429 honours Retry-After.
     LaunchedEffect(pending) {
         val code = pending ?: return@LaunchedEffect
@@ -337,14 +343,8 @@ internal fun YandexMusicPanel(session: MusicSession) {
             when (outcome) {
                 is YandexPollOutcome.Tokens -> {
                     updateTokens(outcome.tokens)
-                    results = emptyList()
-                    note = ""
-                    waveTracks = emptyList()
-                    waveSessionId = null
-                    waveQueue = emptyList()
-                    waveNote = ""
-                    authNote = ""
                     pending = null
+                    authNote = ""
                     break
                 }
                 YandexPollOutcome.Pending -> authNote = "Ожидание подтверждения на странице Яндекса…"
@@ -391,6 +391,667 @@ internal fun YandexMusicPanel(session: MusicSession) {
 
     if (tokens == null) {
         val code = pending
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colors.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp)),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xff1a1410), Color(0xff33230f), Color(0xff6b4a0a)),
+                            ),
+                        )
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "ЯНДЕКС МУЗЫКА · ВХОД",
+                        color = Color(0xffffcc00),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
+                    )
+                    Text("Яндекс Музыка", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "Войдите через Yandex ID, чтобы слушать «Мою волну», «Мне нравится» и свои плейлисты. Используйте только свой аккаунт.",
+                        color = Color.White.copy(alpha = 0.86f),
+                        style = MaterialTheme.typography.body2,
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colors.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (code == null) {
+                        Text(
+                            "Подключите аккаунт через OAuth device flow. Код и ссылка для входа появятся на следующем шаге.",
+                            style = MaterialTheme.typography.body2,
+                            color = p.text.copy(alpha = 0.78f),
+                        )
+                        Button(
+                            enabled = !authBusy,
+                            onClick = { startSignIn() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                backgroundColor = Color(0xffffcc00),
+                                contentColor = Color(0xff1a1610),
+                            ),
+                            modifier = Modifier.testTag("yandexSignInStart"),
+                        ) {
+                            Text(if (authBusy) "Начинаем вход…" else "Войти в Яндекс Музыку", fontWeight = FontWeight.Bold)
+                        }
+                        if (authNote.isNotBlank()) Text(authNote, style = MaterialTheme.typography.body2)
+                    } else {
+                        Text("Откройте страницу входа и введите код:", style = MaterialTheme.typography.subtitle2, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            code.verificationUrl,
+                            style = MaterialTheme.typography.caption,
+                            color = p.accentInk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xffffcc00).copy(alpha = 0.16f))
+                                .border(1.dp, Color(0xffffcc00).copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                                .padding(vertical = 18.dp, horizontal = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                code.userCode,
+                                style = MaterialTheme.typography.h4,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 4.sp,
+                                modifier = Modifier.testTag("yandexAuthCode"),
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(code.userCode))
+                                copied = true
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                backgroundColor = Color(0xffffcc00),
+                                contentColor = Color(0xff1a1610),
+                            ),
+                            modifier = Modifier.fillMaxWidth().testTag("yandexCopyCode"),
+                        ) {
+                            Text(if (copied) "Скопировано ✓" else "Скопировать код", fontWeight = FontWeight.Bold)
+                        }
+                        if (copied) {
+                            Text(
+                                "Код скопирован в буфер обмена",
+                                color = Color(0xff1f7a3a),
+                                style = MaterialTheme.typography.caption,
+                                modifier = Modifier.testTag("yandexCopiedIndicator"),
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (!openUrl(code.verificationUrl)) {
+                                    authNote = "Не удалось открыть браузер. Откройте ссылку вручную: ${code.verificationUrl}"
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("yandexOpenLogin"),
+                        ) { Text("Открыть страницу входа", fontWeight = FontWeight.SemiBold) }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                authNote.ifBlank { "Ожидание подтверждения…" },
+                                style = MaterialTheme.typography.caption,
+                                color = p.text.copy(alpha = 0.72f),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    authNote = "Вход отменён."
+                                    pending = null
+                                },
+                                modifier = Modifier.testTag("yandexCancelLogin"),
+                            ) { Text("Отмена") }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // ---------- Authenticated Yandex Music workspace ----------
+    var uid by remember { mutableStateOf<String?>(null) }
+    var accountName by remember { mutableStateOf("") }
+    var hasPlus by remember { mutableStateOf<Boolean?>(null) }
+    var libraryBusy by remember { mutableStateOf(false) }
+    var libraryNote by remember { mutableStateOf("") }
+    var libraryReload by remember { mutableStateOf(0) }
+    var likedIds by remember { mutableStateOf(emptySet<String>()) }
+    var likedTracks by remember { mutableStateOf(emptyList<Track>()) }
+    var playlists by remember { mutableStateOf(emptyList<YandexPlaylist>()) }
+    var openPage by remember { mutableStateOf<YandexCollectionPage?>(null) }
+    var collectionTracks by remember { mutableStateOf(emptyList<Track>()) }
+    var collectionBusy by remember { mutableStateOf(false) }
+    var collectionNote by remember { mutableStateOf("") }
+    var likingId by remember { mutableStateOf<String?>(null) }
+
+    var waveTracks by remember { mutableStateOf(emptyList<Track>()) }
+    var waveSessionId by remember { mutableStateOf<String?>(null) }
+    var waveBatchId by remember { mutableStateOf<String?>(null) }
+    var waveQueue by remember { mutableStateOf(emptyList<String>()) }
+    var waveBusy by remember { mutableStateOf(false) }
+    var waveNote by remember { mutableStateOf("") }
+    var waveStarted by remember { mutableStateOf(false) }
+    var waveSettings by remember { mutableStateOf(YandexWaveSettings.DEFAULTS) }
+    var waveSettingsOpen by remember { mutableStateOf(false) }
+    var waveServerCatalog by remember { mutableStateOf<YandexWaveCatalog?>(null) }
+    var waveServerChoice by remember { mutableStateOf(emptyMap<String, String>()) }
+
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf(emptyList<Track>()) }
+    var searchBusy by remember { mutableStateOf(false) }
+    var searchNote by remember { mutableStateOf("") }
+    var searchNonce by remember { mutableStateOf(0) }
+    var immediateSearch by remember { mutableStateOf(false) }
+    var resolving by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf("") }
+
+    fun resetAuthenticatedState() {
+        uid = null; accountName = ""; hasPlus = null
+        likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList()
+        openPage = null; collectionTracks = emptyList(); collectionNote = ""; collectionBusy = false
+        waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
+        waveBusy = false; waveNote = ""; waveStarted = false; waveSettingsOpen = false
+        waveServerCatalog = null; waveServerChoice = emptyMap()
+        results = emptyList(); searchBusy = false; searchNote = ""; query = ""; note = ""
+    }
+
+    LaunchedEffect(tokens?.accessToken, libraryReload) {
+        val token = tokensState.value ?: return@LaunchedEffect
+        uid = null; likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList()
+        openPage = null; collectionTracks = emptyList(); collectionNote = ""
+        waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
+        waveStarted = false; waveNote = ""
+        libraryBusy = true; libraryNote = ""
+        try {
+            val status = authorized { api.accountStatus() }
+            if (status !is Lookup.Found) {
+                libraryNote = status.catalogDescription()
+                return@LaunchedEffect
+            }
+            val account = status.value
+            uid = account.uid
+            accountName = account.displayName
+            hasPlus = account.hasPlus
+
+            val idsRes = authorized { api.likedTrackIds(account.uid) }
+            if (idsRes is Lookup.Found) {
+                val ids = idsRes.value
+                likedIds = ids.toSet()
+                if (ids.isNotEmpty()) {
+                    val tracksRes = authorized { api.tracksByIds(ids.take(100)) }
+                    if (tracksRes is Lookup.Found) {
+                        val byId = tracksRes.value.associateBy { it.id.id }
+                        likedTracks = ids.take(100).mapNotNull { byId[it] }
+                    }
+                }
+            }
+
+            val ownRes = authorized { api.playlists(account.uid) }
+            val likedPlRes = authorized { api.likedPlaylists(account.uid) }
+            val own = (ownRes as? Lookup.Found)?.value.orEmpty()
+            val followed = (likedPlRes as? Lookup.Found)?.value.orEmpty()
+            playlists = (own + followed).distinctBy { "${it.ownerUid}:${it.kind}" }
+            if (idsRes !is Lookup.Found && ownRes !is Lookup.Found && likedPlRes !is Lookup.Found) {
+                libraryNote = idsRes.catalogDescription()
+            }
+        } catch (_: TimeoutCancellationException) {
+            libraryNote = "Библиотека не загрузилась вовремя. Попробуйте ещё раз."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            libraryNote = "Не удалось загрузить библиотеку."
+        } finally {
+            libraryBusy = false
+        }
+    }
+
+    LaunchedEffect(waveSettingsOpen, tokens?.accessToken) {
+        if (!waveSettingsOpen || waveServerCatalog != null) return@LaunchedEffect
+        try {
+            val res = authorized { api.waveSettings() }
+            if (res is Lookup.Found) waveServerCatalog = res.value
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Static settings remain available when the server catalog is not.
+        }
+    }
+
+    // Smooth search: debounce typing, cancel stale queries, and let the button search immediately.
+    LaunchedEffect(tokens?.accessToken, query, searchNonce) {
+        if (tokensState.value == null) return@LaunchedEffect
+        val q = query.trim()
+        if (q.isEmpty()) {
+            results = emptyList(); searchNote = ""; searchBusy = false
+            return@LaunchedEffect
+        }
+        if (!immediateSearch) delay(350)
+        immediateSearch = false
+        searchBusy = true
+        searchNote = ""
+        try {
+            when (val res = authorized { api.search(q) }) {
+                is Lookup.Found -> {
+                    results = res.value.take(30)
+                    if (query.trim() == q) searchNote = if (results.isEmpty()) "Ничего не найдено." else ""
+                }
+                is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> {
+                    if (query.trim() == q) searchNote = res.catalogDescription()
+                }
+                Lookup.Unauthorized -> if (query.trim() == q) searchNote = "Сессия истекла. Войдите снова."
+            }
+        } catch (_: TimeoutCancellationException) {
+            if (query.trim() == q) searchNote = "Запрос не успел завершиться. Попробуйте ещё раз."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (query.trim() == q) searchNote = "Не удалось выполнить запрос."
+        } finally {
+            if (query.trim() == q) searchBusy = false
+        }
+    }
+
+    fun activeWaveSeeds(): List<String> {
+        val catalog = waveServerCatalog
+        val covered = catalog?.groups?.map { it.id }.orEmpty().toSet()
+        val effective = waveSettings.copy(
+            activity = if ("contexts" in covered || "activity" in covered) YandexWaveSettings.Activity.NONE else waveSettings.activity,
+            mood = if ("moodEnergy" in covered || "mood" in covered) YandexWaveSettings.Mood.DEFAULT else waveSettings.mood,
+            character = if ("diversity" in covered || "character" in covered) YandexWaveSettings.Character.DEFAULT else waveSettings.character,
+            language = if ("language" in covered) YandexWaveSettings.Language.DEFAULT else waveSettings.language,
+        )
+        return effective.seeds(YandexWave.MY_WAVE_SEED) + catalog?.seedsFor(waveServerChoice).orEmpty()
+    }
+
+    fun playTrack(track: Track, report: (String) -> Unit) {
+        if (resolving != null || session.busy) return
+        resolving = track.id.id
+        report("")
+        scope.launch {
+            try {
+                var res = withTimeout(25_000) { api.resolve(track.id) }
+                if (res is Lookup.Unauthorized) {
+                    val refreshed = refreshSession()
+                    if (refreshed) res = withTimeout(25_000) { api.resolve(track.id) }
+                    else report(if (tokensState.value == null) "Сессия истекла. Войдите снова." else "Не удалось обновить сессию. Войдите снова.")
+                }
+                when (res) {
+                    is Lookup.Found -> {
+                        val stream = res.value
+                        val subtitle = track.artist + if (stream.previewOnly) " · preview" else ""
+                        session.play(track.title, subtitle, MusicMedia.Stream(stream.url, stream.isHls))
+                    }
+                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
+                        if (res !is Lookup.Unauthorized) report(res.catalogDescription())
+                    Lookup.Unauthorized -> report("Сессия истекла. Войдите снова.")
+                }
+            } catch (_: TimeoutCancellationException) {
+                report("Не удалось получить поток. Попробуйте ещё раз.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                report("Не удалось воспроизвести трек.")
+            } finally {
+                resolving = null
+            }
+        }
+    }
+
+    fun toggleLike(track: Track) {
+        val accountUid = uid ?: return
+        if (likingId != null) return
+        val wasLiked = track.id.id in likedIds
+        likingId = track.id.id
+        likedIds = if (wasLiked) likedIds - track.id.id else likedIds + track.id.id
+        scope.launch {
+            try {
+                val res = authorized { api.setLiked(accountUid, track.id.id, !wasLiked) }
+                when (res) {
+                    is Lookup.Found -> {
+                        if (!wasLiked) {
+                            likedTracks = (listOf(track) + likedTracks).distinctBy { it.id.id }
+                        } else {
+                            likedTracks = likedTracks.filterNot { it.id.id == track.id.id }
+                            if (openPage == YandexCollectionPage.Liked) {
+                                collectionTracks = collectionTracks.filterNot { it.id.id == track.id.id }
+                            }
+                        }
+                    }
+                    else -> {
+                        likedIds = if (wasLiked) likedIds + track.id.id else likedIds - track.id.id
+                        note = res.catalogDescription()
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                likedIds = if (wasLiked) likedIds + track.id.id else likedIds - track.id.id
+                note = "Не удалось изменить «Мне нравится»: сервис не ответил вовремя."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                likedIds = if (wasLiked) likedIds + track.id.id else likedIds - track.id.id
+                note = "Не удалось изменить «Мне нравится»."
+            } finally {
+                likingId = null
+            }
+        }
+    }
+
+    fun startWave(clearQueue: Boolean = false) {
+        if (waveBusy || resolving != null) return
+        if (clearQueue) {
+            waveQueue = emptyList()
+            waveSessionId = null
+            waveBatchId = null
+        }
+        waveBusy = true
+        waveNote = ""
+        waveTracks = emptyList()
+        waveStarted = false
+        val seeds = activeWaveSeeds()
+        val history = if (clearQueue) emptyList() else waveQueue
+        scope.launch {
+            try {
+                when (val res = authorized { radio.start(seeds = seeds, queue = history) }) {
+                    is Lookup.Found -> {
+                        val batch = res.value
+                        val tracks = batch.tracks.distinctBy { it.id }
+                        waveTracks = tracks
+                        waveQueue = (waveQueue + batch.tracks.map { YandexWave.queueId(it) }).distinct().takeLast(YandexWave.QUEUE_HINT)
+                        waveSessionId = batch.sessionId?.takeIf { !batch.unknownSession && !batch.terminated }
+                        waveBatchId = batch.batchId
+                        waveStarted = true
+                        waveNote = if (tracks.isEmpty()) "Волна пока не вернула треки." else ""
+                        if (tracks.isNotEmpty() && session.error.isBlank()) {
+                            playTrack(tracks.first()) { waveNote = it }
+                        }
+                    }
+                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> waveNote = res.catalogDescription()
+                    Lookup.Unauthorized -> waveNote = "Сессия истекла. Войдите снова."
+                }
+            } catch (_: TimeoutCancellationException) {
+                waveNote = "Волна не ответила вовремя. Попробуйте ещё раз."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                waveNote = "Не удалось загрузить волну."
+            } finally {
+                waveBusy = false
+            }
+        }
+    }
+
+    fun loadMoreWave() {
+        if (waveBusy || resolving != null) return
+        waveBusy = true
+        waveNote = ""
+        scope.launch {
+            try {
+                val sessionId = waveSessionId
+                suspend fun requestBatch(): Lookup<YandexWaveBatch> =
+                    if (sessionId == null) radio.start(seeds = activeWaveSeeds(), queue = waveQueue)
+                    else radio.next(sessionId, waveQueue)
+                when (val res = authorized { requestBatch() }) {
+                    is Lookup.Found -> {
+                        val batch = res.value
+                        val heard = waveTracks.map { it.id }.toSet()
+                        val fresh = batch.tracks
+                            .filter { it.id !in heard && YandexWave.queueId(it) !in waveQueue }
+                            .distinctBy { it.id }
+                        waveTracks = waveTracks + fresh
+                        waveQueue = (waveQueue + batch.tracks.map { YandexWave.queueId(it) })
+                            .distinct()
+                            .takeLast(YandexWave.QUEUE_HINT)
+                        waveSessionId = batch.sessionId?.takeIf { !batch.unknownSession && !batch.terminated }
+                        waveBatchId = batch.batchId
+                        waveNote = if (fresh.isEmpty()) "Новых треков пока нет." else ""
+                        if (batch.unknownSession || batch.terminated) {
+                            waveNote = (if (waveNote.isBlank()) "" else waveNote + " ") +
+                                "Сессия волны завершена; следующая загрузка начнёт новую."
+                        }
+                    }
+                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> waveNote = res.catalogDescription()
+                    Lookup.Unauthorized -> waveNote = "Сессия истекла. Войдите снова."
+                }
+            } catch (_: TimeoutCancellationException) {
+                waveNote = "Волна не ответила вовремя. Попробуйте ещё раз."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                waveNote = "Не удалось загрузить волну."
+            } finally {
+                waveBusy = false
+            }
+        }
+    }
+
+    fun openPlaylist(playlist: YandexPlaylist) {
+        val accountUid = uid ?: return
+        openPage = YandexCollectionPage.Playlist(playlist)
+        collectionTracks = emptyList()
+        collectionNote = ""
+        collectionBusy = true
+        scope.launch {
+            try {
+                when (val res = authorized { api.playlistTracks(accountUid, playlist.kind) }) {
+                    is Lookup.Found -> collectionTracks = res.value
+                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> collectionNote = res.catalogDescription()
+                    Lookup.Unauthorized -> collectionNote = "Сессия истекла. Войдите снова."
+                }
+            } catch (_: TimeoutCancellationException) {
+                collectionNote = "Плейлист не загрузился вовремя. Попробуйте ещё раз."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                collectionNote = "Не удалось загрузить плейлист."
+            } finally {
+                collectionBusy = false
+            }
+        }
+    }
+
+    fun logout() {
+        updateTokens(null)
+        pending = null
+        authNote = ""
+        resetAuthenticatedState()
+    }
+
+    val waveActive = waveStarted && waveTracks.any {
+        session.title.isNotBlank() && it.title == session.title && (it.artist == session.artist ||
+            session.artist.startsWith(it.artist))
+    }
+    val wavePlaying = waveActive && session.status.playing
+
+    // Collection page replaces the panel body (reference collection screen behaviour).
+    val page = openPage
+    if (page != null) {
+        val title: String
+        val subtitle: String
+        val coverUrl: String?
+        val tracks: List<Track>
+        when (page) {
+            YandexCollectionPage.Liked -> {
+                title = "Мне нравится"
+                subtitle = "${likedIds.size} треков"
+                coverUrl = likedTracks.firstOrNull()?.artworkUrl
+                tracks = if (likedTracks.isNotEmpty()) likedTracks else collectionTracks
+            }
+            is YandexCollectionPage.Playlist -> {
+                title = page.playlist.title
+                subtitle = listOfNotNull(
+                    page.playlist.ownerName?.takeIf { it.isNotBlank() },
+                    "${page.playlist.trackCount} треков",
+                ).joinToString(" · ")
+                coverUrl = page.playlist.artworkUrl
+                tracks = collectionTracks
+            }
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = { openPage = null },
+                    modifier = Modifier.testTag("yandexCollectionBack"),
+                ) { Text("← К библиотеке", color = p.accentInk, fontWeight = FontWeight.SemiBold) }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { logout() }) { Text("Выйти", color = p.muted) }
+            }
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colors.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp)),
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    YandexCoverBox(coverUrl, Modifier.size(96.dp), corner = 18.dp, symbol = "♥", symbolSize = 32.sp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(title, style = MaterialTheme.typography.h6, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.7f))
+                        if (tracks.isNotEmpty() && session.streamSupported) {
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = { playTrack(tracks.first()) { collectionNote = it } },
+                                enabled = resolving == null && session.error.isBlank(),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = Color(0xffffcc00),
+                                    contentColor = Color(0xff1a1610),
+                                ),
+                            ) { Text("Слушать", fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                }
+            }
+            if (collectionBusy) {
+                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = p.accentInk)
+                    Text("Загружаем треки…", style = MaterialTheme.typography.body2, color = p.muted)
+                }
+            }
+            if (collectionNote.isNotBlank()) Text(collectionNote, style = MaterialTheme.typography.body2, color = p.text)
+            if (!collectionBusy && tracks.isEmpty() && collectionNote.isBlank()) {
+                Text("В этом списке пока нет доступных треков.", style = MaterialTheme.typography.body2, color = p.muted)
+            }
+            if (tracks.isNotEmpty()) {
+                YandexTrackListCard(
+                    title = "Треки",
+                    tracks = tracks,
+                    likedIds = likedIds,
+                    canPlay = session.streamSupported,
+                    busy = session.busy || collectionBusy,
+                    resolvingId = resolving,
+                    likingId = likingId,
+                    onPlay = { track -> playTrack(track) { collectionNote = it } },
+                    onLike = { track -> toggleLike(track) },
+                )
+            }
+            if (!session.streamSupported) {
+                Text("Воспроизведение потоков не поддерживается этим аудио-бэкендом.", style = MaterialTheme.typography.caption, color = p.muted)
+            }
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2, color = p.text)
+        if (waveSettingsOpen) {
+            YandexWaveSettingsCard(
+                initial = waveSettings,
+                serverGroups = waveServerCatalog?.groups.orEmpty(),
+                serverChoice = waveServerChoice,
+                onDismiss = { waveSettingsOpen = false },
+                onListen = { chosen, choice ->
+                    waveSettings = chosen
+                    waveServerChoice = choice
+                    waveSettingsOpen = false
+                    startWave(clearQueue = true)
+                },
+            )
+        } else {
+            val waveSubtitle = when {
+                waveBusy && waveTracks.isEmpty() -> "Подбираем треки…"
+                waveActive && wavePlaying -> "Волна играет · ${session.title}"
+                waveActive -> "На паузе — нажмите, чтобы продолжить"
+                waveNote.isNotBlank() -> waveNote
+                else -> waveSummary(waveSettings, waveServerCatalog, waveServerChoice)
+            }
+            YandexWaveHero(
+                starting = waveBusy && waveTracks.isEmpty(),
+                active = waveActive,
+                playing = wavePlaying,
+                subtitle = waveSubtitle,
+                accountName = accountName.ifBlank { "Яндекс Музыка" },
+                onPrimary = {
+                    when {
+                        waveActive -> session.toggle()
+                        else -> startWave(clearQueue = true)
+                    }
+                },
+                onSettings = { waveSettingsOpen = true },
+                onLogout = { logout() },
+            )
+        }
+
+        if (waveTracks.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "МОЯ ВОЛНА",
+                    color = p.text.copy(alpha = 0.65f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = { loadMoreWave() },
+                    enabled = !waveBusy && resolving == null,
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("yandexWaveMore"),
+                ) { Text(if (waveBusy) "Загружаем…" else "Ещё треки", color = p.accentInk) }
+            }
+            if (waveNote.isNotBlank()) Text(waveNote, style = MaterialTheme.typography.body2, color = p.text)
+            YandexTrackListCard(
+                title = "Треки волны",
+                tracks = waveTracks,
+                likedIds = likedIds,
+                canPlay = session.streamSupported,
+                busy = session.busy || waveBusy,
+                resolvingId = resolving,
+                likingId = likingId,
+                onPlay = { track -> playTrack(track) { waveNote = it } },
+                onLike = { track -> toggleLike(track) },
+            )
+        }
+
+        // Library: «Мне нравится» + playlists
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colors.surface,
@@ -398,140 +1059,118 @@ internal fun YandexMusicPanel(session: MusicSession) {
                 .fillMaxWidth()
                 .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
         ) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Яндекс Музыка", style = MaterialTheme.typography.h6, fontWeight = FontWeight.Bold)
-                if (code == null) {
-                    Text(
-                        "Подключите аккаунт через OAuth device flow для поиска треков и «Моей волны».",
-                        style = MaterialTheme.typography.body2,
-                        color = p.text.copy(alpha = 0.75f),
-                    )
-                    Button(
-                        enabled = !authBusy,
-                        onClick = { startSignIn() },
-                        shape = CircleShape,
-                    ) {
-                        Text(if (authBusy) "Начинаем вход…" else "Войти в Яндекс Музыку", fontWeight = FontWeight.SemiBold)
-                    }
-                    if (authNote.isNotBlank()) Text(authNote, style = MaterialTheme.typography.body2)
-                } else {
-                    Text("Откройте страницу Яндекса и введите код:", style = MaterialTheme.typography.body2)
-                    Text(code.verificationUrl, style = MaterialTheme.typography.caption, color = p.accentInk)
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colors.primary.copy(alpha = 0.1f))
-                            .padding(vertical = 14.dp, horizontal = 18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Моя музыка", style = MaterialTheme.typography.subtitle1, fontWeight = FontWeight.Bold)
                         Text(
-                            code.userCode,
-                            style = MaterialTheme.typography.h4,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 3.sp,
+                            if (accountName.isBlank()) "Яндекс Музыка" else accountName,
+                            style = MaterialTheme.typography.caption,
+                            color = p.text.copy(alpha = 0.7f),
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                if (!openUrl(code.verificationUrl)) {
-                                    authNote = "Не удалось открыть браузер. Откройте ссылку вручную: ${code.verificationUrl}"
-                                }
-                            },
-                            shape = CircleShape,
-                        ) { Text("Открыть страницу") }
-                        OutlinedButton(
-                            onClick = {
-                                authNote = "Вход отменён."
-                                pending = null
-                            },
-                            shape = CircleShape,
-                        ) { Text("Отмена") }
-                    }
-                    Text(authNote.ifBlank { "Ожидание подтверждения…" }, style = MaterialTheme.typography.caption)
-                }
-            }
-        }
-        return
-    }
-
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xff2c1f33), Color(0xff5b2a47), Color(0xff84423b)),
-                        ),
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "ЯНДЕКС МУЗЫКА · МОЯ ВОЛНА",
-                        color = Color(0xffffd180),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.1.sp,
-                    )
                     TextButton(
-                        enabled = !searchBusy && !waveBusy && resolving == null,
-                        onClick = {
-                            updateTokens(null)
-                            pending = null
-                            authNote = ""
-                            query = ""
-                            results = emptyList()
-                            note = ""
-                            waveTracks = emptyList()
-                            waveSessionId = null
-                            waveQueue = emptyList()
-                            waveNote = ""
-                        },
-                    ) { Text("Выйти", color = Color.White.copy(alpha = 0.88f)) }
+                        onClick = { libraryReload++ },
+                        enabled = !libraryBusy,
+                        modifier = Modifier.testTag("yandexLibraryRefresh"),
+                    ) { Text(if (libraryBusy) "Обновляем…" else "Обновить", color = p.accentInk) }
                 }
-                Text(
-                    "Персональный поток",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        enabled = !waveBusy && !searchBusy && resolving == null,
-                        onClick = { loadWave(more = false) },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            backgroundColor = Color(0xffffcc00),
-                            contentColor = Color(0xff1a1610),
-                        ),
-                    ) { Text(if (waveBusy && waveTracks.isEmpty()) "Загружаем…" else "Моя волна", fontWeight = FontWeight.Bold) }
-                    if (waveTracks.isNotEmpty()) {
-                        OutlinedButton(
-                            enabled = !waveBusy && !searchBusy && resolving == null,
-                            onClick = { loadWave(more = true) },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                backgroundColor = Color.White.copy(alpha = 0.14f),
-                                contentColor = Color.White,
-                            ),
-                        ) { Text(if (waveBusy) "Загружаем…" else "Ещё треки") }
+                if (hasPlus == false) {
+                    Text(
+                        "Для полного воспроизведения нужна подписка Яндекс Плюс. Доступны превью.",
+                        style = MaterialTheme.typography.caption,
+                        color = p.text.copy(alpha = 0.78f),
+                    )
+                }
+                if (libraryBusy) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = p.accentInk)
+                        Text("Загружаем библиотеку…", style = MaterialTheme.typography.body2, color = p.muted)
                     }
                 }
-                if (waveNote.isNotBlank()) Text(waveNote, color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.body2)
+                if (libraryNote.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(libraryNote, style = MaterialTheme.typography.body2, color = p.text, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { libraryReload++ }) { Text("Повторить", color = p.accentInk) }
+                    }
+                }
+                if (!libraryBusy && libraryNote.isBlank() || likedIds.isNotEmpty() || likedTracks.isNotEmpty() || playlists.isNotEmpty()) {
+                    // Liked card
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = p.soft,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable(enabled = likedIds.isNotEmpty() || likedTracks.isNotEmpty()) {
+                                openPage = YandexCollectionPage.Liked
+                                collectionTracks = likedTracks
+                                collectionNote = ""
+                            }
+                            .testTag("yandexLikedCard"),
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            YandexCoverBox(
+                                likedTracks.firstOrNull()?.artworkUrl,
+                                Modifier.size(64.dp),
+                                corner = 16.dp,
+                                symbol = "♥",
+                                symbolSize = 26.sp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Мне нравится", style = MaterialTheme.typography.subtitle1, fontWeight = FontWeight.Bold)
+                                Text("${likedIds.size} треков", style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.7f))
+                                if (likedTracks.isNotEmpty()) {
+                                    Text(
+                                        likedTracks.first().title + " · " + likedTracks.first().artist,
+                                        style = MaterialTheme.typography.caption,
+                                        color = p.text.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (likedTracks.isNotEmpty() && session.streamSupported) {
+                                TextButton(
+                                    enabled = resolving == null && !session.busy,
+                                    onClick = { playTrack(likedTracks.first()) { libraryNote = it } },
+                                ) { Text(if (resolving == likedTracks.first().id.id) "…" else "▶", color = p.accentInk, fontWeight = FontWeight.Bold) }
+                            }
+                            Text("›", color = p.muted, fontSize = 22.sp, modifier = Modifier.padding(start = 4.dp))
+                        }
+                    }
+                }
+                // Playlists shelf
+                if (playlists.isNotEmpty()) {
+                    Text(
+                        "ПЛЕЙЛИСТЫ",
+                        color = p.text.copy(alpha = 0.65f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        playlists.forEach { playlist ->
+                            key("${playlist.ownerUid}:${playlist.kind}") {
+                                YandexPlaylistCard(playlist) { openPlaylist(playlist) }
+                            }
+                        }
+                    }
+                } else if (!libraryBusy && libraryNote.isBlank() && likedIds.isEmpty() && likedTracks.isEmpty()) {
+                    Text(
+                        "Библиотека пуста. Поставьте лайк треку или создайте плейлист в Яндекс Музыке.",
+                        style = MaterialTheme.typography.body2,
+                        color = p.muted,
+                    )
+                }
             }
         }
 
+        // Search: debounced as you type, immediate by button.
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colors.surface,
@@ -548,61 +1187,413 @@ internal fun YandexMusicPanel(session: MusicSession) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        enabled = !searchBusy && resolving == null,
+                        enabled = resolving == null,
                         label = { Text("Исполнитель или трек") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("yandexSearchField"),
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                TextButton(onClick = { query = "" }) {
+                                    Text("✕", color = p.muted)
+                                }
+                            }
+                        } else null,
                     )
                     Button(
-                        enabled = !searchBusy && !waveBusy && resolving == null && query.isNotBlank(),
-                        onClick = { doSearch() },
+                        enabled = resolving == null && query.isNotBlank(),
+                        onClick = {
+                            immediateSearch = true
+                            searchNonce++
+                        },
                         shape = CircleShape,
-                    ) { Text(if (searchBusy) "Ищем…" else "Найти") }
+                        colors = ButtonDefaults.buttonColors(
+                            backgroundColor = Color(0xffffcc00),
+                            contentColor = Color(0xff1a1610),
+                        ),
+                    ) { Text(if (searchBusy) "Ищем…" else "Найти", fontWeight = FontWeight.Bold) }
                 }
-                if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2)
+                if (searchBusy) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accentInk)
+                        Text("Ищем в Яндекс Музыке…", style = MaterialTheme.typography.caption, color = p.muted)
+                    }
+                }
+                if (searchNote.isNotBlank()) Text(searchNote, style = MaterialTheme.typography.body2)
             }
+        }
+
+        if (results.isNotEmpty()) {
+            YandexTrackListCard(
+                title = "Результаты поиска · ${results.size}",
+                tracks = results,
+                likedIds = likedIds,
+                canPlay = session.streamSupported,
+                busy = session.busy || searchBusy,
+                resolvingId = resolving,
+                likingId = likingId,
+                onPlay = { track -> playTrack(track) { note = it } },
+                onLike = { track -> toggleLike(track) },
+            )
         }
 
         if (!session.streamSupported) {
             Text(
                 "Воспроизведение потоков не поддерживается этим аудио-бэкендом.",
                 style = MaterialTheme.typography.caption,
-            )
-        }
-
-        if (results.isNotEmpty()) {
-            YandexTrackCard(
-                title = "Результаты поиска",
-                tracks = results,
-                canPlay = session.streamSupported,
-                busy = session.busy || searchBusy || waveBusy,
-                resolvingId = resolving,
-                onPlay = { track -> playTrack(track) { note = it } },
-            )
-        }
-
-        if (waveTracks.isNotEmpty()) {
-            YandexTrackCard(
-                title = "Моя волна",
-                tracks = waveTracks,
-                canPlay = session.streamSupported,
-                busy = session.busy || searchBusy || waveBusy,
-                resolvingId = resolving,
-                onPlay = { track -> playTrack(track) { waveNote = it } },
+                color = p.muted,
             )
         }
     }
 }
 
 @Composable
-private fun YandexTrackCard(
+private fun YandexWaveHero(
+    starting: Boolean,
+    active: Boolean,
+    playing: Boolean,
+    subtitle: String,
+    accountName: String,
+    onPrimary: () -> Unit,
+    onSettings: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    Surface(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xff17121f), Color(0xff2c1d3f), Color(0xff5b2a47), Color(0xffa35a1f)),
+                    ),
+                )
+                .padding(18.dp),
+        ) {
+            // Decorative aurora glow reminiscent of the reference acoustic stage.
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 8.dp)
+                    .size(120.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xffffcc00).copy(alpha = 0.14f)),
+            )
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val badge = when {
+                        active && playing -> "В ЭФИРЕ"
+                        active -> "НА ПАУЗЕ"
+                        starting -> "ЗАГРУЗКА"
+                        else -> "ГОТОВА К ЭФИРУ"
+                    }
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (active && playing) Color(0xffffcc00).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.1f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (active) {
+                            Box(
+                                Modifier.size(6.dp).clip(CircleShape)
+                                    .background(if (playing) Color(0xffffcc00) else Color.White.copy(alpha = 0.7f)),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            badge,
+                            color = if (active && playing) Color(0xffffe082) else Color.White.copy(alpha = 0.82f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.9.sp,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(accountName, color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(onClick = onLogout, modifier = Modifier.testTag("yandexLogout")) {
+                        Text("Выйти", color = Color.White.copy(alpha = 0.88f))
+                    }
+                }
+                Text(
+                    "Моя волна",
+                    color = Color.White,
+                    fontSize = 32.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.6).sp,
+                )
+                Text(
+                    subtitle,
+                    color = Color.White.copy(alpha = 0.82f),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xffffcc00))
+                            .clickable(role = Role.Button, onClick = onPrimary)
+                            .testTag("yandexWavePrimary")
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (starting) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = Color(0xff1a1610), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            when {
+                                starting -> "Загружаем…"
+                                active && playing -> "⏸ Пауза"
+                                else -> "▶ Слушать"
+                            },
+                            color = Color(0xff1a1610),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                            .clickable(role = Role.Button, onClick = onSettings)
+                            .semantics { contentDescription = "Настроить волну" }
+                            .testTag("yandexWaveSettingsButton")
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("⚙ Настроить", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YandexSettingChip(label: String, selected: Boolean, onClick: () -> Unit, tag: String? = null) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier
+            .clip(shape)
+            .background(if (selected) Color(0xffffcc00) else MaterialTheme.colors.surface)
+            .border(1.dp, if (selected) Color.Transparent else MaterialTheme.colors.onSurface.copy(alpha = 0.12f), shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) Color(0xff1a1610) else MaterialTheme.colors.onSurface,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun WaveSettingGroup(title: String, content: @Composable () -> Unit) {
+    val p = workspaceColors()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = p.text.copy(alpha = 0.7f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun YandexWaveSettingsCard(
+    initial: YandexWaveSettings,
+    serverGroups: List<YandexWaveSettingGroup>,
+    serverChoice: Map<String, String>,
+    onDismiss: () -> Unit,
+    onListen: (YandexWaveSettings, Map<String, String>) -> Unit,
+) {
+    val p = workspaceColors()
+    var draft by remember(initial) { mutableStateOf(initial) }
+    var choice by remember(serverChoice) { mutableStateOf(serverChoice) }
+    val coveredIds = remember(serverGroups) { serverGroups.map { it.id }.toSet() }
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colors.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp))
+            .testTag("yandexWaveSettingsCard"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Настройки волны",
+                    color = p.text,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismiss) { Text("Назад", color = p.muted) }
+            }
+            if ("contexts" !in coveredIds && "activity" !in coveredIds) {
+                WaveSettingGroup("Занятие") {
+                    YandexWaveSettings.Activity.entries.forEach { value ->
+                        YandexSettingChip(
+                            value.label(),
+                            selected = draft.activity == value,
+                            onClick = { draft = draft.copy(activity = value) },
+                            tag = "waveActivity-${value.name}",
+                        )
+                    }
+                }
+            }
+            if ("moodEnergy" !in coveredIds && "mood" !in coveredIds) {
+                WaveSettingGroup("Настроение") {
+                    YandexWaveSettings.Mood.entries.forEach { value ->
+                        YandexSettingChip(
+                            value.label(),
+                            selected = draft.mood == value,
+                            onClick = { draft = draft.copy(mood = value) },
+                            tag = "waveMood-${value.name}",
+                        )
+                    }
+                }
+            }
+            if ("diversity" !in coveredIds && "character" !in coveredIds) {
+                WaveSettingGroup("Характер") {
+                    YandexWaveSettings.Character.entries.forEach { value ->
+                        YandexSettingChip(
+                            value.label(),
+                            selected = draft.character == value,
+                            onClick = { draft = draft.copy(character = value) },
+                            tag = "waveCharacter-${value.name}",
+                        )
+                    }
+                }
+            }
+            if ("language" !in coveredIds) {
+                WaveSettingGroup("Язык") {
+                    YandexWaveSettings.Language.entries.forEach { value ->
+                        YandexSettingChip(
+                            value.label(),
+                            selected = draft.language == value,
+                            onClick = { draft = draft.copy(language = value) },
+                            tag = "waveLanguage-${value.name}",
+                        )
+                    }
+                }
+            }
+            serverGroups.forEach { group ->
+                val title = if (group.id == "contexts" && group.title == "contexts") "Настроение" else group.title
+                WaveSettingGroup(title) {
+                    val hasUnspecified = group.values.any { it.unspecified }
+                    if (!hasUnspecified) {
+                        YandexSettingChip(
+                            "Любое",
+                            selected = choice[group.id] == null,
+                            onClick = { choice = choice - group.id },
+                            tag = "waveServer-${group.id}-default",
+                        )
+                    }
+                    group.values.forEach { value ->
+                        val selected = choice[group.id] == value.id || (value.unspecified && choice[group.id] == null)
+                        YandexSettingChip(
+                            value.title,
+                            selected = selected,
+                            onClick = {
+                                choice = if (value.unspecified || choice[group.id] == value.id) {
+                                    choice - group.id
+                                } else {
+                                    choice + (group.id to value.id)
+                                }
+                            },
+                            tag = "waveServer-${group.id}-${value.id}",
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        draft = YandexWaveSettings.DEFAULTS
+                        choice = emptyMap()
+                    },
+                    modifier = Modifier.testTag("yandexWaveReset"),
+                ) { Text("Сбросить", color = p.muted) }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = { onListen(draft, choice) },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        backgroundColor = Color(0xffffcc00),
+                        contentColor = Color(0xff1a1610),
+                    ),
+                    modifier = Modifier.testTag("yandexWaveApply"),
+                ) { Text("Слушать", fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YandexPlaylistCard(playlist: YandexPlaylist, onClick: () -> Unit) {
+    val p = workspaceColors()
+    Column(
+        Modifier
+            .width(136.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("yandexPlaylist-${playlist.kind}"),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        YandexCoverBox(
+            playlist.artworkUrl,
+            Modifier.size(136.dp),
+            corner = 18.dp,
+            symbol = "♫",
+            symbolSize = 28.sp,
+        )
+        Text(
+            playlist.title,
+            color = p.text,
+            style = MaterialTheme.typography.subtitle2,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            listOfNotNull(
+                playlist.ownerName?.takeIf { it.isNotBlank() },
+                "${playlist.trackCount} треков",
+            ).joinToString(" · "),
+            color = p.text.copy(alpha = 0.62f),
+            style = MaterialTheme.typography.caption,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun YandexTrackListCard(
     title: String,
     tracks: List<Track>,
+    likedIds: Set<String>,
     canPlay: Boolean,
     busy: Boolean,
     resolvingId: String?,
+    likingId: String?,
     onPlay: (Track) -> Unit,
+    onLike: (Track) -> Unit,
 ) {
     val p = workspaceColors()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -629,10 +1620,13 @@ private fun YandexTrackCard(
                         }
                         YandexTrackRow(
                             track = track,
+                            liked = track.id.id in likedIds,
                             canPlay = canPlay,
                             busy = busy,
                             resolving = resolvingId == track.id.id,
+                            liking = likingId == track.id.id,
                             onPlay = { onPlay(track) },
+                            onLike = { onLike(track) },
                         )
                     }
                 }
@@ -644,29 +1638,31 @@ private fun YandexTrackCard(
 @Composable
 private fun YandexTrackRow(
     track: Track,
+    liked: Boolean,
     canPlay: Boolean,
     busy: Boolean,
     resolving: Boolean,
+    liking: Boolean,
     onPlay: () -> Unit,
+    onLike: () -> Unit,
 ) {
     val p = workspaceColors()
+    val enabled = canPlay && !busy && !resolving
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (canPlay && !busy && !resolving) Modifier.clickable(onClick = onPlay) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .then(if (enabled) Modifier.clickable(onClick = onPlay) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colors.primary.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("♫", color = p.accentInk, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.width(12.dp))
+        YandexCoverBox(
+            track.artworkUrl,
+            Modifier.size(46.dp),
+            corner = 12.dp,
+            symbol = "♫",
+            symbolSize = 18.sp,
+        )
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 track.title,
@@ -682,10 +1678,34 @@ private fun YandexTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val duration = formatDuration(track.durationMs)
+            if (duration.isNotBlank()) {
+                Text(duration, style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.52f))
+            }
+        }
+        Box(
+            Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .clickable(enabled = !liking, role = Role.Button, onClick = onLike)
+                .semantics { contentDescription = if (liked) "Убрать из «Мне нравится»" else "Мне нравится" }
+                .testTag("yandexLike-${track.id.id}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (liked) "♥" else "♡",
+                color = if (liked) Color(0xffff5c8a) else p.muted,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
         }
         if (canPlay) {
-            TextButton(enabled = !busy && !resolving, onClick = onPlay) {
-                Text(if (resolving) "Загрузка…" else "Play", color = p.accentInk, fontWeight = FontWeight.SemiBold)
+            TextButton(enabled = enabled, onClick = onPlay) {
+                Text(
+                    if (resolving) "…" else "Play",
+                    color = if (enabled) p.accentInk else p.muted,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
