@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -43,6 +44,7 @@ data class WorkspaceAppearance(
 @Composable
 fun AppearanceHost(
     store: AppearanceStore? = null,
+    onLightChrome: ((Boolean) -> Unit)? = null,
     content: @Composable (openAppearance: () -> Unit) -> Unit,
 ) {
     var appearance by remember(store) {
@@ -51,6 +53,8 @@ fun AppearanceHost(
     var open by remember { mutableStateOf(false) }
     var notSaved by remember { mutableStateOf(false) }
     BeyGramTheme(appearance.mode, appearance.style) {
+        val light = workspacePalette.current.background.luminance() > 0.5f
+        LaunchedEffect(light, onLightChrome) { onLightChrome?.invoke(light) }
         content { open = true }
         if (open) AppearanceSettings(
             value = appearance,

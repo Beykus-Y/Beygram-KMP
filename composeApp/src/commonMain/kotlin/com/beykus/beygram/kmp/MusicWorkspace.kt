@@ -101,11 +101,12 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().workspaceChrome(WorkspaceChrome.Header).padding(horizontal=12.dp),
             verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            TextButton(onClick={ showMusic(!music) }, modifier=Modifier.weight(1f, fill=false)) {
-                Text(if(music) "Back to BeyGram" else "Music", color=p.accentInk)
+            Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterStart) {
+                TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music", color=p.accentInk) }
             }
-            Spacer(Modifier.weight(1f))
-            if(openAppearance != null) TextButton(onClick=openAppearance) { Text("Appearance", color=p.accentInk) }
+            if(openAppearance != null) Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterEnd) {
+                TextButton(onClick=openAppearance) { Text("Appearance", color=p.accentInk) }
+            }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             // Keep chat and its unsent draft composed while the screen is not placed or interactive.

@@ -76,6 +76,9 @@ assert_saved '1:Amoled:Material'
 tap "Light"
 assert_saved '1:Light:Material'
 capture native-appearance-material-light
+tap "Done"
+capture native-launcher-light-system-bars
+tap "Appearance"
 tap "Follow system"
 tap "Liquid Glass"
 assert_saved '1:System:LiquidGlass'

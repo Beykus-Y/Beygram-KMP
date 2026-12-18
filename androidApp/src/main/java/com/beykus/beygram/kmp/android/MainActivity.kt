@@ -1,6 +1,9 @@
 package com.beykus.beygram.kmp.android
 
 import android.os.Bundle
+import android.os.Build
+import android.view.View
+import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.beykus.beygram.kmp.App
@@ -26,7 +29,22 @@ class MainActivity : ComponentActivity() {
             override fun read(): String? = preferences.getString("workspace", null)
             override fun write(record: String) { preferences.edit().putString("workspace", record).apply() }
         }
-        setContent { App(client, rememberDocuments(this@MainActivity), appearance) }
+        val systemBars: (Boolean) -> Unit = ::setLightSystemBars
+        setContent { App(client, rememberDocuments(this@MainActivity), appearance, systemBars) }
     }
+    @Suppress("DEPRECATION")
+    private fun setLightSystemBars(light: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+        } else {
+            var mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) mask = mask or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val decor = window.decorView
+            decor.systemUiVisibility = (decor.systemUiVisibility and mask.inv()) or (if (light) mask else 0)
+        }
+    }
+
     companion object { private var gateway: TdGateway? = null }
 }

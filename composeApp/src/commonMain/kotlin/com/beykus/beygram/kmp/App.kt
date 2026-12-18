@@ -12,9 +12,14 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 
 @Composable
-fun App(gateway: Telegram, documentChooser: DocumentChooser? = null, appearanceStore: AppearanceStore? = null) {
+fun App(
+    gateway: Telegram,
+    documentChooser: DocumentChooser? = null,
+    appearanceStore: AppearanceStore? = null,
+    onLightChrome: ((Boolean) -> Unit)? = null,
+) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
-    AppearanceHost(appearanceStore) { openAppearance ->
+    AppearanceHost(appearanceStore, onLightChrome) { openAppearance ->
         key(gateway) {
             MusicFrame(login == LoginStep.Ready, openAppearance) { TelegramSurface(gateway, documentChooser, login) }
         }
