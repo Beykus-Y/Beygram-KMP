@@ -33,7 +33,8 @@ internal class WindowsVlcDeck private constructor(private val vlc:Vlc3, private 
     override suspend fun load(media:MusicMedia) {
         clear()
         try {
-            val inst=checkNotNull(vlc.libvlc_new(0,null)); instance=inst
+            val opts=StringArray(arrayOf("--ignore-config","--no-video","--quiet","--no-metadata-network-access"))
+            val inst=checkNotNull(vlc.libvlc_new(4,opts)); instance=inst
             val source=when(media) {
                 MusicMedia.Demo -> {
                     withContext(Dispatchers.IO) { generated=File.createTempFile("beygram-afterglow-", ".wav").also { it.writeBytes(afterglowWav()) } }
