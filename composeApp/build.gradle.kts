@@ -93,7 +93,10 @@ kotlin {
             if (audioNative != null) runtimeOnly("ws.schild:$audioNative:4.2.0")
         } }
         val desktopTest by getting
-        desktopTest.dependencies { implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0") }
+        desktopTest.dependencies {
+            implementation("org.jetbrains.compose.ui:ui-test-junit4:1.13.0")
+            implementation("io.ktor:ktor-client-mock:3.3.3")
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

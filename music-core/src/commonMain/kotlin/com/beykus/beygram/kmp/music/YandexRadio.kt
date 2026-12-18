@@ -224,6 +224,7 @@ class YandexRadio(
             durationMs = o.longOrNull("durationMs"),
             visibility = CatalogVisibility.UNKNOWN,
             albumId = albumId,
+            artworkUrl = parseYandexCover(o.textOrNull("coverUri") ?: album?.textOrNull("coverUri")),
         )
     }
 
