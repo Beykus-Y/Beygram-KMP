@@ -79,18 +79,6 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
-      - name: Prepare verified libVLC on this disposable test runner only
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'vlc-3.0.23.zip'
-          Invoke-WebRequest 'https://download.videolan.org/pub/videolan/vlc/3.0.23/win64/vlc-3.0.23-win64.zip' -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '992d19dbd0b8a7cde9167d2f7780b1ef6f92acc8a71acfa736101a21f35181e1') { throw 'Unexpected VideoLAN archive' }
-          $dest = Join-Path $env:ProgramFiles 'VideoLAN/VLC'
-          if (!(Test-Path (Join-Path $dest 'libvlc.dll'))) {
-            7z x $zip "-o$env:RUNNER_TEMP" -y | Out-Null
-            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
-            Move-Item (Join-Path $env:RUNNER_TEMP 'vlc-3.0.23') $dest
-          }
       - uses: actions/download-artifact@v4
         with: { name: original-hls-tone, path: '${{ runner.temp }}/audio-hls' }
       - name: Real Windows decode, pause/resume and shared app navigation

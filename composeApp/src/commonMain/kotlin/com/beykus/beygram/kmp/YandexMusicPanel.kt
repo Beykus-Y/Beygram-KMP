@@ -69,7 +69,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
         Text("Вход в Яндекс Музыку не настроен в этой сборке.", style = MaterialTheme.typography.subtitle1)
         Text(
             "Укажите OAUTH_CLIENT_ID и OAUTH_CLIENT_SECRET (а также MP3_SALT и SIGN_KEY) в окружении сборки или запуска. " +
-                "Ручной ввод токена убран: токены выдаёт только OAuth device flow и хранятся в памяти до выхода.",
+                "Токены выдаёт OAuth device flow и сохраняются локально на устройстве до выхода.",
             style = MaterialTheme.typography.body2,
         )
         return
@@ -77,8 +77,13 @@ internal fun YandexMusicPanel(session: MusicSession) {
 
     val scope = rememberCoroutineScope()
     val oauth = remember(transport) { YandexOAuth(transport) }
-    val tokensState = remember { mutableStateOf<YandexTokens?>(null) }
+    val tokenStore = rememberPlatformYandexTokensStore()
+    val tokensState = remember(tokenStore) { mutableStateOf(tokenStore.read()) }
     val tokens = tokensState.value
+    fun updateTokens(next: YandexTokens?) {
+        tokensState.value = next
+        tokenStore.write(next)
+    }
     val api = remember(transport, config) {
         YandexMusic(transport, config, { tokensState.value?.accessToken })
     }
@@ -108,11 +113,11 @@ internal fun YandexMusicPanel(session: MusicSession) {
         return try {
             when (val res = withTimeout(18_000) { oauth.refresh(config, refreshToken) }) {
                 is Lookup.Found -> {
-                    tokensState.value = res.value
+                    updateTokens(res.value)
                     true
                 }
                 Lookup.Unauthorized -> {
-                    tokensState.value = null
+                    updateTokens(null)
                     false
                 }
                 else -> false
@@ -296,7 +301,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
             }
             when (outcome) {
                 is YandexPollOutcome.Tokens -> {
-                    tokensState.value = outcome.tokens
+                    updateTokens(outcome.tokens)
                     results = emptyList()
                     note = ""
                     waveTracks = emptyList()
@@ -386,7 +391,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
             TextButton(
                 enabled = !searchBusy && !waveBusy && resolving == null,
                 onClick = {
-                    tokensState.value = null
+                    updateTokens(null)
                     pending = null
                     authNote = ""
                     query = ""
@@ -433,8 +438,7 @@ internal fun YandexMusicPanel(session: MusicSession) {
 
         if (!session.streamSupported) {
             Text(
-                "Воспроизведение потоков пока не поддерживается этим аудио-бэкендом. " +
-                    "На Android MediaPlayer играет HTTP MP3; на desktop стриминг включится после мержа desktop audio backend.",
+                "Воспроизведение потоков не поддерживается этим аудио-бэкендом.",
                 style = MaterialTheme.typography.caption,
             )
         }

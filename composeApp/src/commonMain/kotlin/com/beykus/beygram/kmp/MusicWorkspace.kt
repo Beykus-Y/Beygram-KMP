@@ -87,16 +87,26 @@ internal class MusicSession(private val deck: MusicDeck?, private val scope: Cor
 }
 private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (sec/60).toString()+":"+(sec%60).toString().padStart(2,'0') }
 
-@Composable internal fun MusicFrame(sessionKey: Any?, openAppearance: (() -> Unit)? = null, content: @Composable () -> Unit) {
+@Composable internal fun MusicFrame(
+    sessionKey: Any?,
+    openAppearance: (() -> Unit)? = null,
+    openSettings: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
     val base=if(c.background.luminance() < 0.5f) darkColors() else lightColors()
     MaterialTheme(colors=base.copy(primary=c.primary, onPrimary=c.onPrimary, secondary=c.primary,
         background=c.background, onBackground=c.onBackground,surface=c.surface,onSurface=c.onSurface)) {
-        Surface(color=c.background, contentColor=c.onBackground) { MusicFrameContent(sessionKey,openAppearance,content) }
+        Surface(color=c.background, contentColor=c.onBackground) { MusicFrameContent(sessionKey,openAppearance,openSettings,content) }
     }
 }
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun MusicFrameContent(sessionKey: Any?, openAppearance: (() -> Unit)?, content: @Composable () -> Unit) {
+@Composable private fun MusicFrameContent(
+    sessionKey: Any?,
+    openAppearance: (() -> Unit)?,
+    openSettings: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
     val p=workspaceColors()
     val deck=rememberMusicDeck()
     val scope=rememberCoroutineScope()
@@ -113,8 +123,11 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterStart) {
                 TextButton(onClick={ showMusic(!music) }) { Text(if(music) "Back to BeyGram" else "Music", color=p.accentInk) }
             }
-            if(openAppearance != null) Box(Modifier.weight(1f), contentAlignment=androidx.compose.ui.Alignment.CenterEnd) {
-                TextButton(onClick=openAppearance) { Text("Appearance", color=p.accentInk) }
+            if (openSettings != null || openAppearance != null) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
+                    if (openSettings != null) TextButton(onClick = openSettings) { Text("Settings", color = p.accentInk) }
+                    if (openAppearance != null) TextButton(onClick = openAppearance) { Text("Appearance", color = p.accentInk) }
+                }
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {

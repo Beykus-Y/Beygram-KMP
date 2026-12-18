@@ -95,7 +95,7 @@ class TdGateway internal constructor(
             val rev = mediaRevision.updateAndGet { it + 1 }
             chatMediaRevisions.update { it + (chat.id to rev) }
             issuedMedia.update { refs -> refs.filterNot { it.chatId == chat.id }.toSet() }
-            downloads.disallow(chat.id)
+            lifetime.launch { downloads.disallow(chat.id) }
         }
     }
     private val notificationsController = TdNotificationsController(td, lifetime, ::rememberChat) {

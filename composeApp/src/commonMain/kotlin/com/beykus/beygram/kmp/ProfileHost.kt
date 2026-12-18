@@ -1,0 +1,112 @@
+package com.beykus.beygram.kmp
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.profiles.ProfileGateway
+import com.beykus.beygram.kmp.ui.profile.ProfileScreen
+import com.beykus.beygram.kmp.ui.profile.UiProfile
+import com.beykus.beygram.kmp.ui.profile.UiSharedMediaTab
+import com.beykus.beygram.kmp.ui.profile.UiSharedMediaTabState
+import com.beykus.beygram.kmp.ui.workspaceColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun ProfileWorkspaceScreen(
+    gateway: ProfileGateway,
+    chatId: Long,
+    onBack: () -> Unit,
+    onOpenMessage: (chatId: Long, messageId: Long) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier,
+) {
+    val p = workspaceColors()
+    val scheme = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var profile by remember(chatId) { mutableStateOf<UiProfile?>(null) }
+    var loadingProfile by remember(chatId) { mutableStateOf(true) }
+    var profileError by remember(chatId) { mutableStateOf<String?>(null) }
+    var selectedTab by remember(chatId) { mutableStateOf(UiSharedMediaTab.Media) }
+    val tabStates = remember(chatId) { mutableStateMapOf<UiSharedMediaTab, UiSharedMediaTabState>() }
+    val tabCursors = remember(chatId) { mutableStateMapOf<UiSharedMediaTab, Long>() }
+
+    suspend fun loadTabPage(tab: UiSharedMediaTab, reset: Boolean) {
+        val current = if (reset) UiSharedMediaTabState(loading = true) else (tabStates[tab] ?: UiSharedMediaTabState()).copy(loadingMore = true, error = null)
+        tabStates[tab] = current
+        val cursor = if (reset) 0L else (tabCursors[tab] ?: 0L)
+        try {
+            val page = gateway.sharedMedia(chatId, tab.toSharedMediaKind(), fromMessageId = cursor, limit = 30)
+            tabCursors[tab] = page.nextFromMessageId
+            val base = if (reset) UiSharedMediaTabState() else (tabStates[tab] ?: UiSharedMediaTabState())
+            tabStates[tab] = page.appendTo(base)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            tabStates[tab] = current.copy(loading = false, loadingMore = false, error = "Failed to load shared media")
+        }
+    }
+
+    LaunchedEffect(gateway, chatId) {
+        loadingProfile = true
+        profileError = null
+        try {
+            val info = gateway.chatProfile(chatId)
+            val counts = runCatching { gateway.sharedMediaCounts(chatId).toUiCounts() }.getOrDefault(emptyMap())
+            profile = info.toUiProfile().copy(counts = counts)
+            loadingProfile = false
+            loadTabPage(selectedTab, reset = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            loadingProfile = false
+            profileError = "Could not load profile."
+        }
+    }
+
+    val loaded = profile
+    if (loaded == null) {
+        Column(modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("Back", color = p.accentInk) }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                when {
+                    loadingProfile -> CircularProgressIndicator(color = scheme.primary)
+                    profileError != null -> Text(profileError!!, color = scheme.error)
+                }
+            }
+        }
+        return
+    }
+
+    ProfileScreen(
+        profile = loaded,
+        selectedTab = selectedTab,
+        tabState = tabStates[selectedTab] ?: UiSharedMediaTabState(),
+        onBack = onBack,
+        onTabSelected = { tab ->
+            selectedTab = tab
+            val existing = tabStates[tab]
+            if (existing == null || (existing.items.isEmpty() && !existing.loading && existing.error == null)) {
+                scope.launch { loadTabPage(tab, reset = true) }
+            }
+        },
+        onLoadMore = {
+            val st = tabStates[selectedTab] ?: UiSharedMediaTabState()
+            if (!st.loading && !st.loadingMore && (st.hasMore || st.error != null)) {
+                scope.launch { loadTabPage(selectedTab, reset = st.items.isEmpty()) }
+            }
+        },
+        onItemClick = { item ->
+            onOpenMessage(chatId, item.messageId)
+            onBack()
+        },
+        modifier = modifier,
+    )
+}

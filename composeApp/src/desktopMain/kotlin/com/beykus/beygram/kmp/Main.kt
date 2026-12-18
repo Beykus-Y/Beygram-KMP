@@ -38,7 +38,18 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
                 CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides !smoke) {
-                    App(gateway, if (smoke) null else DesktopDocuments, appearance)
+                    App(
+                        gateway = gateway,
+                        documentChooser = if (smoke) null else DesktopDocuments,
+                        appearanceStore = appearance,
+                        enableNotifications = !smoke,
+                        onOpenWindow = {
+                            window.isVisible = true
+                            window.toFront()
+                            window.requestFocus()
+                        },
+                        onExitApplication = ::exitApplication,
+                    )
                 }
                 if (smoke) LaunchedEffect(Unit) {
                     val version = withTimeout(30_000) { gateway.start() }

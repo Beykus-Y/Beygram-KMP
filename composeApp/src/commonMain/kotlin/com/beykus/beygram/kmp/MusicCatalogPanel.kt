@@ -65,7 +65,7 @@ private fun Lookup<*>.description() = when(this) {
             lines=""; lyricsFor=null;note=if(res is Lookup.Found && results.isEmpty()) "No tracks found." else res.description()
         }
     }) { Text(if(busy) "Working…" else "Search") }
-    if(provider==Provider.SOUNDCLOUD && !session.streamSupported) Text("Stream playback is not supported by this device backend. Local PCM WAV files are supported on desktop.",style=MaterialTheme.typography.caption)
+    if(provider==Provider.SOUNDCLOUD && !session.streamSupported) Text("Stream playback is not supported by this device backend.",style=MaterialTheme.typography.caption)
     for(track in results) key(track.id) {
         Column(Modifier.fillMaxWidth().padding(vertical=4.dp)) {
             Text(track.title,style=MaterialTheme.typography.subtitle1)

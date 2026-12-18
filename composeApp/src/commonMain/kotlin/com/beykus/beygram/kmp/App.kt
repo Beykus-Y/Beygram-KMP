@@ -1,15 +1,34 @@
 package com.beykus.beygram.kmp
 
-import com.beykus.beygram.kmp.ui.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.folders.ChatFoldersGateway
+import com.beykus.beygram.kmp.folders.FoldersWorkspaceStrip
+import com.beykus.beygram.kmp.notifications.NotificationPresentation
+import com.beykus.beygram.kmp.notifications.NotificationPreferences
+import com.beykus.beygram.kmp.notifications.NotificationsController
+import com.beykus.beygram.kmp.notifications.NotificationsWorkspaceHost
+import com.beykus.beygram.kmp.search.GlobalSearchChatItem
+import com.beykus.beygram.kmp.search.GlobalSearchGateway
+import com.beykus.beygram.kmp.search.GlobalSearchSessionState
+import com.beykus.beygram.kmp.search.GlobalSearchWorkspaceHost
+import com.beykus.beygram.kmp.stickers.RichChatMediaSlot
+import com.beykus.beygram.kmp.stickers.RichMediaMessage
+import com.beykus.beygram.kmp.stickers.StickerAndVideoNoteGateway
+import com.beykus.beygram.kmp.stickers.rawMediaLoader
+import com.beykus.beygram.kmp.ui.*
+import com.beykus.beygram.kmp.ui.interactions.*
+import com.beykus.beygram.kmp.ui.stickers.LocalRawMediaLoader
+import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
+import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderWorkspaceBar
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -21,15 +40,49 @@ fun App(
     documentChooser: DocumentChooser? = null,
     appearanceStore: AppearanceStore? = null,
     onLightChrome: ((Boolean, Int) -> Unit)? = null,
+    enableNotifications: Boolean = true,
+    onOpenWindow: () -> Unit = {},
+    onExitApplication: () -> Unit = {},
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
+    var settingsOpen by remember(gateway) { mutableStateOf(false) }
+    var notificationPreferences by remember(gateway) { mutableStateOf(NotificationPreferences()) }
+
+    if (enableNotifications && gateway is NotificationsController) {
+        NotificationsWorkspaceHost(
+            controller = gateway,
+            authorized = login == LoginStep.Ready,
+            mediaGateway = gateway as? ChatMediaGateway,
+            preferences = notificationPreferences,
+            onOpenWindow = onOpenWindow,
+            onExitApplication = onExitApplication,
+        )
+    }
+
     AppearanceHost(appearanceStore, onLightChrome) { openAppearance ->
         key(gateway) {
-            MusicFrame(login == LoginStep.Ready, openAppearance) { TelegramSurface(gateway, documentChooser, login) }
+            MusicFrame(
+                sessionKey = login == LoginStep.Ready,
+                openAppearance = openAppearance,
+                openSettings = if (login == LoginStep.Ready) ({ settingsOpen = true }) else null,
+            ) {
+                TelegramSurface(gateway, documentChooser, login)
+            }
+            if (settingsOpen && login == LoginStep.Ready) {
+                WorkspaceSettingsDialog(
+                    gateway = gateway,
+                    notificationPreferences = notificationPreferences,
+                    onNotificationPreferencesChange = { notificationPreferences = it },
+                    openAppearance = openAppearance,
+                    onDismiss = { settingsOpen = false },
+                )
+            }
         }
     }
 }
-@Composable private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?, login: LoginStep) {
+
+@Composable
+private fun TelegramSurface(gateway: Telegram, documentChooser: DocumentChooser?, login: LoginStep) {
     var nativeVersion by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatRow?>(null) }
     var rows by remember { mutableStateOf(emptyList<ChatRow>()) }
@@ -45,6 +98,18 @@ fun App(
     var canPage by remember(selected?.id) { mutableStateOf(false) }
     var pageError by remember(selected?.id) { mutableStateOf(false) }
     var readThrough by remember(selected?.id) { mutableStateOf<Long?>(null) }
+
+    var searchOpen by remember(gateway) { mutableStateOf(false) }
+    val searchSession = remember(gateway) { GlobalSearchSessionState() }
+    var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
+
+    var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
+    var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
+    var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
+    var draftOverride by remember(selected?.id) { mutableStateOf<Pair<Long, String>?>(null) }
+    var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
+    var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
+
     fun operation(job: suspend () -> Unit) {
         if (busy) return
         busy = true; error = ""
@@ -55,12 +120,14 @@ fun App(
             finally { busy = false }
         }
     }
+
     val allowEmbeddedIdentity = AllowEmbeddedTelegramIdentity.current
     val appIdentity = remember(allowEmbeddedIdentity) {
         if (allowEmbeddedIdentity) embeddedTelegramIdentity() else null
     }
     var triedIdentity by remember(gateway) { mutableStateOf(false) }
     var applyingIdentity by remember(gateway) { mutableStateOf(false) }
+
     LaunchedEffect(gateway, login) {
         if (login != LoginStep.AppKeys || appIdentity == null || triedIdentity) return@LaunchedEffect
         applyingIdentity = true
@@ -80,15 +147,26 @@ fun App(
             applyingIdentity = false
         }
     }
+
     LaunchedEffect(gateway) {
         try { nativeVersion = gateway.start() }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = "Unable to start TDLib." }
     }
+
+    LaunchedEffect(gateway, login, selected?.id) {
+        (gateway as? NotificationsController)?.updatePresentation(
+            NotificationPresentation(
+                foreground = login == LoginStep.Ready,
+                openedChats = setOfNotNull(selected?.id),
+            ),
+        )
+    }
+
     LaunchedEffect(gateway, login, selected?.id) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (login != LoginStep.Ready) return@LaunchedEffect
-        gateway.removedTimelineRows.collect { (id,removed) ->
+        gateway.removedTimelineRows.collect { (id, removed) ->
             if (id == chatId && visibleTimeline === timeline) {
                 timeline.remove(removed)
                 messages = timeline.rows
@@ -96,20 +174,21 @@ fun App(
             }
         }
     }
+
     LaunchedEffect(gateway, login, selected?.id) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (login != LoginStep.Ready) return@LaunchedEffect
-        gateway.changedTimelineRows.collect { (id,message,contentRevision) ->
+        gateway.changedTimelineRows.collect { (id, message, contentRevision) ->
             if (id == chatId && visibleTimeline === timeline) {
-                val revision = timeline.beginEdit(message,contentRevision)
+                val revision = timeline.beginEdit(message, contentRevision)
                 if (revision != null) {
                     messages = timeline.rows
                     launch {
-                        val updated = try { gateway.timelineRow(id,message) }
+                        val updated = try { gateway.timelineRow(id, message) }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { null }
                         if (visibleTimeline === timeline) {
-                            timeline.completeEdit(message,revision,updated)
+                            timeline.completeEdit(message, revision, updated)
                             messages = timeline.rows
                             canPage = gateway.supportsOlderHistory && timeline.olderAnchor() != null
                         }
@@ -118,13 +197,20 @@ fun App(
             }
         }
     }
+
     LaunchedEffect(gateway, login, selected, reload) {
-        if (login != LoginStep.Ready) { messages = emptyList(); rows = emptyList(); selected = null; return@LaunchedEffect }
+        if (login != LoginStep.Ready) {
+            messages = emptyList(); rows = emptyList(); selected = null
+            searchOpen = false; profileChatId = null
+            return@LaunchedEffect
+        }
         val current = selected
         loading = true
         try {
-            if (current == null) { rows = gateway.chats(); loading = false }
-            else {
+            if (current == null) {
+                rows = gateway.chats()
+                loading = false
+            } else {
                 gateway.open(current.id)
                 try {
                     gateway.observeHistory(current.id).collect {
@@ -139,79 +225,354 @@ fun App(
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { loading = false; error = "Could not load this view. Tap Refresh to retry." }
     }
+
+    val tdGateway = gateway as? TdGateway
+    val interactions = remember(tdGateway) { tdGateway?.messageInteractions() }
+    val richGateway = gateway as? StickerAndVideoNoteGateway
+
+    LaunchedEffect(richGateway, selected?.id, messages) {
+        val chatId = selected?.id ?: return@LaunchedEffect
+        if (richGateway == null || login != LoginStep.Ready) return@LaunchedEffect
+        val loaded = runCatching { richGateway.richMediaHistory(chatId, maxOf(50, messages.size)) }.getOrNull()
+        if (loaded != null && selected?.id == chatId) {
+            richMediaById = loaded.associateBy { it.id }
+        }
+    }
+
+    LaunchedEffect(interactions, selected?.id, messages) {
+        val chatId = selected?.id ?: return@LaunchedEffect
+        if (interactions == null || login != LoginStep.Ready) return@LaunchedEffect
+        val recentIds = messages.takeLast(30).map { it.id }.filter { it > 0L }
+        val loaded = buildMap<Long, List<UiReaction>> {
+            for (msgId in recentIds) {
+                val list = runCatching { interactions.reactions(chatId, msgId) }.getOrNull() ?: continue
+                if (list.isNotEmpty()) {
+                    put(msgId, list.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId) })
+                }
+            }
+        }
+        if (selected?.id == chatId) reactionsByMessage = loaded
+    }
+
     if (login == LoginStep.Ready) {
         val chat = selected
-        run {
-            Column(Modifier.fillMaxSize()) {
-                if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
-                val workspace: @Composable ((() -> Unit)?) -> Unit = { attach ->
-                    val chatMedia = remember(gateway) { mediaLoader(gateway) }
-                    ChatVoiceScope(gateway, chat?.id) {
-                        CompositionLocalProvider(LocalChatMediaLoader provides chatMedia) {
-                            ChatWorkspace(
-                                state = ChatWorkspaceState(
-                                    chats = rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) },
-                                    selectedChatId = chat?.id,
-                                    messages = messages.map { row ->
-                                        UiMessage(row.id, row.body, row.outgoing, status = when (row.status) {
-                                            TextStatus.Sent -> UiMessageStatus.Sent
-                                            TextStatus.Pending -> UiMessageStatus.Pending
-                                            TextStatus.Failed -> UiMessageStatus.Failed
-                                        }, media = row.media?.workspaceMedia(), timeLabel = chatTime(row.sentAtEpochSeconds),
-                                            read = row.outgoing && row.status == TextStatus.Sent && row.id > 0 &&
-                                                readThrough?.let { row.id <= it } == true)
-                                    },
-                                    sendEnabled = !loading, loading = loading, errorText = error.takeIf { it.isNotEmpty() },
-                                    canLoadOlder = canPage, loadingOlder = paging, paginationError = pageError,
-                                ),
-                                actions = ChatWorkspaceActions(
-                                    openChat = { id ->
-                                        val target = rows.firstOrNull { it.id == id }
-                                        if (target != null && target.id != selected?.id) {
-                                            error = ""; messages = emptyList(); selected = target
-                                        }
-                                    },
-                                    closeChat = { error = ""; selected = null; messages = emptyList() },
-                                    sendMessage = { id, body ->
-                                        check(id == selected?.id)
-                                        gateway.send(id, body)
-                                        if (id == selected?.id) reload++
-                                    },
-                                    attachDocument = attach,
-                                    loadOlder = {
-                                        val before = timeline.olderAnchor()
-                                        if (!paging && chat != null && before != null) {
-                                            paging = true; pageError = false
-                                            scope.launch {
-                                                try {
-                                                    val older = gateway.olderHistoryPage(chat.id,before)
-                                                    if (selected?.id == chat.id && visibleTimeline === timeline) {
-                                                        pageError = !timeline.prepend(before,older); messages = timeline.rows
-                                                        canPage = timeline.olderAnchor() != null
-                                                    }
-                                                } catch (e: CancellationException) { throw e }
-                                                catch (_: Exception) { pageError = true }
-                                                finally { paging = false }
+        val foldersGateway = gateway as? ChatFoldersGateway
+        val folderChats = foldersGateway?.activeChats?.collectAsState()?.value.orEmpty()
+        val folderSnapshot = foldersGateway?.chatFolders?.collectAsState()?.value
+        val displayChats = remember(rows, folderChats, folderSnapshot) {
+            if (folderSnapshot?.initialized == true && folderChats.isNotEmpty()) {
+                folderChats.map { UiChat(it.id, it.title, it.lastMessage, it.unreadCount, it.avatar?.workspaceRef()) }
+            } else {
+                rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
+            }
+        }
+        val chatMedia = remember(gateway) { mediaLoader(gateway) }
+        val rawLoader = remember(richGateway) { richGateway?.let(::rawMediaLoader) }
+        val clipboard = LocalClipboardManager.current
+
+        Column(Modifier.fillMaxSize()) {
+            if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Refresh") }
+
+            val openProfileId = profileChatId
+            if (tdGateway != null && openProfileId != null) {
+                CompositionLocalProvider(LocalChatMediaLoader provides chatMedia) {
+                    ProfileWorkspaceScreen(
+                        gateway = tdGateway.profiles(),
+                        chatId = openProfileId,
+                        onBack = { profileChatId = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                return@Column
+            }
+
+            val chooseAttachment = if (chat != null && documentChooser != null) {
+                rememberAttachmentActions(chat.id, documentChooser) { document ->
+                    check(chat.id == selected?.id)
+                    gateway.sendDocument(chat.id, document)
+                    if (chat.id == selected?.id) reload++
+                }
+            } else null
+
+            val searchGateway = gateway as? GlobalSearchGateway
+            val voiceGateway = gateway as? VoiceRecorderGateway
+
+            suspend fun refreshMessageReactions(chatId: Long, messageId: Long) {
+                if (interactions == null) return
+                val updated = runCatching { interactions.reactions(chatId, messageId) }.getOrNull() ?: return
+                reactionsByMessage = reactionsByMessage + (
+                    messageId to updated.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId) }
+                    )
+            }
+
+            val hooks = ChatWorkspaceHooks(
+                chatListHeaderTrailing = if (searchGateway != null) {
+                    {
+                        TextButton(onClick = { searchOpen = true }) { Text("Search") }
+                    }
+                } else null,
+                folderTabsSlot = if (foldersGateway != null) {
+                    {
+                        FoldersWorkspaceStrip(gateway = foldersGateway)
+                    }
+                } else null,
+                chatListOverride = if (searchGateway != null && searchOpen) {
+                    { listModifier ->
+                        val recent = remember(displayChats, rows, folderChats) {
+                            if (folderChats.isNotEmpty()) {
+                                folderChats.map {
+                                    GlobalSearchChatItem(
+                                        id = it.id,
+                                        title = it.title,
+                                        avatar = it.avatar,
+                                        isGroup = it.isGroup,
+                                        isChannel = it.isChannel,
+                                    )
+                                }
+                            } else {
+                                rows.map { GlobalSearchChatItem(id = it.id, title = it.title, avatar = it.avatar) }
+                            }
+                        }
+                        GlobalSearchWorkspaceHost(
+                            gateway = searchGateway,
+                            modifier = listModifier,
+                            session = searchSession,
+                            recentChats = recent,
+                            onOpenChat = { item ->
+                                selected = ChatRow(item.id, item.title, item.avatar)
+                                searchOpen = false
+                            },
+                            onOpenPublicChat = { item ->
+                                selected = ChatRow(item.id, item.title, item.avatar)
+                                searchOpen = false
+                            },
+                            onOpenMessage = { chatId, _ ->
+                                val match = rows.firstOrNull { it.id == chatId }
+                                    ?: folderChats.firstOrNull { it.id == chatId }?.let { ChatRow(it.id, it.title, it.avatar) }
+                                    ?: ChatRow(chatId, "Chat #$chatId")
+                                selected = match
+                                searchOpen = false
+                            },
+                            onClose = { searchOpen = false },
+                        )
+                    }
+                } else null,
+                onOpenProfile = if (tdGateway != null) ({ id -> profileChatId = id }) else null,
+                messageBubbleDecorator = if (interactions != null && chat != null) {
+                    { msg, content ->
+                        val activeReactions = reactionsByMessage[msg.id].orEmpty()
+                        MessageContextMenuAnchor(
+                            canReply = !msg.deleted && msg.id > 0L,
+                            canCopy = msg.text.isNotBlank(),
+                            canEdit = msg.outgoing && !msg.deleted && msg.id > 0L && msg.text.isNotBlank(),
+                            canForward = !msg.deleted && msg.id > 0L,
+                            canDelete = !msg.deleted && msg.id > 0L,
+                            onAction = { action ->
+                                when (action) {
+                                    UiMessageAction.Reply -> scope.launch {
+                                        val preview = runCatching { interactions.replyPreview(chat.id, msg.id) }.getOrNull()
+                                        editTarget = null
+                                        replyTarget = msg.id to UiReplyPreview(
+                                            title = preview?.senderName?.ifBlank { chat.title } ?: chat.title,
+                                            text = preview?.text?.ifBlank { msg.text } ?: msg.text,
+                                            isEdit = false,
+                                        )
+                                    }
+                                    UiMessageAction.Copy -> scope.launch {
+                                        val copied = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
+                                            ?.ifBlank { msg.text } ?: msg.text
+                                        if (copied.isNotBlank()) clipboard.setText(AnnotatedString(copied))
+                                    }
+                                    UiMessageAction.Edit -> {
+                                        replyTarget = null
+                                        editTarget = msg.id to UiReplyPreview("Editing", msg.text, isEdit = true)
+                                        draftOverride = chat.id to msg.text
+                                    }
+                                    UiMessageAction.Forward -> {
+                                        forwardMessageId = msg.id
+                                    }
+                                    UiMessageAction.Delete -> scope.launch {
+                                        runCatching { interactions.deleteMessage(chat.id, msg.id, forEveryone = true) }
+                                            .onSuccess { reload++ }
+                                            .onFailure { error = "Could not delete message." }
+                                    }
+                                }
+                            },
+                            onReaction = { emoji ->
+                                scope.launch {
+                                    val chosen = activeReactions.any { it.emoji == emoji && it.chosen }
+                                    runCatching {
+                                        if (chosen) interactions.removeReaction(chat.id, msg.id, emoji)
+                                        else interactions.addReaction(chat.id, msg.id, emoji)
+                                    }
+                                    refreshMessageReactions(chat.id, msg.id)
+                                }
+                            },
+                            content = content,
+                        )
+                    }
+                } else null,
+                messageCustomMedia = if (richGateway != null) {
+                    { msg ->
+                        val rich = richMediaById[msg.id]
+                        if (rich != null && (rich.sticker != null || rich.videoNote != null)) {
+                            RichChatMediaSlot(rich)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } else null,
+                messageFooterSlot = if (interactions != null && chat != null) {
+                    { msg ->
+                        val reactions = msg.reactions
+                        if (reactions.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            MessageReactionBar(
+                                reactions = reactions,
+                                onReactionClick = { reaction ->
+                                    if (reaction.emoji.isNotBlank()) {
+                                        scope.launch {
+                                            runCatching {
+                                                if (reaction.chosen) interactions.removeReaction(chat.id, msg.id, reaction.emoji)
+                                                else interactions.addReaction(chat.id, msg.id, reaction.emoji)
                                             }
+                                            refreshMessageReactions(chat.id, msg.id)
                                         }
-                                    },
-                                ),
+                                    }
+                                },
                             )
                         }
                     }
-                }
-                val chooseAttachment = if (chat != null && documentChooser != null) {
-                    rememberAttachmentActions(chat.id,documentChooser) { document ->
-                        check(chat.id == selected?.id)
-                        gateway.sendDocument(chat.id, document)
-                        if (chat.id == selected?.id) reload++
+                } else null,
+                composerTopSlot = {
+                    val activeBar = editTarget?.second ?: replyTarget?.second
+                    MessageReplyEditBar(
+                        preview = activeBar,
+                        onCancel = {
+                            replyTarget = null
+                            editTarget = null
+                        },
+                    )
+                },
+                voiceRecorderSlot = if (voiceGateway != null && chat != null) {
+                    {
+                        VoiceRecorderWorkspaceBar(
+                            chatId = chat.id,
+                            gateway = voiceGateway,
+                            enabled = !loading,
+                            onSent = { reload++ },
+                        )
                     }
-                } else null
-                workspace(chooseAttachment)
+                } else null,
+                draftOverride = draftOverride,
+                onConsumeDraftOverride = { draftOverride = null },
+            )
+
+            ChatVoiceScope(gateway, chat?.id) {
+                CompositionLocalProvider(
+                    LocalChatMediaLoader provides chatMedia,
+                    LocalRawMediaLoader provides rawLoader,
+                ) {
+                    ChatWorkspace(
+                        state = ChatWorkspaceState(
+                            chats = displayChats,
+                            selectedChatId = chat?.id,
+                            messages = messages.map { row ->
+                                UiMessage(
+                                    id = row.id,
+                                    text = row.body,
+                                    outgoing = row.outgoing,
+                                    status = when (row.status) {
+                                        TextStatus.Sent -> UiMessageStatus.Sent
+                                        TextStatus.Pending -> UiMessageStatus.Pending
+                                        TextStatus.Failed -> UiMessageStatus.Failed
+                                    },
+                                    media = row.media?.workspaceMedia(),
+                                    timeLabel = chatTime(row.sentAtEpochSeconds),
+                                    read = row.outgoing && row.status == TextStatus.Sent && row.id > 0 &&
+                                        readThrough?.let { row.id <= it } == true,
+                                    deleted = row.deleted,
+                                    edited = row.edited,
+                                    originalText = row.originalBody,
+                                    reactions = reactionsByMessage[row.id].orEmpty(),
+                                )
+                            },
+                            sendEnabled = !loading,
+                            loading = loading,
+                            errorText = error.takeIf { it.isNotEmpty() },
+                            canLoadOlder = canPage,
+                            loadingOlder = paging,
+                            paginationError = pageError,
+                        ),
+                        actions = ChatWorkspaceActions(
+                            openChat = { id ->
+                                val target = rows.firstOrNull { it.id == id }
+                                    ?: folderChats.firstOrNull { it.id == id }?.let { ChatRow(it.id, it.title, it.avatar) }
+                                if (target != null && target.id != selected?.id) {
+                                    error = ""; messages = emptyList(); selected = target
+                                }
+                            },
+                            closeChat = { error = ""; selected = null; messages = emptyList() },
+                            sendMessage = { id, body ->
+                                check(id == selected?.id)
+                                val currentEdit = editTarget
+                                val currentReply = replyTarget
+                                when {
+                                    interactions != null && currentEdit != null -> {
+                                        interactions.editMessage(id, currentEdit.first, body)
+                                        editTarget = null
+                                    }
+                                    interactions != null && currentReply != null -> {
+                                        interactions.sendReply(id, currentReply.first, body)
+                                        replyTarget = null
+                                    }
+                                    else -> gateway.send(id, body)
+                                }
+                                if (id == selected?.id) reload++
+                            },
+                            attachDocument = chooseAttachment,
+                            loadOlder = {
+                                val before = timeline.olderAnchor()
+                                if (!paging && chat != null && before != null) {
+                                    paging = true; pageError = false
+                                    scope.launch {
+                                        try {
+                                            val older = gateway.olderHistoryPage(chat.id, before)
+                                            if (selected?.id == chat.id && visibleTimeline === timeline) {
+                                                pageError = !timeline.prepend(before, older); messages = timeline.rows
+                                                canPage = timeline.olderAnchor() != null
+                                            }
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (_: Exception) { pageError = true }
+                                        finally { paging = false }
+                                    }
+                                }
+                            },
+                        ),
+                        hooks = hooks,
+                    )
+
+                    val msgToForward = forwardMessageId
+                    if (interactions != null && chat != null && msgToForward != null) {
+                        ForwardChatDialog(
+                            targets = displayChats.map { UiForwardTarget(it.id, it.title, avatar = it.avatar) },
+                            onForward = { targetChatId ->
+                                forwardMessageId = null
+                                scope.launch {
+                                    runCatching { interactions.forwardMessage(chat.id, msgToForward, targetChatId) }
+                                        .onFailure { error = "Could not forward message." }
+                                }
+                            },
+                            onDismiss = { forwardMessageId = null },
+                        )
+                    }
+                }
             }
         }
         return
     }
+
     run {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -243,7 +604,6 @@ fun App(
                             onClick = { operation { if (login == LoginStep.AppKeys) gateway.configure(field.toInt(), hash)
                                 else gateway.authenticate(login, field) } }) { Text("Continue") }
                     } else Text(label)
-
                 }
             }
         }

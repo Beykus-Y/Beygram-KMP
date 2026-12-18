@@ -32,13 +32,24 @@ data class ChatLabels(val chats:String, val back:String, val select:String, val 
 }
 
 @Composable
-fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifier:Modifier=Modifier,
-                  labels:ChatLabels=ChatLabels.English) {
+fun ChatWorkspace(
+    state: ChatWorkspaceState,
+    actions: ChatWorkspaceActions,
+    modifier: Modifier = Modifier,
+    labels: ChatLabels = ChatLabels.English,
+    hooks: ChatWorkspaceHooks = ChatWorkspaceHooks(),
+) {
     val p = workspacePalette.current
     val drafts = remember { mutableStateMapOf<Long,String>() }
     val pending = remember { mutableStateMapOf<Long,Boolean>() }
     val failed = remember { mutableStateMapOf<Long,Boolean>() }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(hooks.draftOverride) {
+        val override = hooks.draftOverride ?: return@LaunchedEffect
+        drafts[override.first] = override.second
+        failed.remove(override.first)
+        hooks.onConsumeDraftOverride?.invoke()
+    }
     BoxWithConstraints(modifier.fillMaxSize().background(p.background)) {
         val split = isTwoPane(maxWidth.value)
         val rail = (maxWidth * 0.34f).coerceIn(260.dp,396.dp)
@@ -47,14 +58,17 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
                 .semantics { liveRegion = LiveRegionMode.Polite }, color=MaterialTheme.colorScheme.error) }
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 if (split || state.selectedChatId == null) {
-                    ChatList(state, actions.openChat, labels, if (split) Modifier.width(rail) else Modifier.fillMaxWidth())
+                    val listModifier = if (split) Modifier.width(rail) else Modifier.fillMaxWidth()
+                    val override = hooks.chatListOverride
+                    if (override != null) override(listModifier)
+                    else ChatList(state, actions.openChat, labels, listModifier, hooks)
                 }
                 if (split) Spacer(Modifier.fillMaxHeight().width(1.dp).background(p.line))
                 val id = state.selectedChatId
                 if (id != null) key(id) {
                     val draft = drafts[id].orEmpty()
                     val enabled = state.sendEnabled && pending[id] != true
-                    ThreadPane(id, state, labels, !split, draft, enabled, failed[id] == true,
+                    ThreadPane(id, state, labels, !split, draft, enabled, failed[id] == true, hooks,
                         { drafts[id] = it; failed.remove(id) }, actions.closeChat, actions.attachDocument, actions.loadOlder) {
                         if (canSubmit(draft, enabled) && pending[id] != true) {
                             pending[id] = true
@@ -85,11 +99,29 @@ fun ChatWorkspace(state:ChatWorkspaceState, actions:ChatWorkspaceActions, modifi
 }
 
 @Composable
-private fun ChatList(state:ChatWorkspaceState, open:(Long)->Unit, labels:ChatLabels, modifier:Modifier) {
+private fun ChatList(
+    state: ChatWorkspaceState,
+    open: (Long) -> Unit,
+    labels: ChatLabels,
+    modifier: Modifier,
+    hooks: ChatWorkspaceHooks,
+) {
     val p=workspacePalette.current
     Column(modifier.fillMaxHeight().background(p.surface)) {
-        Text(labels.chats, Modifier.fillMaxWidth().workspaceBar().padding(horizontal=20.dp,vertical=16.dp),
-            style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,color=p.text)
+        Row(
+            Modifier.fillMaxWidth().workspaceBar().padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                labels.chats,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = p.text,
+            )
+            hooks.chatListHeaderTrailing?.invoke()
+        }
+        hooks.folderTabsSlot?.invoke()
         if (state.chats.isEmpty()) Text(if(state.loading) labels.loading else labels.noChats,
             Modifier.padding(20.dp),color=p.muted)
         LazyColumn(contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)) {
@@ -128,18 +160,47 @@ private fun OneLine(text:String, emphasis:Boolean) {
 }
 
 @Composable
-private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, back:Boolean,
-    draft:String, enabled:Boolean, failed:Boolean, edit:(String)->Unit, goBack:()->Unit, attach:(()->Unit)?, loadOlder:()->Unit, send:()->Unit) {
+private fun ThreadPane(
+    id: Long,
+    state: ChatWorkspaceState,
+    labels: ChatLabels,
+    back: Boolean,
+    draft: String,
+    enabled: Boolean,
+    failed: Boolean,
+    hooks: ChatWorkspaceHooks,
+    edit: (String) -> Unit,
+    goBack: () -> Unit,
+    attach: (() -> Unit)?,
+    loadOlder: () -> Unit,
+    send: () -> Unit,
+) {
     val p=workspacePalette.current
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().workspaceBar().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
             if(back) TextButton(onClick=goBack){ Text(labels.back, color=p.accentInk) }
             val chat = state.chats.firstOrNull { it.id == id }
-            if (chat != null) {
-                WorkspaceAvatar(chat.title, chat.avatar, 36.dp)
-                Spacer(Modifier.width(8.dp))
+            val openProfile = hooks.onOpenProfile
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MaterialTheme.shapes.small)
+                    .then(
+                        if (openProfile != null) {
+                            Modifier.clickable(role = Role.Button, onClickLabel = "Open profile") { openProfile(id) }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (chat != null) {
+                    WorkspaceAvatar(chat.title, chat.avatar, 36.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                OneLine(chat?.title.orEmpty(), true)
             }
-            OneLine(chat?.title.orEmpty(),true)
         }
         val scroll=rememberLazyListState()
         val reversed=remember(state.messages){state.messages.asReversed()}
@@ -151,20 +212,39 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
             contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             items(reversed,key={it.id}) { msg ->
                 Box(Modifier.fillMaxWidth(),contentAlignment=if(msg.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
-                    Column(Modifier.widthIn(max=510.dp)
-                        .background(if(msg.outgoing)p.outgoing else p.surface,MaterialTheme.shapes.medium)
-                        .padding(horizontal=14.dp,vertical=9.dp)) {
-                        msg.media?.let { WorkspaceMediaBubble(it) }
-                        if (msg.text.isNotBlank()) Text(msg.text,color=p.text,style=MaterialTheme.typography.bodyLarge)
-                        if(msg.outgoing && msg.status != UiMessageStatus.Sent) {
-                            val wasRejected = msg.status==UiMessageStatus.Failed
-                            Text(if(wasRejected) labels.failed else labels.pending,
-                                modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite },
-                                style=MaterialTheme.typography.labelSmall,
-                                color=if(wasRejected) MaterialTheme.colorScheme.error else p.muted)
+                    val bubbleContent: @Composable () -> Unit = {
+                        Column(Modifier.widthIn(max=510.dp)
+                            .background(if(msg.outgoing)p.outgoing else p.surface,MaterialTheme.shapes.medium)
+                            .padding(horizontal=14.dp,vertical=9.dp)) {
+                            val handledCustom = hooks.messageCustomMedia?.invoke(msg) ?: false
+                            if (!handledCustom) {
+                                msg.media?.let { WorkspaceMediaBubble(it) }
+                            }
+                            if (msg.text.isNotBlank() && (!handledCustom || msg.text != "[Media]")) {
+                                Text(msg.text,color=p.text,style=MaterialTheme.typography.bodyLarge)
+                            }
+                            if (msg.deleted) {
+                                Text("Deleted (preserved)", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            } else if (msg.edited) {
+                                Text(
+                                    if (!msg.originalText.isNullOrBlank()) "Edited · original: ${msg.originalText}" else "Edited",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            if(msg.outgoing && msg.status != UiMessageStatus.Sent) {
+                                val wasRejected = msg.status==UiMessageStatus.Failed
+                                Text(if(wasRejected) labels.failed else labels.pending,
+                                    modifier=Modifier.semantics { liveRegion=LiveRegionMode.Polite },
+                                    style=MaterialTheme.typography.labelSmall,
+                                    color=if(wasRejected) MaterialTheme.colorScheme.error else p.muted)
+                            }
+                            WorkspaceMessageMeta(msg)
+                            hooks.messageFooterSlot?.invoke(msg)
                         }
-                        WorkspaceMessageMeta(msg)
                     }
+                    val decorator = hooks.messageBubbleDecorator
+                    if (decorator != null) decorator(msg, bubbleContent) else bubbleContent()
                 }
             }
             if (state.canLoadOlder || state.loadingOlder) item(key = "older") {
@@ -175,6 +255,8 @@ private fun ThreadPane(id:Long, state:ChatWorkspaceState, labels:ChatLabels, bac
                 }
             }
         }
+        hooks.composerTopSlot?.invoke()
+        hooks.voiceRecorderSlot?.invoke()
         if (back && attach != null) {
             TextButton(onClick=attach,modifier=Modifier.padding(horizontal=8.dp)) { Text("Attach file", maxLines=1) }
         }
