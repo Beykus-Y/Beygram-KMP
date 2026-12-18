@@ -1,471 +1,345 @@
 package com.beykus.beygram.kmp.notifications
 
 import com.beykus.beygram.kmp.ChatMediaRef
-import com.beykus.beygram.kmp.avatarRef
-import com.beykus.beygram.kmp.chatBody
-import io.xbot.tdlib.api.AuthorizationStateReady
-import io.xbot.tdlib.api.Chat
-import io.xbot.tdlib.api.ChatListArchive
-import io.xbot.tdlib.api.ChatListMain
-import io.xbot.tdlib.api.ChatNotificationSettings
-import io.xbot.tdlib.api.ChatTypeBasicGroup
-import io.xbot.tdlib.api.ChatTypePrivate
-import io.xbot.tdlib.api.ChatTypeSecret
-import io.xbot.tdlib.api.ChatTypeSupergroup
-import io.xbot.tdlib.api.FormattedText
-import io.xbot.tdlib.api.GetChat
-import io.xbot.tdlib.api.GetScopeNotificationSettings
-import io.xbot.tdlib.api.GetUser
-import io.xbot.tdlib.api.InputMessageReplyToMessage
-import io.xbot.tdlib.api.InputMessageText
-import io.xbot.tdlib.api.Message
-import io.xbot.tdlib.api.MessageAnimation
-import io.xbot.tdlib.api.MessageAudio
-import io.xbot.tdlib.api.MessageDocument
-import io.xbot.tdlib.api.MessagePhoto
-import io.xbot.tdlib.api.MessageSender
-import io.xbot.tdlib.api.MessageSenderChat
-import io.xbot.tdlib.api.MessageSenderUser
-import io.xbot.tdlib.api.MessageSticker
-import io.xbot.tdlib.api.MessageText
-import io.xbot.tdlib.api.MessageTopicForum
-import io.xbot.tdlib.api.MessageVideo
-import io.xbot.tdlib.api.MessageVideoNote
-import io.xbot.tdlib.api.MessageVoiceNote
-import io.xbot.tdlib.api.Notification
-import io.xbot.tdlib.api.NotificationGroupTypeCalls
-import io.xbot.tdlib.api.NotificationGroupTypeSecretChat
-import io.xbot.tdlib.api.NotificationSettingsScope
-import io.xbot.tdlib.api.NotificationSettingsScopeChannelChats
-import io.xbot.tdlib.api.NotificationSettingsScopeGroupChats
-import io.xbot.tdlib.api.NotificationSettingsScopePrivateChats
-import io.xbot.tdlib.api.NotificationTypeNewMessage
-import io.xbot.tdlib.api.NotificationTypeNewSecretChat
-import io.xbot.tdlib.api.OptionValueInteger
-import io.xbot.tdlib.api.RemoveNotificationGroup
-import io.xbot.tdlib.api.ScopeNotificationSettings
-import io.xbot.tdlib.api.SendMessage
-import io.xbot.tdlib.api.SetOption
-import io.xbot.tdlib.api.Update
-import io.xbot.tdlib.api.UpdateActiveNotifications
-import io.xbot.tdlib.api.UpdateAuthorizationState
-import io.xbot.tdlib.api.UpdateChatHasProtectedContent
-import io.xbot.tdlib.api.UpdateChatNotificationSettings
-import io.xbot.tdlib.api.UpdateChatPermissions
-import io.xbot.tdlib.api.UpdateChatPosition
-import io.xbot.tdlib.api.UpdateChatTitle
-import io.xbot.tdlib.api.UpdateHavePendingNotifications
-import io.xbot.tdlib.api.UpdateNotification
-import io.xbot.tdlib.api.UpdateNotificationGroup
-import io.xbot.tdlib.api.UpdateScopeNotificationSettings
-import io.xbot.tdlib.api.UpdateUnreadChatCount
+import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 private enum class ScopeKey { Private, Group, Channel }
 
-/**
- * Consumes TDLib's authoritative notification updates (`UpdateActiveNotifications`,
- * `UpdateNotificationGroup`, `UpdateNotification`) and tracks per-chat / per-scope mute settings
- * and unread counts.
- */
+/** Native notification input is private. Publish only verified account- and chat-scoped projections. */
 internal class TdNotificationsController(
     private val td: TdClient,
     private val scope: CoroutineScope,
     private val onChatLoaded: (Chat) -> Unit,
-    private val issueAvatar: (Chat) -> ChatMediaRef?,
+    @Suppress("UNUSED_PARAMETER") issueAvatar: (Chat) -> ChatMediaRef?,
 ) : NotificationsController {
-
     private val _notificationsState = MutableStateFlow(NotificationsState())
     override val notificationsState: StateFlow<NotificationsState> = _notificationsState.asStateFlow()
-
     private val _notificationPresentation = MutableStateFlow(NotificationPresentation())
     override val notificationPresentation: StateFlow<NotificationPresentation> = _notificationPresentation.asStateFlow()
 
     private val lock = Mutex()
-    private val groups = mutableMapOf<Int, NotificationPayload>()
+    private val groups = linkedMapOf<Int, NotificationPayload>()
     private val chats = mutableMapOf<Long, Chat>()
     private val chatMutes = mutableMapOf<Long, ChatNotificationSettings>()
+    private val protection = mutableMapOf<Long, Boolean>()
     private val scopeMutes = mutableMapOf<ScopeKey, ScopeNotificationSettings>()
     private val senderNames = mutableMapOf<Long, String>()
     private val resolvingChats = mutableSetOf<Long>()
     private val resolvingSenders = mutableSetOf<Long>()
-    private var configuredOptions = false
+    private var generation = 0L
+    private var ready = false
+    private var session: NotificationSession? = null
+    private var initialized = false
+    private var unread = 0
+    private var pending = false
+    private var snapshot = false
 
     override fun updatePresentation(presentation: NotificationPresentation) {
-        _notificationPresentation.value = presentation
+        if (td.authorizationState.value is AuthorizationStateReady) _notificationPresentation.value = presentation
     }
 
-    override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int): Result<Unit> = runCatching {
-        td.send(RemoveNotificationGroup(notificationGroupId = groupId, maxNotificationId = maxId))
-        lock.withLock {
-            val current = groups[groupId]
-            if (current != null) {
-                val remaining = current.notices.filter { it.id > maxId }
-                if (remaining.isEmpty()) groups.remove(groupId)
-                else groups[groupId] = current.copy(notices = remaining)
-                publishLocked()
-            }
-        }
-    }
-
-    override suspend fun replyFromNotification(
-        chatId: Long,
-        text: String,
-        replyToMessageId: Long,
-        topicId: Long,
-    ): Result<Unit> = runCatching {
-        require(chatId != 0L && text.isNotBlank() && text.length <= 4096)
-        val replyTo = replyToMessageId.takeIf { it > 0L }?.let { InputMessageReplyToMessage(messageId = it) }
-        val topic = topicId.takeIf { it > 0L }?.let { MessageTopicForum(forumTopicId = it.toInt()) }
-        td.send(
-            SendMessage(
-                chatId = chatId,
-                topicId = topic,
-                replyTo = replyTo,
-                inputMessageContent = InputMessageText(text = FormattedText(text = text)),
-            )
-        )
-        Unit
-    }
-
+    // Incoming notification UI does not mutate Telegram state. Reply and native dismiss are disabled.
     suspend fun handleUpdate(update: Update) {
-        when (update) {
-            is UpdateAuthorizationState -> {
-                if (update.authorizationState is AuthorizationStateReady) {
-                    if (!configuredOptions) {
-                        configuredOptions = true
-                        scope.launch { configureNotificationOptions() }
-                    }
-                } else {
-                    configuredOptions = false
-                    reset()
-                }
+        if (update is UpdateAuthorizationState) {
+            val verify = lock.withLock {
+                if (update.authorizationState !is AuthorizationStateReady) {
+                    resetLocked()
+                    null
+                } else if (!ready) {
+                    ready = true
+                    ++generation
+                } else null
             }
-            is UpdateUnreadChatCount -> if (update.chatList is ChatListMain) {
-                _notificationsState.update { it.copy(totalUnreadChats = update.unreadCount.coerceAtLeast(0)) }
-            }
-            is UpdateHavePendingNotifications -> {
-                _notificationsState.update {
-                    it.copy(hasPending = update.haveDelayedNotifications || update.haveUnreceivedNotifications)
-                }
-            }
-            is UpdateScopeNotificationSettings -> {
-                val key = scopeKeyOf(update.scope)
-                lock.withLock {
-                    scopeMutes[key] = update.notificationSettings
-                    refreshAllGroupMetadataLocked()
-                    publishLocked()
-                }
-            }
-            is UpdateChatNotificationSettings -> lock.withLock {
-                chatMutes[update.chatId] = update.notificationSettings
-                refreshChatGroupMetadataLocked(update.chatId)
-                publishLocked()
-            }
-            is UpdateChatTitle -> lock.withLock {
-                chats[update.chatId]?.let { existing ->
-                    chats[update.chatId] = existing.copy(title = update.title)
-                    refreshChatGroupMetadataLocked(update.chatId)
-                    publishLocked()
-                }
-            }
-            is UpdateChatPermissions -> lock.withLock {
-                chats[update.chatId]?.let { existing ->
-                    chats[update.chatId] = existing.copy(permissions = update.permissions)
-                    refreshChatGroupMetadataLocked(update.chatId)
-                    publishLocked()
-                }
-            }
-            is UpdateChatHasProtectedContent -> lock.withLock {
-                chats[update.chatId]?.let { existing ->
-                    chats[update.chatId] = existing.copy(hasProtectedContent = update.hasProtectedContent)
-                    refreshChatGroupMetadataLocked(update.chatId)
-                    publishLocked()
-                }
-            }
-            is UpdateChatPosition -> lock.withLock {
-                if (update.position.list is ChatListArchive) {
-                    chats[update.chatId]?.let { existing ->
-                        val updatedPositions = existing.positions.filterNot { it.list is ChatListArchive } + update.position
-                        chats[update.chatId] = existing.copy(positions = updatedPositions)
-                        refreshChatGroupMetadataLocked(update.chatId)
-                        publishLocked()
+            if (verify != null) verifyAccount(verify)
+            return
+        }
+
+        val lookups = lock.withLock {
+            if (!currentLocked(generation)) return
+            when (update) {
+                is UpdateUnreadChatCount -> if (update.chatList is ChatListMain) unread = update.unreadCount.coerceAtLeast(0)
+                is UpdateHavePendingNotifications ->
+                    pending = update.haveDelayedNotifications || update.haveUnreceivedNotifications
+                is UpdateScopeNotificationSettings -> scopeMutes[scopeKeyOf(update.scope)] = update.notificationSettings
+                is UpdateChatNotificationSettings -> chatMutes[update.chatId] = update.notificationSettings
+                is UpdateChatTitle -> chats[update.chatId]?.let { chats[update.chatId] = it.copy(title = update.title) }
+                is UpdateChatHasProtectedContent -> protection[update.chatId] = update.hasProtectedContent
+                is UpdateChatPosition -> if (update.position.list is ChatListArchive) {
+                    chats[update.chatId]?.let {
+                        chats[update.chatId] = it.copy(positions = it.positions.filterNot { pos ->
+                            pos.list is ChatListArchive
+                        } + update.position)
                     }
                 }
-            }
-            is UpdateActiveNotifications -> onActiveNotifications(update)
-            is UpdateNotificationGroup -> onNotificationGroup(update)
-            is UpdateNotification -> onSingleNotification(update)
-            else -> Unit
-        }
-    }
-
-    private suspend fun configureNotificationOptions() {
-        runCatching { td.send(SetOption(name = "notification_group_size_max", value = OptionValueInteger(value = 10L))) }
-        runCatching { td.send(SetOption(name = "notification_group_count_max", value = OptionValueInteger(value = 25L))) }
-        loadScopeSettings(NotificationSettingsScopePrivateChats, ScopeKey.Private)
-        loadScopeSettings(NotificationSettingsScopeGroupChats, ScopeKey.Group)
-        loadScopeSettings(NotificationSettingsScopeChannelChats, ScopeKey.Channel)
-    }
-
-    private suspend fun loadScopeSettings(scope: NotificationSettingsScope, key: ScopeKey) {
-        try {
-            val settings = td.send(GetScopeNotificationSettings(scope = scope))
-            lock.withLock {
-                scopeMutes[key] = settings
-                refreshAllGroupMetadataLocked()
-                publishLocked()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
-    }
-
-    private suspend fun onActiveNotifications(update: UpdateActiveNotifications) {
-        val missingChats: List<Long>
-        val missingSenders: List<Long>
-        lock.withLock {
-            val previous = groups.toMap()
-            groups.clear()
-            update.groups
-                .filterNot { it.type is NotificationGroupTypeCalls }
-                .forEach { group ->
-                    val notices = group.notifications.mapNotNull { toNoticeItem(it) }
-                    val prevAlert = previous[group.id]
-                        ?.takeIf { it.chatId == group.chatId }
-                        ?.alertId
-                        ?.takeIf { id -> notices.any { it.id == id } } ?: 0
-                    if (notices.isNotEmpty()) {
-                        groups[group.id] = enrichWithMetadataLocked(
-                            NotificationPayload(
+                is UpdateActiveNotifications -> {
+                    val previous = groups.toMap()
+                    groups.clear()
+                    update.groups.takeLast(25).filterNot { it.type is NotificationGroupTypeCalls }.forEach { group ->
+                        val notices = group.notifications.takeLast(10).mapNotNull { toNotice(it, group.chatId) }
+                            .distinctBy(NotificationNoticeItem::id).sortedBy(NotificationNoticeItem::id)
+                        if (notices.isNotEmpty()) {
+                            val alert = previous[group.id]?.takeIf { it.chatId == group.chatId }?.alertId ?: 0
+                            groups[group.id] = NotificationPayload(
                                 groupId = group.id,
                                 chatId = group.chatId,
                                 totalCount = group.totalCount,
                                 notices = notices,
-                                alertId = prevAlert,
+                                alertId = alert.takeIf { id -> notices.any { it.id == id } } ?: 0,
                                 isSecret = group.type is NotificationGroupTypeSecretChat,
                             )
-                        )
-                    }
-                }
-            _notificationsState.update { it.copy(initialized = true, snapshot = true) }
-            publishLocked()
-            missingChats = groups.values.map { it.chatId }.distinct().filter { it !in chats && resolvingChats.add(it) }
-            missingSenders = collectMissingSendersLocked(update.groups.flatMap { it.notifications })
-        }
-        resolveChatsAsync(missingChats)
-        resolveSendersAsync(missingSenders)
-    }
-
-    private suspend fun onNotificationGroup(update: UpdateNotificationGroup) {
-        val missingChats: List<Long>
-        val missingSenders: List<Long>
-        lock.withLock {
-            _notificationsState.update { it.copy(initialized = true) }
-            if (update.type is NotificationGroupTypeCalls) {
-                groups.remove(update.notificationGroupId)
-                publishLocked()
-                return
-            }
-            val old = groups[update.notificationGroupId]?.takeIf { it.chatId == update.chatId }
-            val removed = update.removedNotificationIds.toSet()
-            val added = update.addedNotifications
-            val merged = (old?.notices.orEmpty().filterNot { it.id in removed } + added.mapNotNull { toNoticeItem(it) })
-                .associateBy { it.id }.values.sortedBy { it.id }.takeLast(10)
-            val oldMaxId = old?.notices?.maxOfOrNull { it.id } ?: 0
-            val newAlert = if (update.notificationSoundId != 0L) {
-                added.filter { n -> !n.isSilent && merged.any { it.id == n.id } && n.id > oldMaxId }
-                    .maxOfOrNull { it.id } ?: 0
-            } else 0
-            val pendingAlert = old?.alertId?.takeIf { id -> merged.any { it.id == id } } ?: 0
-            val alert = maxOf(pendingAlert, newAlert)
-            if (update.totalCount == 0 || merged.isEmpty()) {
-                groups.remove(update.notificationGroupId)
-            } else {
-                groups[update.notificationGroupId] = enrichWithMetadataLocked(
-                    NotificationPayload(
-                        groupId = update.notificationGroupId,
-                        chatId = update.chatId,
-                        totalCount = update.totalCount,
-                        notices = merged,
-                        alertId = alert,
-                        isSecret = update.type is NotificationGroupTypeSecretChat,
-                    )
-                )
-            }
-            publishLocked()
-            missingChats = groups.values.map { it.chatId }.distinct().filter { it !in chats && resolvingChats.add(it) }
-            missingSenders = collectMissingSendersLocked(added)
-        }
-        resolveChatsAsync(missingChats)
-        resolveSendersAsync(missingSenders)
-    }
-
-    private suspend fun onSingleNotification(update: UpdateNotification) {
-        val missingSenders: List<Long>
-        lock.withLock {
-            val group = groups[update.notificationGroupId] ?: return
-            val changed = toNoticeItem(update.notification)
-            val updatedNotices = group.notices.mapNotNull { if (it.id == update.notification.id) changed else it }
-            if (updatedNotices.isEmpty()) groups.remove(update.notificationGroupId)
-            else groups[group.groupId] = group.copy(notices = updatedNotices)
-            publishLocked()
-            missingSenders = collectMissingSendersLocked(listOf(update.notification))
-        }
-        resolveSendersAsync(missingSenders)
-    }
-
-    private fun collectMissingSendersLocked(notifications: List<Notification>): List<Long> =
-        notifications.mapNotNull { n ->
-            val msg = (n.type as? NotificationTypeNewMessage)?.message ?: return@mapNotNull null
-            (msg.senderId as? MessageSenderUser)?.userId
-        }.distinct().filter { it !in senderNames && resolvingSenders.add(it) }
-
-    private fun resolveChatsAsync(chatIds: List<Long>) {
-        chatIds.forEach { id ->
-            scope.launch {
-                try {
-                    val chat = td.send(GetChat(chatId = id))
-                    onChatLoaded(chat)
-                    lock.withLock {
-                        chats[chat.id] = chat
-                        chatMutes[chat.id] = chat.notificationSettings
-                        refreshChatGroupMetadataLocked(chat.id)
-                        publishLocked()
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                } finally {
-                    lock.withLock { resolvingChats.remove(id) }
-                }
-            }
-        }
-    }
-
-    private fun resolveSendersAsync(userIds: List<Long>) {
-        userIds.forEach { uid ->
-            scope.launch {
-                try {
-                    val user = td.send(GetUser(userId = uid))
-                    val name = listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
-                    if (name.isNotBlank()) {
-                        lock.withLock {
-                            senderNames[uid] = name
-                            groups.replaceAll { _, group ->
-                                group.copy(notices = group.notices.map { n ->
-                                    if (n.sender.isBlank()) n.copy(sender = name) else n
-                                })
-                            }
-                            publishLocked()
                         }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                } finally {
-                    lock.withLock { resolvingSenders.remove(uid) }
+                    initialized = true
+                    snapshot = true
+                }
+                is UpdateNotificationGroup -> onGroupLocked(update)
+                is UpdateNotification -> {
+                    val group = groups[update.notificationGroupId]
+                    if (group != null) {
+                        val changed = toNotice(update.notification, group.chatId)
+                        val notices = group.notices.mapNotNull {
+                            if (it.id == update.notification.id) changed else it
+                        }
+                        if (notices.isEmpty()) groups.remove(group.groupId)
+                        else groups[group.groupId] = group.copy(notices = notices)
+                    }
+                }
+                is UpdateDeleteMessages -> if (!update.fromCache) {
+                    groups.entries.removeAll { (_, group) ->
+                        group.chatId == update.chatId && group.notices.any { it.messageId in update.messageIds }
+                    }
+                }
+                else -> return
+            }
+            trimLocked()
+            publishLocked()
+            resolveLocked()
+        }
+        launchLookups(lookups)
+    }
+
+    private fun onGroupLocked(update: UpdateNotificationGroup) {
+        initialized = true
+        if (update.type is NotificationGroupTypeCalls) {
+            groups.remove(update.notificationGroupId)
+            return
+        }
+        val old = groups[update.notificationGroupId]?.takeIf { it.chatId == update.chatId }
+        val removed = update.removedNotificationIds.toSet()
+        val added = update.addedNotifications.takeLast(10)
+        val merged = (old?.notices.orEmpty().filterNot { it.id in removed } + added.mapNotNull {
+            toNotice(it, update.chatId)
+        }).associateBy { it.id }.values.sortedBy { it.id }.takeLast(10)
+        val oldMax = old?.notices?.maxOfOrNull { it.id } ?: 0
+        val alert = if (update.notificationSoundId != 0L) added.filter { item ->
+            !item.isSilent && item.id > oldMax && merged.any { it.id == item.id }
+        }.maxOfOrNull { it.id } ?: 0 else 0
+        val previousAlert = old?.alertId?.takeIf { id -> merged.any { it.id == id } } ?: 0
+        if (merged.isEmpty() || update.totalCount <= 0) groups.remove(update.notificationGroupId)
+        else groups[update.notificationGroupId] = NotificationPayload(
+            groupId = update.notificationGroupId,
+            chatId = update.chatId,
+            totalCount = update.totalCount,
+            notices = merged,
+            alertId = maxOf(previousAlert, alert),
+            isSecret = update.type is NotificationGroupTypeSecretChat,
+        )
+    }
+
+    private fun verifyAccount(epoch: Long) = scope.launch {
+        val user = native { td.send(GetMe()) } ?: return@launch
+        if (user.id <= 0L) return@launch
+        val lookups = lock.withLock {
+            if (!currentLocked(epoch)) return@launch
+            session = NotificationSession(epoch, user.id)
+            publishLocked()
+            resolveLocked()
+        }
+        launchLookups(lookups)
+        for ((key, notificationScope) in listOf(
+            ScopeKey.Private to NotificationSettingsScopePrivateChats,
+            ScopeKey.Group to NotificationSettingsScopeGroupChats,
+            ScopeKey.Channel to NotificationSettingsScopeChannelChats,
+        )) {
+            if (!lock.withLock { currentLocked(epoch) }) return@launch
+            val settings = native { td.send(GetScopeNotificationSettings(scope = notificationScope)) } ?: continue
+            lock.withLock {
+                if (!currentLocked(epoch)) return@launch
+                scopeMutes[key] = settings
+                publishLocked()
+            }
+        }
+    }
+
+    private data class Lookups(val epoch: Long, val chats: List<Long>, val senders: List<Long>)
+    private fun resolveLocked(): Lookups {
+        if (session == null) return Lookups(generation, emptyList(), emptyList())
+        val chatIds = groups.values.filterNot { it.isSecret }.map { it.chatId }.distinct()
+            .filter { it !in chats && resolvingChats.add(it) }
+        val senderIds = groups.values.filter { hasKnownSafeChat(it) }.flatMap { it.notices }
+            .mapNotNull { it.senderUserId?.takeIf { _ -> it.previewAllowed } }.distinct()
+            .filter { it !in senderNames && resolvingSenders.add(it) }
+        return Lookups(generation, chatIds, senderIds)
+    }
+
+    private fun launchLookups(todo: Lookups) {
+        todo.chats.forEach { id ->
+            scope.launch {
+                val chat = if (lock.withLock { currentLocked(todo.epoch) }) native { td.send(GetChat(chatId = id)) } else null
+                val next = lock.withLock {
+                    if (!currentLocked(todo.epoch)) return@launch
+                    resolvingChats.remove(id)
+                    if (chat?.id != id || groups.values.none { it.chatId == id }) return@launch
+                    chats[id] = chat
+                    onChatLoaded(chat)
+                    publishLocked()
+                    val senders = resolveLocked().senders
+                    Lookups(todo.epoch, emptyList(), senders)
+                }
+                launchLookups(next)
+            }
+        }
+        todo.senders.forEach { id ->
+            scope.launch {
+                val user = if (lock.withLock { currentLocked(todo.epoch) }) native { td.send(GetUser(userId = id)) } else null
+                lock.withLock {
+                    if (!currentLocked(todo.epoch)) return@launch
+                    resolvingSenders.remove(id)
+                    if (user?.id != id || groups.values.none { group ->
+                        group.notices.any { it.senderUserId == id }
+                    }) return@launch
+                    senderNames[id] = listOf(user.firstName, user.lastName).filter(String::isNotBlank).joinToString(" ").take(120)
+                    publishLocked()
                 }
             }
         }
     }
 
-    private fun refreshAllGroupMetadataLocked() {
-        groups.replaceAll { _, group -> enrichWithMetadataLocked(group) }
+    private fun trimLocked() {
+        while (groups.size > 25) groups.remove(groups.keys.first())
+        val referencedChats = groups.values.map { it.chatId }.toSet()
+        val referencedSenders = groups.values.flatMap { it.notices }.mapNotNull { it.senderUserId }.toSet()
+        chats.keys.retainAll(referencedChats)
+        if (protection.size > 250) protection.keys.retainAll(referencedChats)
+        if (chatMutes.size > 250) chatMutes.keys.retainAll(referencedChats)
+        senderNames.keys.retainAll(referencedSenders)
     }
 
-    private fun refreshChatGroupMetadataLocked(chatId: Long) {
-        groups.replaceAll { _, group ->
-            if (group.chatId == chatId) enrichWithMetadataLocked(group) else group
-        }
+    private fun hasKnownSafeChat(group: NotificationPayload): Boolean {
+        val c = chats[group.chatId] ?: return false
+        return !group.isSecret && c.type !is ChatTypeSecret && !c.hasProtectedContent &&
+            protection[group.chatId] != true
     }
 
-    private fun enrichWithMetadataLocked(group: NotificationPayload): NotificationPayload {
-        val chat = chats[group.chatId] ?: return group
-        val isArchived = chat.positions.any { it.list is ChatListArchive && it.order > 0L }
-        val isGroup = chat.type is ChatTypeBasicGroup || chat.type is ChatTypeSupergroup
-        val isSecret = group.isSecret || chat.type is ChatTypeSecret
-        val isChannel = (chat.type as? ChatTypeSupergroup)?.isChannel == true
-        val replyable = !isSecret && !isChannel && chat.permissions.canSendBasicMessages
-        val muted = isChatMutedLocked(chat)
-        return group.copy(
-            title = chat.title,
-            metadataReady = true,
-            isGroup = isGroup,
-            isSecret = isSecret,
-            archived = isArchived,
-            replyable = replyable,
-            hasProtectedContent = chat.hasProtectedContent,
-            isMuted = muted,
-            avatar = issueAvatar(chat),
-        )
-    }
-
-    private fun isChatMutedLocked(chat: Chat): Boolean {
-        val settings = chatMutes[chat.id] ?: chat.notificationSettings
-        return if (settings.useDefaultMuteFor) {
-            (scopeMutes[scopeKeyOf(chat)]?.muteFor ?: 0) > 0
-        } else {
-            settings.muteFor > 0
-        }
-    }
-
-    private fun toNoticeItem(notification: Notification): NotificationNoticeItem? = when (val type = notification.type) {
-        is NotificationTypeNewMessage -> {
-            val msg = type.message
-            val previewAllowed = type.showPreview && msg.canBeSaved && msg.selfDestructType == null && msg.ephemeralContent == null
-            val topicId = (msg.topicId as? MessageTopicForum)?.forumTopicId?.toLong() ?: 0L
-            NotificationNoticeItem(
-                id = notification.id,
-                dateSeconds = notification.date.toLong(),
-                sender = resolveSenderNameLocked(msg.senderId),
-                text = if (previewAllowed) formatNotificationPreview(msg) else "New message",
-                previewAllowed = previewAllowed,
-                messageId = msg.id,
-                topicId = topicId,
+    private fun publicGroupLocked(group: NotificationPayload): NotificationPayload {
+        val chat = chats[group.chatId]
+        val protected = chat?.hasProtectedContent == true || protection[group.chatId] == true
+        val secret = group.isSecret || chat?.type is ChatTypeSecret
+        val safe = hasKnownSafeChat(group)
+        val visibleTitle = safe && group.notices.lastOrNull()?.previewAllowed == true
+        val settings = chatMutes[group.chatId] ?: chat?.notificationSettings
+        val muted = settings?.let { if (it.useDefaultMuteFor && chat != null)
+            (scopeMutes[scopeKeyOf(chat)]?.muteFor ?: 0) > 0 else it.muteFor > 0 } ?: false
+        val projected = group.notices.map { item ->
+            val canShow = safe && item.previewAllowed
+            item.copy(
+                sender = if (canShow) item.senderUserId?.let(senderNames::get).orEmpty() else "",
+                text = if (canShow) item.text else "New message",
+                previewAllowed = canShow,
+                messageId = item.messageId.takeIf { canShow } ?: 0L,
+                topicId = item.topicId.takeIf { canShow } ?: 0L,
+                senderUserId = null,
             )
         }
-        is NotificationTypeNewSecretChat -> NotificationNoticeItem(
-            id = notification.id,
-            dateSeconds = notification.date.toLong(),
-            sender = "",
-            text = "New secret chat",
-            previewAllowed = false,
+        return group.copy(
+            title = if (visibleTitle) chat?.title?.take(160)?.ifBlank { "BeyGram" } ?: "BeyGram" else "BeyGram",
+            metadataReady = visibleTitle,
+            isGroup = visibleTitle && (chat?.type is ChatTypeBasicGroup || chat?.type is ChatTypeSupergroup),
+            isSecret = secret,
+            notices = projected,
+            archived = chat?.positions?.any { it.list is ChatListArchive && it.order > 0L } == true,
+            hasProtectedContent = protected,
+            isMuted = muted,
         )
-        else -> null
-    }
-
-    private fun resolveSenderNameLocked(sender: MessageSender): String = when (sender) {
-        is MessageSenderUser -> senderNames[sender.userId].orEmpty()
-        is MessageSenderChat -> chats[sender.chatId]?.title.orEmpty()
     }
 
     private fun publishLocked() {
-        _notificationsState.update { it.copy(groups = groups.values.sortedBy { g -> g.groupId }) }
+        val valid = session?.takeIf { currentLocked(it.generation) }
+        _notificationsState.value = if (valid == null) NotificationsState() else NotificationsState(
+            groups = groups.values.sortedBy { it.groupId }.map(::publicGroupLocked),
+            totalUnreadChats = unread,
+            initialized = initialized,
+            hasPending = pending,
+            snapshot = snapshot,
+            session = valid,
+        )
     }
 
-    private suspend fun reset() {
-        lock.withLock {
-            groups.clear()
-            chats.clear()
-            chatMutes.clear()
-            scopeMutes.clear()
-            senderNames.clear()
-            resolvingChats.clear()
-            resolvingSenders.clear()
-        }
+    private fun currentLocked(epoch: Long): Boolean =
+        ready && generation == epoch && td.authorizationState.value is AuthorizationStateReady
+
+    private fun resetLocked() {
+        generation++
+        ready = false
+        session = null
+        groups.clear()
+        chats.clear()
+        protection.clear()
+        chatMutes.clear()
+        scopeMutes.clear()
+        senderNames.clear()
+        resolvingChats.clear()
+        resolvingSenders.clear()
+        initialized = false
+        unread = 0
+        pending = false
+        snapshot = false
+        _notificationPresentation.value = NotificationPresentation()
         _notificationsState.value = NotificationsState()
     }
+
+    private fun toNotice(notification: Notification, chatId: Long): NotificationNoticeItem? {
+        if (notification.id <= 0 || chatId == 0L) return null
+        return when (val type = notification.type) {
+            is NotificationTypeNewMessage -> {
+                val msg = type.message
+                if (msg.id <= 0L || msg.chatId != chatId) return null
+                val preview = type.showPreview && msg.canBeSaved && msg.selfDestructType == null &&
+                    msg.selfDestructIn <= 0.0 && msg.ephemeralContent == null && msg.ephemeralMessageId == 0 &&
+                    msg.restrictionInfo == null
+                NotificationNoticeItem(
+                    id = notification.id,
+                    dateSeconds = notification.date.toLong(),
+                    sender = "",
+                    text = if (preview) formatNotificationPreview(msg) else "New message",
+                    previewAllowed = preview,
+                    messageId = msg.id,
+                    topicId = (msg.topicId as? MessageTopicForum)?.forumTopicId?.toLong() ?: 0L,
+                    senderUserId = (msg.senderId as? MessageSenderUser)?.userId?.takeIf { it > 0L },
+                )
+            }
+            is NotificationTypeNewSecretChat ->
+                NotificationNoticeItem(notification.id, notification.date.toLong(), "", "New message", false)
+            else -> null
+        }
+    }
+}
+
+private suspend inline fun <T> native(request: () -> T): T? = try {
+    request()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
 }
 
 private fun scopeKeyOf(scope: NotificationSettingsScope): ScopeKey = when (scope) {
@@ -481,14 +355,14 @@ private fun scopeKeyOf(chat: Chat): ScopeKey = when (val t = chat.type) {
 }
 
 private fun formatNotificationPreview(message: Message): String = when (val content = message.content) {
-    is MessageText -> content.text.text.take(1000)
+    is MessageText -> content.text.text.ifBlank { "New message" }.take(1000)
     is MessagePhoto -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Photo: ${it.take(1000)}" } ?: "Photo"
     is MessageVideo -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Video: ${it.take(1000)}" } ?: "Video"
     is MessageAnimation -> "GIF"
     is MessageVoiceNote -> "Voice message"
     is MessageVideoNote -> "Video message"
     is MessageAudio -> "Audio"
-    is MessageDocument -> "File: ${content.document.fileName.take(1000)}"
-    is MessageSticker -> "Sticker ${content.sticker.emoji}".trim()
-    else -> message.chatBody().takeIf { it.isNotBlank() } ?: "New message"
+    is MessageDocument -> "File"
+    is MessageSticker -> "Sticker"
+    else -> "New message"
 }

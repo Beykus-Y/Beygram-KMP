@@ -34,6 +34,7 @@ data class NotificationNoticeItem(
     val previewAllowed: Boolean,
     val messageId: Long = 0L,
     val topicId: Long = 0L,
+    internal val senderUserId: Long? = null,
 )
 
 data class NotificationPayload(
@@ -93,12 +94,16 @@ data class NotificationPayload(
     }
 }
 
+/** Verified GetMe identity, valid only for this controller's currently active auth generation. */
+data class NotificationSession(val generation: Long, val userId: Long)
+
 data class NotificationsState(
     val groups: List<NotificationPayload> = emptyList(),
     val totalUnreadChats: Int = 0,
     val initialized: Boolean = false,
     val hasPending: Boolean = false,
     val snapshot: Boolean = false,
+    val session: NotificationSession? = null,
 )
 
 data class NotificationPresentation(
@@ -107,9 +112,9 @@ data class NotificationPresentation(
 )
 
 data class NotificationPreferences(
-    val enabled: Boolean = true,
-    val background: Boolean = true,
-    val previews: Boolean = true,
+    val enabled: Boolean = false,
+    val background: Boolean = false,
+    val previews: Boolean = false,
     val archiveSound: Boolean = false,
 )
 
@@ -140,4 +145,22 @@ interface NotificationsController {
         replyToMessageId: Long = 0L,
         topicId: Long = 0L,
     ): Result<Unit> = Result.failure(UnsupportedOperationException("Notifications unavailable"))
+}
+
+/** A route must be explicitly published for the active session; never infer authority from an ID. */
+internal fun NotificationsState.openTarget(
+    session: NotificationSession,
+    groupId: Int,
+    maxNotificationId: Int,
+    chatId: Long,
+    topicId: Long,
+): NotificationOpenTarget? {
+    if (this.session != session || !initialized || groupId <= 0 || maxNotificationId <= 0 ||
+        chatId == 0L || chatId !in -9_007_199_254_740_991L..9_007_199_254_740_991L ||
+        topicId !in 0..Int.MAX_VALUE.toLong()) return null
+    val group = groups.singleOrNull { it.groupId == groupId && it.chatId == chatId }
+        ?.takeIf { it.metadataReady && !it.isSecret && !it.hasProtectedContent } ?: return null
+    val notice = group.notices.maxByOrNull(NotificationNoticeItem::id) ?: return null
+    if (notice.id != maxNotificationId || notice.topicId != topicId || !notice.previewAllowed) return null
+    return NotificationOpenTarget(chatId, topicId)
 }
