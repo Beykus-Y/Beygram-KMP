@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.contacts.*
+
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -99,14 +101,16 @@ class DesktopDrawerSearchTest {
         waitForIdle()
         runOnIdle { assertEquals("1:Dark:Material", store.record) }
 
-        // Contacts item opens the contacts pane; selecting a contact opens its chat.
+        // A contact absent from the loaded chat list is still in the address book.
+        onNodeWithText("Мама").assertDoesNotExist()
         onNodeWithTag("drawerItemContacts").performClick()
         mainClock.advanceTimeBy(400)
         waitForIdle()
         onNodeWithTag("sideDrawer").assertDoesNotExist()
         onNodeWithTag("contactsPane").assertIsDisplayed()
         onNodeWithText("Контакты").assertIsDisplayed()
-        onNodeWithText("Мама").performClick()
+        waitUntil(timeoutMillis = 4_000) { onAllNodesWithTag("contactRow-44").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("contactRow-44").performClick()
         waitUntil(timeoutMillis = 4_000) {
             onAllNodesWithText("История чата Мама").fetchSemanticsNodes().isNotEmpty()
         }
@@ -185,7 +189,7 @@ class DesktopDrawerSearchTest {
     }
 }
 
-private class DrawerSearchFixture : Telegram, GlobalSearchGateway {
+private class DrawerSearchFixture : Telegram, GlobalSearchGateway, ContactDirectoryGateway {
     override val login = MutableStateFlow(LoginStep.Ready)
     override val authEpoch = MutableStateFlow(0L)
     var profileGate: CompletableDeferred<SelfProfile>? = null
@@ -199,8 +203,24 @@ private class DrawerSearchFixture : Telegram, GlobalSearchGateway {
     override suspend fun chats() = listOf(
         ChatRow(22, "Inbox fixture"),
         ChatRow(33, "Saved Messages fixture"),
-        ChatRow(44, "Мама"),
     )
+    override val contactIdentityVerified = MutableStateFlow(true)
+    override val contactOwnerRevision = authEpoch
+    override suspend fun openAddressBook(): ContactAddressBook {
+        val epoch = authEpoch.value
+        return object : ContactAddressBook {
+            override fun isCurrent() = epoch == authEpoch.value
+            override suspend fun load() = listOf(ContactEntry(44, "Мама", "", "Мама", "", ""))
+            override suspend fun search(query: String, limit: Int) = ContactSearchPage(load(), 1)
+            override suspend fun add(firstName: String, lastName: String, phone: String) = error("Not used")
+            override suspend fun update(userId: Long, firstName: String, lastName: String, phone: String) = error("Not used")
+            override suspend fun remove(userId: Long) = error("Not used")
+            override suspend fun openPrivateChat(userId: Long): ChatRow {
+                check(isCurrent() && userId == 44L)
+                return ChatRow(44, "Мама")
+            }
+        }
+    }
     override suspend fun selfProfile() = profileGate?.await() ?: SelfProfile("Алексей Смирнов", "alex_smirnov", "+7 900 123-45-67")
     override suspend fun open(chat: Long) { opened += chat }
     override suspend fun history(chat: Long): List<TextRow> = when (chat) {

@@ -11,6 +11,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
+import com.beykus.beygram.kmp.contacts.ContactsHost
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceRail
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceStrip
@@ -433,8 +435,12 @@ private fun TelegramSurface(
                     )
             }
 
+            val contactsGateway = gateway as? ContactDirectoryGateway
             val hooks = ChatWorkspaceHooks(
-                chatListHeaderTrailing = null,
+                chatListHeaderTrailing = if (contactsGateway != null) ({
+                    TextButton(onClick = { searchOpen = false; contactsOpen = true },
+                        modifier = Modifier.testTag("contactsNavButton")) { Text("Адресная книга") }
+                }) else null,
                 folderTabsSlot = if (foldersGateway != null) {
                     {
                         FoldersWorkspaceStrip(gateway = foldersGateway)
@@ -466,12 +472,18 @@ private fun TelegramSurface(
                 } else null,
                 chatListOverride = when {
                     contactsOpen -> { listModifier ->
-                        DesktopContactsPane(
-                            chats = displayChats,
-                            onSelect = { picked ->
+                        ContactsHost(
+                            gateway = contactsGateway,
+                            onOpenChat = { picked ->
                                 contactsOpen = false
                                 searchOpen = false
-                                selected = chatRowFor(picked)
+                                // Selecting the already-open contact must not discard
+                                // its history: the selected-chat effect would not restart.
+                                if (picked.id != selected?.id) {
+                                    error = ""
+                                    messages = emptyList()
+                                    selected = picked
+                                }
                             },
                             onClose = { contactsOpen = false },
                             modifier = listModifier,
@@ -656,6 +668,7 @@ private fun TelegramSurface(
                         state = ChatWorkspaceState(
                             chats = displayChats,
                             selectedChatId = chat?.id,
+                            selectedChat = chat?.let { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) },
                             messages = messages.map { row ->
                                 UiMessage(
                                     id = row.id,
