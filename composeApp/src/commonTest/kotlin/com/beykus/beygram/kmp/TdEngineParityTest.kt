@@ -246,6 +246,28 @@ class TdEngineParityTest {
     }
 
     @Test
+    fun chatListProjectionSplicesSortedNegativeAndExtremeIdsWithoutDuplicates() {
+        val projection = ChatListProjection()
+        val low = FolderChatItem(id = Long.MIN_VALUE, title = "low", order = 100L)
+        val middle = FolderChatItem(id = -5L, title = "middle", order = 200L)
+        val high = FolderChatItem(id = Long.MAX_VALUE, title = "high", order = 300L)
+        val initial = projection.update(mapOf(low.id to low, middle.id to middle, high.id to high), emptyList())
+        assertEquals(listOf(high.id, middle.id, low.id), initial.main.map { it.id })
+
+        // Update both ends of the sorted changed-id array, retaining the middle.
+        val changedLow = low.copy(order = 500L)
+        val changedHigh = high.copy(order = 400L)
+        val changed = projection.update(
+            mapOf(low.id to changedLow, middle.id to middle, high.id to changedHigh), emptyList(),
+            changedChatIds = setOf(high.id, low.id),
+        )
+        assertEquals(listOf(low.id, high.id, middle.id), changed.main.map { it.id })
+        assertSame(middle, changed.main.last())
+        val removed = projection.update(mapOf(middle.id to middle, high.id to changedHigh), emptyList())
+        assertEquals(listOf(high.id, middle.id), removed.main.map { it.id })
+    }
+
+    @Test
     fun chatListLoadsTo404AndCoalescesBurstUpdatesWithStableOrder() = runTest {
         withContext(Dispatchers.Default) {
             withTimeout(15_000) {

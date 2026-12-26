@@ -19,7 +19,10 @@ class ChatMediaAppAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun opensPhotoAndRequestsVoiceOnlyAfterExplicitDownload(): Unit = with(compose) {
-        val gateway = AndroidMediaWorkspaceFixture()
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val tone = File(target.filesDir, "original-voice.ogg").readBytes()
+        check(tone.size > 100 && tone.copyOfRange(0, 4).contentEquals("OggS".encodeToByteArray()))
+        val gateway = AndroidMediaWorkspaceFixture(tone)
         setContent { App(gateway) }
         fun capture(name:String) {
             val instrument = InstrumentationRegistry.getInstrumentation()
@@ -62,12 +65,21 @@ class ChatMediaAppAndroidTest {
         onNodeWithText("Скачать").performClick()
         onNodeWithText("Загрузка: 35%").assertIsDisplayed()
         capture("chat-media-progress")
-        runOnIdle { gateway.completeVoice() }
+        runOnIdle {
+            gateway.completeVoice()
+            check(gateway.cachedVoiceBytes()?.contentEquals(tone) == true)
+        }
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithText("Загружено в кэш приложения").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("chatTimeline").performScrollToKey(101L)
         onNodeWithText("Загружено в кэш приложения").assertIsDisplayed()
+        onNodeWithText("Не удалось загрузить медиа.").assertDoesNotExist()
         runOnIdle { check(4 in gateway.requests && 5 !in gateway.requests) }
+        capture("chat-media-cached")
     }
 }
-private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
+private class AndroidMediaWorkspaceFixture(private val tone: ByteArray) : Telegram, ChatMediaGateway {
     private val picture:ByteArray = ByteArrayOutputStream().also { out ->
         val bitmap=Bitmap.createBitmap(80,60,Bitmap.Config.ARGB_8888)
         try { bitmap.eraseColor(android.graphics.Color.rgb(40,72,155)); bitmap.compress(Bitmap.CompressFormat.PNG,100,out) }
@@ -77,10 +89,12 @@ private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
     private val avatar = ref(1,ChatMediaKind.Avatar)
     private val full = ref(2,ChatMediaKind.Photo)
     private val thumbnail = ref(3,ChatMediaKind.Thumbnail)
-    private val voice = ref(4,ChatMediaKind.Voice)
+    private val voice = ChatMediaRef(42,4,ChatMediaKind.Voice,tone.size.toLong(),canDownload=true)
     private val protected = ref(5,ChatMediaKind.Document,false)
     val requests = mutableSetOf<Int>()
-    private val voiceState = MutableStateFlow<ChatMediaTransfer>(ChatMediaTransfer.Downloading(35,100))
+    private val voiceState = MutableStateFlow<ChatMediaTransfer>(
+        ChatMediaTransfer.Downloading((tone.size.toLong() * 35 + 99) / 100, tone.size.toLong())
+    )
 
     override val login = MutableStateFlow(LoginStep.Ready)
     override val changedChats = emptyFlow<Long>()
@@ -107,5 +121,6 @@ private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
             else -> flowOf(ChatMediaTransfer.Cached(picture))
         }
     }
-    fun completeVoice() { voiceState.value = ChatMediaTransfer.Cached(null) }
+    fun completeVoice() { voiceState.value = ChatMediaTransfer.Cached(null, tone.copyOf()) }
+    fun cachedVoiceBytes(): ByteArray? = (voiceState.value as? ChatMediaTransfer.Cached)?.voiceBytes
 }

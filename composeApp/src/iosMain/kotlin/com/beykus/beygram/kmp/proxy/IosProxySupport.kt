@@ -9,6 +9,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFTypeRefVar
@@ -25,6 +26,8 @@ import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.create
+import platform.Foundation.writeToFile
+import platform.posix.memcpy
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
@@ -115,7 +118,7 @@ internal object IosProfileFiles {
         val manager = NSFileManager.defaultManager
         val base = manager.URLForDirectory(
             NSApplicationSupportDirectory,
-            domain = NSUserDomainMask,
+            inDomain = NSUserDomainMask,
             appropriateForURL = null,
             create = true,
             error = null,
@@ -163,10 +166,10 @@ internal object IosProfileFiles {
 }
 
 internal fun NSData.toByteArray(): ByteArray {
-    val size = length.toInt()
-    if (size <= 0) return ByteArray(0)
-    val bytes = ByteArray(size)
-    bytes.usePinned { pinned -> getBytes(pinned.addressOf(0), length) }
+    if (length == 0uL) return ByteArray(0)
+    require(length <= Int.MAX_VALUE.toULong()) { "NSData exceeds Kotlin byte array capacity" }
+    val bytes = ByteArray(length.toInt())
+    bytes.usePinned { pinned -> memcpy(pinned.addressOf(0), this.bytes, length) }
     return bytes
 }
 

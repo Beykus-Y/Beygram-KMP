@@ -57,19 +57,25 @@ internal fun resolveArtworkRedirect(baseUrl: String, location: String): String? 
 }
 
 /** Generic byte-bounded LRU used by the artwork cache (deterministic and unit-testable). */
-internal class ByteBoundedLru<V>(
+internal class ByteBoundedLru<V : Any>(
     private val maxBytes: Long,
     private val weigh: (V) -> Long,
 ) {
-    private val entries = LinkedHashMap<String, V>(16, 0.75f, true)
+    // Insertion-ordered common Kotlin map; remove/reinsert on access to
+    // implement the access-order LinkedHashMap behavior on every target.
+    private val entries = linkedMapOf<String, V>()
     var sizeBytes: Long = 0L
         private set
     val size: Int get() = entries.size
 
-    fun get(key: String): V? = entries[key]
+    fun get(key: String): V? {
+        val value = entries.remove(key) ?: return null
+        entries[key] = value
+        return value
+    }
 
     fun put(key: String, value: V) {
-        entries.remove(key)?.let { sizeBytes -= weigh(it) }
+        entries.remove(key)?.let { sizeBytes -= weigh(it).coerceAtLeast(0L) }
         val weight = weigh(value).coerceAtLeast(0L)
         if (weight > maxBytes) return
         entries[key] = value

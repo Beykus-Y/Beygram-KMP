@@ -33,6 +33,27 @@ class RemoteArtworkCacheTest {
         assertEquals("2".repeat(30), lru.get("a"))
     }
 
+    @Test fun lruReplacementAndClearPreserveWeightAndAccessOrder() {
+        val lru = ByteBoundedLru<Int>(maxBytes = 10L) { it.toLong() }
+        lru.put("zero", -1)
+        lru.put("zero", 0)
+        assertEquals(0L, lru.sizeBytes)
+        lru.put("a", 5)
+        lru.put("b", 5)
+        assertEquals(5, lru.get("a"))
+        lru.put("c", 5)
+        assertNull(lru.get("b"))
+        assertEquals(5, lru.get("a"))
+        assertEquals(5, lru.get("c"))
+        assertEquals(10L, lru.sizeBytes)
+        lru.put("a", 11)
+        assertNull(lru.get("a"))
+        assertEquals(5L, lru.sizeBytes)
+        lru.clear()
+        assertEquals(0L, lru.sizeBytes)
+        assertEquals(0, lru.size)
+    }
+
     @Test fun artworkUrlValidationRejectsNonHttpsAndControlCharacters() {
         assertTrue(isValidArtworkUrl("https://i1.sndcdn.com/artwork-1.jpg"))
         assertFalse(isValidArtworkUrl("http://i1.sndcdn.com/artwork-1.jpg"))
