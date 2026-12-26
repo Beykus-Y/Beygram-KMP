@@ -33,6 +33,13 @@ test -z "$(find "$a" -name embedded.mobileprovision -o -name _CodeSignature -o -
   xcrun otool -L "$a/BeyGram" | grep '@rpath/BeyGramKmp.framework/BeyGramKmp'
   xcrun otool -l "$a/BeyGram" | grep '@executable_path/Frameworks'
   xcrun nm "$framework/BeyGramKmp" > "$stage/td-symbols"
+  if grep -Eq 'SimulatorWorkspaceFixture|BeyGramSimulatorFixtureViewController' "$stage/td-symbols"; then
+    echo "Simulator test fixture leaked into device framework" >&2; exit 1
+  fi
+  if LC_ALL=C grep -aFq -- '--beygram-ui-test-fixture' "$a/BeyGram"; then
+    echo "Simulator fixture launch argument leaked into device host" >&2; exit 1
+  fi
+  echo "Simulator fixture excluded from device host and framework"
   for symbol in td_create_client_id td_receive td_send; do
     grep -E "[[:space:]][Tt][[:space:]]_${symbol}$" "$stage/td-symbols"
   done

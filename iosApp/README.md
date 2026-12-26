@@ -19,6 +19,21 @@ bash iosApp/scripts/package-device.sh build/ios-host/Build/Products/Release-ipho
 
 The `BeyGram-unsigned-iphoneos-arm64` Actions artifact contains `BeyGram.ipa`, `SHA256SUMS`, `REVISION` and device binary validation. There is no signing identity, distribution profile, credential embedding or auto-publication. The Simulator builds its *own* framework and app; it does not install this device IPA.
 
+## Offline simulator workspace checks
+
+The normal simulator launch uses the same native TDLib host and private storage as the device; the fresh UI test verifies the empty API ID/hash screen and keyboard without entering credentials. For the Ready workspace/keyboard/player UI tests, build a **separate Debug simulator framework**:
+
+```sh
+bash gradlew :composeApp:linkDebugFrameworkIosSimulatorArm64 -PbeygramSimulatorUiTestFixture=true
+xcodebuild -project iosApp/BeyGram.xcodeproj -scheme BeyGram -configuration Debug \
+  -destination 'id=<booted-simulator-UUID>' -derivedDataPath ./build/ios-simulator-tests \
+  KMP_FRAMEWORK_DIR="$PWD/composeApp/build/bin/iosSimulatorArm64/debugFramework" \
+  BEYGRAM_SIM_UI_TEST_SWIFT_CONDITIONS=BEYGRAM_UI_TEST_FIXTURE \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO test
+```
+
+Only that exact Debug simulator Gradle task may include the fixture source. The Swift shell requires the matching simulator Debug build condition **and** the explicit `--beygram-ui-test-fixture` launch argument; without it the app always uses the real native gateway. The fixture supplies one synthetic Ready chat to the real Compose workspace, never opens a TDLib database or sends/authenticates, and disables notifications. The player runs the actual Apple audio transport on the original generated 12-second Afterglow chime, with background activation and pause/freeze/resume/close checks in separate launches. Normal simulator/device frameworks and the packaged device host are checked for fixture exclusion. This does not establish physical-device login or audio output.
+
 ## Native audio
 
 `iosMain` contains the Compose deck and native AVPlayer transport. The Swift shell installs the transport and security-scoped Files picker once. The existing music UI drives a real native clock for the original Afterglow demo and user-selected audio. The playback category is activated on explicit Play, not launch; leaving the app does not intentionally stop music. Loss of route/interruption pauses audio and requires explicit resume. Closing releases the session, player item, temporary input and any security-scoped grant. The common catalogue’s iOS Ktor engine remains unavailable; no alternative credential/network route is used. Physical speakers, interruptions, Bluetooth and a live Telegram account need separate acceptance.

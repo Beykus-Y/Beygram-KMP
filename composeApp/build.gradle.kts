@@ -108,6 +108,18 @@ kotlin {
         }
     }
 }
+// XCUI runs against a separate offline simulator-only fixture. The opt-in is
+// accepted only for the one Debug simulator framework link, never a device/release
+// build or the normal simulator framework. No fixture source in those compilations.
+if (providers.gradleProperty("beygramSimulatorUiTestFixture").orNull == "true") {
+    check(gradle.startParameter.taskNames == listOf(":composeApp:linkDebugFrameworkIosSimulatorArm64")) {
+        "Simulator workspace fixture may only be linked by the explicit Debug simulator framework task"
+    }
+    kotlin.sourceSets.getByName("iosSimulatorArm64Main").kotlin.srcDir(
+        "src/iosSimulatorArm64Main/uiTestFixtures/kotlin",
+    )
+}
+
 compose.desktop.application {
     mainClass = "com.beykus.beygram.kmp.MainKt"
     nativeDistributions {

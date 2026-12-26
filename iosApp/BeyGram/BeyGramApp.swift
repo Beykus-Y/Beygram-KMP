@@ -5,9 +5,18 @@ import BeyGramKmp
 @MainActor
 final class AppSession: ObservableObject {
     let gateway: Telegram?
+    let simulatorFixture: Bool
     private let audio = AppleAudioHostBridge()
     init(fileManager: FileManager = .default) {
         AppleAudioKt.installAppleAudio(host: audio)
+        #if BEYGRAM_UI_TEST_FIXTURE && DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--beygram-ui-test-fixture") {
+            simulatorFixture = true
+            gateway = SimulatorWorkspaceFixtureKt.createBeyGramSimulatorWorkspaceFixture()
+            return
+        }
+        #endif
+        simulatorFixture = false
         do {
             let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                               appropriateFor: nil, create: true)
@@ -33,8 +42,14 @@ final class AppSession: ObservableObject {
 
 struct WorkspaceController: UIViewControllerRepresentable {
     let gateway: Telegram
+    let simulatorFixture: Bool
     func makeUIViewController(context: Context) -> UIViewController {
-        IosKt.BeyGramViewController(gateway: gateway)
+        #if BEYGRAM_UI_TEST_FIXTURE && DEBUG && targetEnvironment(simulator)
+        if simulatorFixture {
+            return SimulatorWorkspaceFixtureKt.BeyGramSimulatorFixtureViewController(gateway: gateway)
+        }
+        #endif
+        return IosKt.BeyGramViewController(gateway: gateway)
     }
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
@@ -47,7 +62,7 @@ struct BeyGramApp: App {
             if let gateway = session.gateway {
                 // SwiftUI lays the view out in its safe container; Compose handles keyboard avoidance.
                 // Do not resize from both SwiftUI and Compose when the software keyboard appears.
-                WorkspaceController(gateway: gateway)
+                WorkspaceController(gateway: gateway, simulatorFixture: session.simulatorFixture)
                     .ignoresSafeArea(.keyboard)
             } else {
                 VStack(spacing: 12) {

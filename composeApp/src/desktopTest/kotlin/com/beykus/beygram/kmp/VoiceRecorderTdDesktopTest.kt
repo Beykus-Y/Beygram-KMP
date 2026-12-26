@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.test.Test
@@ -35,7 +36,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration
 
 private class VoiceRecorderTdFixture : TdLib {
-    val requests = mutableListOf<JsonObject>()
+    val requests = CopyOnWriteArrayList<JsonObject>()
     private val events = Channel<String>(Channel.UNLIMITED)
 
     private fun emitAuth(type: String) {
