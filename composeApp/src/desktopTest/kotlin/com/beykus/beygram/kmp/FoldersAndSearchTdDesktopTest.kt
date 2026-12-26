@@ -342,26 +342,37 @@ class FoldersAndSearchTdDesktopTest {
                     assertEquals(
                         listOf(ChatFolderTab.Folder(10), ChatFolderTab.Main, ChatFolderTab.Folder(20)),
                         orderedFolderTabs(snapshot),
+                        "native folder tab order",
                     )
 
                     fixture.emitFolderUnread(10, 4)
                     val updated = gateway.chatFolders.first { it.folders.first().unreadChats == 4 }
-                    assertEquals(4, updated.folders.first().unreadChats)
+                    assertEquals(4, updated.folders.first().unreadChats, "native unread count")
 
                     gateway.selectChatList(ChatListFilterTarget.Folder(10)).getOrThrow()
-                    assertEquals(ChatListFilterTarget.Folder(10), gateway.activeChatList.value)
+                    assertEquals(ChatListFilterTarget.Folder(10), gateway.activeChatList.value, "selected folder")
                     val folderItems = gateway.activeChats.value
-                    assertEquals(listOf(102L, 101L), folderItems.map { it.id })
-                    assertTrue(folderItems.first().isPinned)
+                    assertEquals(listOf(102L, 101L), folderItems.map { it.id }, "folder rows after selection returns")
+                    assertTrue(folderItems.first().isPinned, "native pinned row stays first")
 
                     // Deleting the active folder must fall back to Main
                     fixture.emitFolders(listOf(20 to "News"), mainPos = 0)
-                    gateway.chatFolders.first { it.folders.size == 1 }
-                    assertEquals(ChatListFilterTarget.Main, gateway.activeChatList.value)
+                    val remaining = gateway.chatFolders.first { it.folders.map { folder -> folder.id } == listOf(20) }
+                    assertEquals(listOf(20), remaining.folders.map { it.id })
+                    // The native handler emits folder metadata, then load states
+                    // and the independent active-list flow. Metadata alone is
+                    // not a barrier for the fallback; await the actual state.
+                    val fallback = gateway.activeChatList.first { it == ChatListFilterTarget.Main }
+                    assertEquals(ChatListFilterTarget.Main, fallback, "removed folder falls back to Main")
+                    assertFalse(10 in gateway.folderLoadStates.value)
 
-                    // Auth loss clears folder state
+                    // Auth loss clears all account-bound folder state.
                     fixture.emitAuth("authorizationStateClosing")
                     gateway.chatFolders.first { !it.initialized && it.folders.isEmpty() }
+                    gateway.folderChats.first { it.isEmpty() }
+                    gateway.activeChats.first { it.isEmpty() }
+                    gateway.folderLoadStates.first { it.isEmpty() }
+                    assertEquals(ChatListFilterTarget.Main, gateway.activeChatList.value)
                 }
             }
         } finally {

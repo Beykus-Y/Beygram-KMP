@@ -6,6 +6,7 @@ import androidx.compose.material.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.ui.workspaceGeometry
@@ -21,7 +22,8 @@ internal fun ProviderWorkspaceCard(
     val geometry = workspaceGeometry()
     val shape = RoundedCornerShape(geometry.cardRadius)
     Surface(
-        modifier = modifier.workspaceSurface(shape, color, outline = geometry.classic, elevated = false),
+        modifier = modifier.workspaceSurface(shape, color, outline = geometry.classic, elevated = false)
+            .testTag("providerWorkspaceCard"),
         shape = shape,
         color = Color.Transparent,
         contentColor = MaterialTheme.colors.onSurface,

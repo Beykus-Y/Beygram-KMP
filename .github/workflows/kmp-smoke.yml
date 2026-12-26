@@ -20,10 +20,54 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - name: Compile and run the desktop UI with the bundled native DLL
+      - name: Run isolated M34 and M37 UI parity tests on Windows
+        id: parity_preflight
+        continue-on-error: true
+        timeout-minutes: 12
         shell: pwsh
         run: |
-          .\gradlew.bat :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest :composeApp:run --args="--smoke" --stacktrace
+          $PSNativeCommandUseErrorActionPreference = $false
+          .\gradlew.bat --no-build-cache --console=plain -I scripts/m37/desktop-parity-diagnostics.gradle :composeApp:desktopTest --rerun --tests "*SpecialtyPanelGeometryTest" --tests "*ChatMusicCoexistenceTest" --stacktrace
+          $code = $LASTEXITCODE
+          $proof = "build/parity-preflight"
+          New-Item -ItemType Directory -Force $proof | Out-Null
+          "gradle_exit=$code" | Set-Content "$proof/exit-status.txt"
+          foreach ($class in @("SpecialtyPanelGeometryTest","ChatMusicCoexistenceTest")) {
+            $result = "composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.$class.xml"
+            if (Test-Path -LiteralPath $result) {
+              Copy-Item -LiteralPath $result -Destination $proof -ErrorAction Stop
+              Remove-Item -LiteralPath $result -ErrorAction Stop
+            }
+          }
+          if ($code -eq 0) {
+            $expected = @{ SpecialtyPanelGeometryTest = 5; ChatMusicCoexistenceTest = 1 }
+            foreach ($class in $expected.Keys) {
+              $file = "$proof/TEST-com.beykus.beygram.kmp.$class.xml"
+              if (!(Test-Path -LiteralPath $file)) { Write-Warning "Missing fresh $class XML"; $code = 1; continue }
+              [xml]$result = Get-Content -LiteralPath $file -Raw
+              $suite = $result.testsuite
+              if ([int]$suite.tests -ne $expected[$class] -or [int]$suite.failures -ne 0 -or [int]$suite.errors -ne 0 -or [int]$suite.skipped -ne 0) {
+                Write-Warning "Unexpected result in fresh $class XML"; $code = 1
+              }
+            }
+          }
+          "preflight_gate_exit=$code" | Add-Content "$proof/exit-status.txt"
+          exit $code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: parity-preflight-windows
+          path: |
+            build/parity-preflight/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
+            build/parity-preflight/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
+            build/parity-preflight/exit-status.txt
+          if-no-files-found: warn
+          retention-days: 5
+      - name: Compile and run the desktop UI with the bundled native DLL
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          .\gradlew.bat --no-build-cache --console=plain -I scripts/m37/desktop-parity-diagnostics.gradle :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --rerun :composeApp:run --args="--smoke" --stacktrace
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: media-proof-desktop
@@ -38,10 +82,17 @@ jobs:
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.FoldersAndSearchTdDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GhostModeFilePersistenceDesktopTest.xml
           if-no-files-found: warn
           retention-days: 5
+      - name: Require isolated parity test success as well as the full suite
+        if: always()
+        shell: pwsh
+        run: if ("${{ steps.parity_preflight.outcome }}" -ne "success") { exit 1 }
   desktop-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -82,15 +133,53 @@ jobs:
           rm -rf -- "$results"
           test ! -e "$results"
           exit "$code"
+      - name: Run isolated M34 and M37 UI parity tests on Linux
+        id: parity_preflight
+        continue-on-error: true
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          code=0
+          xvfb-run -a bash gradlew --no-build-cache --console=plain -I scripts/m37/desktop-parity-diagnostics.gradle :composeApp:desktopTest --rerun --tests '*SpecialtyPanelGeometryTest' --tests '*ChatMusicCoexistenceTest' --stacktrace || code=$?
+          proof=build/parity-preflight
+          mkdir -p "$proof"
+          printf 'gradle_exit=%s\n' "$code" > "$proof/exit-status.txt"
+          for class in SpecialtyPanelGeometryTest ChatMusicCoexistenceTest; do
+            result="composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.$class.xml"
+            if [[ -f "$result" ]]; then
+              cp "$result" "$proof/"
+              rm -- "$result"
+            fi
+          done
+          if (( code == 0 )); then
+            python3 - "$proof" <<'PY' || code=$?
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+          proof = Path(sys.argv[1])
+          for name, count in (("SpecialtyPanelGeometryTest", 5), ("ChatMusicCoexistenceTest", 1)):
+              suite = ET.parse(proof / ("TEST-com.beykus.beygram.kmp." + name + ".xml")).getroot()
+              assert int(suite.attrib["tests"]) == count, name
+              assert all(int(suite.attrib[key]) == 0 for key in ("failures", "errors", "skipped")), name
+          PY
+          fi
+          printf 'preflight_gate_exit=%s\n' "$code" >> "$proof/exit-status.txt"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: parity-preflight-linux
+          path: |
+            build/parity-preflight/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
+            build/parity-preflight/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
+            build/parity-preflight/exit-status.txt
+          if-no-files-found: warn
+          retention-days: 5
       - name: Run all pure-Kotlin desktop test suites on Linux
+        if: ${{ !cancelled() }}
         env:
           BEYGRAM_CONTACTS_DIAGNOSTICS: ${{ github.event_name == 'pull_request' && github.head_ref == 'feat/parity-contacts' && '1' || '0' }}
-        run: |
-          if [[ "$BEYGRAM_CONTACTS_DIAGNOSTICS" == '1' ]]; then
-            xvfb-run -a bash gradlew :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --rerun --no-build-cache --stacktrace
-          else
-            xvfb-run -a bash gradlew :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --stacktrace
-          fi
+        run: xvfb-run -a bash gradlew --no-build-cache --console=plain -I scripts/m37/desktop-parity-diagnostics.gradle :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --rerun --stacktrace
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -99,11 +188,18 @@ jobs:
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.FoldersAndSearchTdDesktopTest.xml
             ${{ runner.temp }}/contacts-isolated/ContactsAppTest.xml
             ${{ runner.temp }}/contacts-isolated/exit-code.txt
           if-no-files-found: warn
           retention-days: 5
+      - name: Require isolated parity test success as well as the full suite
+        if: always()
+        shell: bash
+        run: test "${{ steps.parity_preflight.outcome }}" = success
       # The isolated run is diagnostic, not allowed to greenwash a failure. The
       # complete suite is still mandatory, even if the isolated run failed.
       - name: Require isolated diagnostic success after complete suite
