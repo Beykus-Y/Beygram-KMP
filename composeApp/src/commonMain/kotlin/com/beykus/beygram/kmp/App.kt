@@ -470,9 +470,13 @@ private fun TelegramSurface(
                             onOpenChat = { picked ->
                                 contactsOpen = false
                                 searchOpen = false
-                                error = ""
-                                messages = emptyList()
-                                selected = picked
+                                // Selecting the already-open contact must not discard
+                                // its history: the selected-chat effect would not restart.
+                                if (picked.id != selected?.id) {
+                                    error = ""
+                                    messages = emptyList()
+                                    selected = picked
+                                }
                             },
                             onClose = { contactsOpen = false },
                             modifier = listModifier,
