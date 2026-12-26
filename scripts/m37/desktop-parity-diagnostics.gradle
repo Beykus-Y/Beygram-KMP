@@ -1,0 +1,22 @@
+// Test-only logging for the existing KMP desktop jobs. No changes to test selection or production configuration.
+import org.gradle.api.tasks.testing.Test
+
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':composeApp')
+    app.tasks.withType(Test).configureEach { task ->
+        if (task.name != 'desktopTest') return
+        task.beforeTest { descriptor ->
+            task.logger.lifecycle("PARITY_TEST_START " + descriptor.className + "." + descriptor.name)
+        }
+        task.afterTest { descriptor, result ->
+            task.logger.lifecycle("PARITY_TEST_END " + descriptor.className + "." + descriptor.name +
+                " " + result.resultType + " elapsedMs=" + (result.endTime-result.startTime))
+        }
+        task.onOutput { descriptor, event ->
+            event.message.readLines().each { line ->
+                if (line.startsWith('M34_PHASE ') || line.startsWith('M37_CHAT_PHASE ') || line.startsWith('M37_CHAT_PCM '))
+                    task.logger.lifecycle(line)
+            }
+        }
+    }
+}
