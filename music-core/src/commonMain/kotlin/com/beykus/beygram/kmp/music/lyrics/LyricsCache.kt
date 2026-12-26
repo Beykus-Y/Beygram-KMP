@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp.music.lyrics
 
 import com.beykus.beygram.kmp.music.platformTimeMillis
+import com.beykus.beygram.kmp.music.LyricWord
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -81,7 +82,11 @@ class LyricsCache(
         val entry = Entry(result, nowMs, ttl)
         putMemory(cacheKey, entry)
         val storage = disk ?: return
-        runCatching { storage.write(hashKey(cacheKey), encodeEntry(entry)) }
+        runCatching {
+            val encoded = encodeEntry(entry)
+            if (encoded.length <= MAX_RECORD_CHARS) storage.write(hashKey(cacheKey),encoded)
+            else storage.remove(hashKey(cacheKey))
+        }
     }
 
     private fun removeLocked(cacheKey: String) {
@@ -123,6 +128,7 @@ class LyricsCache(
     }
 
     private fun decodeEntry(raw: String): Entry? {
+        if (raw.length > MAX_RECORD_CHARS) return null
         val obj = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
         if (obj.int("version") != FORMAT_VERSION) return null
         val storedAt = obj.long("storedAtMs") ?: return null
@@ -142,11 +148,13 @@ class LyricsCache(
         buildMap {
             put("mode", JsonPrimitive(doc.mode.name))
             put("source", JsonPrimitive(doc.source.name))
-            put("lines", JsonArray(doc.lines.map { line ->
+            val lines = if (doc.isSynced) validatedTimedLines(doc.lines) else doc.withoutWordTimings().lines
+            put("lines", JsonArray(lines.map { line ->
                 JsonObject(
                     buildMap {
                         put("ts", line.timestampMs?.let { JsonPrimitive(it) } ?: JsonNull)
                         put("text", JsonPrimitive(line.text))
+                        if (line.words.isNotEmpty()) put("words",JsonArray(line.words.map(::encodeWord)))
                     },
                 )
             }))
@@ -167,11 +175,11 @@ class LyricsCache(
             val text = line.string("text") ?: return@mapNotNull null
             val ts = line["ts"]
             val timestamp = if (ts == null || ts is JsonNull) null else (ts as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-            LyricsLine(timestamp, text)
+            LyricsLine(timestamp,text,decodeWords(line,text))
         }.orEmpty()
         return LyricsDocument(
             mode = mode,
-            lines = lines,
+            lines = if (mode == LyricsMode.Synced) validatedTimedLines(lines) else lines.map { it.copy(words = emptyList()) },
             plainText = obj.string("plainText"),
             title = obj.string("title"),
             artist = obj.string("artist"),
@@ -179,6 +187,31 @@ class LyricsCache(
             copyrightHolder = obj.string("copyrightHolder"),
             instrumental = (obj["instrumental"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false,
         )
+    }
+
+    private fun encodeWord(word: LyricWord): JsonObject = JsonObject(mapOf(
+        "start" to JsonPrimitive(word.startMs),
+        "end" to JsonPrimitive(word.endMs),
+        "from" to JsonPrimitive(word.startCharIndex),
+        "to" to JsonPrimitive(word.endCharIndexExclusive),
+        "background" to JsonPrimitive(word.isBackgroundVocal),
+    ))
+
+    /** v1 entries without words remain readable; a malformed word list degrades to line-only. */
+    private fun decodeWords(line: JsonObject, text: String): List<LyricWord> {
+        val raw = line["words"] as? JsonArray ?: return emptyList()
+        if (raw.size > MAX_WORDS_PER_LINE) return emptyList()
+        val words = ArrayList<LyricWord>(raw.size)
+        for (element in raw) {
+            val obj = element as? JsonObject ?: return emptyList()
+            val start = obj.long("start") ?: return emptyList()
+            val end = obj.long("end") ?: return emptyList()
+            val from = obj.int("from") ?: return emptyList()
+            val to = obj.int("to") ?: return emptyList()
+            val background = (obj["background"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
+            words += LyricWord.validated(text,start,end,from,to,background) ?: return emptyList()
+        }
+        return words
     }
 
     private fun JsonObject.string(key: String): String? {
@@ -194,6 +227,7 @@ class LyricsCache(
         const val DEFAULT_FOUND_TTL_MS = 7L * 24 * 60 * 60 * 1000
         const val DEFAULT_NOT_FOUND_TTL_MS = 6L * 60 * 60 * 1000
         private const val FORMAT_VERSION = 1
+        private const val MAX_RECORD_CHARS = 2 * 1024 * 1024
 
         internal fun hashKey(key: String): String {
             var hash = -3750763034362895579L // FNV-1a 64-bit offset basis

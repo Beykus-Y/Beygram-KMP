@@ -39,7 +39,7 @@ class LrcLibLyricsProvider(
                     if (obj == null) {
                         sawInvalid = true
                     } else {
-                        parseRecord(obj, primary)?.let { return LyricsFetchResult.Found(it) }
+                        parseRecord(obj, primary, track)?.let { return LyricsFetchResult.Found(it) }
                     }
                 }
                 exact.status == 404 -> Unit
@@ -68,7 +68,7 @@ class LrcLibLyricsProvider(
                             var best: Pair<LyricsDocument, Float>? = null
                             for (element in array) {
                                 val obj = element as? JsonObject ?: continue
-                                val candidate = parseRecordWithScore(obj, primary) ?: continue
+                                val candidate = parseRecordWithScore(obj, primary, track) ?: continue
                                 if (best == null || candidate.second > best.second) best = candidate
                             }
                             best?.let { return LyricsFetchResult.Found(it.first) }
@@ -130,10 +130,10 @@ class LrcLibLyricsProvider(
         query.album?.takeIf { it.isNotBlank() }?.let { put("album_name", it) }
     }
 
-    private fun parseRecord(obj: JsonObject, query: LyricsQuery): LyricsDocument? =
-        parseRecordWithScore(obj, query)?.first
+    private fun parseRecord(obj: JsonObject, query: LyricsQuery, track: LyricsTrack): LyricsDocument? =
+        parseRecordWithScore(obj, query, track)?.first
 
-    private fun parseRecordWithScore(obj: JsonObject, query: LyricsQuery): Pair<LyricsDocument, Float>? {
+    private fun parseRecordWithScore(obj: JsonObject, query: LyricsQuery, track: LyricsTrack): Pair<LyricsDocument, Float>? {
         val title = obj.string("trackName") ?: obj.string("name") ?: return null
         val artist = obj.string("artistName").orEmpty()
         val album = obj.string("albumName")
@@ -152,9 +152,13 @@ class LrcLibLyricsProvider(
         if (syncedRaw != null) {
             val parsed = LrcParser.parse(syncedRaw)
             if (parsed.mode == LyricsMode.Synced && parsed.lines.isNotEmpty()) {
+                // Precise cues require a verified recording, not just an acceptable fuzzy text match.
+                val verifiedRecording = !instrumental && LyricsMatcher.isSameTimedRecording(
+                    track,query,title,artist,album,durationMs,
+                )
                 return LyricsDocument(
                     mode = LyricsMode.Synced,
-                    lines = parsed.lines,
+                    lines = if (verifiedRecording) parsed.lines else parsed.lines.map { it.copy(words = emptyList()) },
                     title = title,
                     artist = artist,
                     source = LyricsSource.LrcLib,

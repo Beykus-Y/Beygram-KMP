@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -46,6 +48,7 @@ import com.beykus.beygram.kmp.music.lyrics.LyricsDocument
 import com.beykus.beygram.kmp.music.lyrics.LyricsLine
 import com.beykus.beygram.kmp.music.lyrics.LyricsLoadState
 import com.beykus.beygram.kmp.music.lyrics.LyricsMode
+import com.beykus.beygram.kmp.music.lyrics.activeLyricWordIndex
 import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
 import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -253,12 +256,11 @@ private fun SyncedLyricsView(
     val p = workspaceColors()
     val listState = rememberLazyListState()
     val latestPosition by androidx.compose.runtime.rememberUpdatedState(positionMs)
-    // Keyed only on the document: the clock is read inside derivedStateOf (via the provider),
-    // so 180ms position ticks never rebuild the derived state or recompose this view.
-    val activeIndex by remember(document, positionMsProvider) {
-        derivedStateOf {
-            document.activeLineIndex(positionMsProvider?.invoke() ?: latestPosition)
-        }
+    // Read the same backend clock for line and word highlighting. Only changed derived indices
+    // recompose the view/active row; there is no separate animation or estimated word clock.
+    val currentPosition = remember(positionMsProvider) { { positionMsProvider?.invoke() ?: latestPosition } }
+    val activeIndex by remember(document,currentPosition) {
+        derivedStateOf { document.activeLineIndex(currentPosition()) }
     }
     var userDetached by remember(document) { mutableStateOf(false) }
     var autoScrolling by remember { mutableStateOf(false) }
@@ -315,6 +317,8 @@ private fun SyncedLyricsView(
                 LyricLineRow(
                     line = line,
                     phase = phase,
+                    nextLineMs = document.lines.getOrNull(index+1)?.timestampMs,
+                    positionMsProvider = currentPosition,
                     onClick = {
                         val timestamp = line.timestampMs ?: return@LyricLineRow
                         userDetached = false
@@ -351,6 +355,8 @@ private fun SyncedLyricsView(
 private fun LyricLineRow(
     line: LyricsLine,
     phase: LinePhase,
+    nextLineMs: Long?,
+    positionMsProvider: () -> Long,
     onClick: () -> Unit,
 ) {
     val p = workspaceColors()
@@ -365,9 +371,25 @@ private fun LyricLineRow(
     val weight = if (phase == LinePhase.Active) FontWeight.ExtraBold else FontWeight.Medium
     val shape = RoundedCornerShape(10.dp)
     val background = if (phase == LinePhase.Active) p.selection.copy(alpha = 0.55f) else Color.Transparent
+    val words = remember(line,nextLineMs) { line.validatedWords(nextLineMs) }
+    // Inactive rows never subscribe to the changing player position.
+    val activeWord = if (phase == LinePhase.Active && words.isNotEmpty()) {
+        val index by remember(words,positionMsProvider) {
+            derivedStateOf { activeLyricWordIndex(words,positionMsProvider()) }
+        }
+        words.getOrNull(index)
+    } else null
+    val annotated = remember(line.text,activeWord,p.accentInk) {
+        buildAnnotatedString {
+            append(line.text.ifBlank { "♪" })
+            activeWord?.let { word ->
+                addStyle(SpanStyle(color = p.accentInk),word.startCharIndex,word.endCharIndexExclusive)
+            }
+        }
+    }
     Text(
-        text = line.text.ifBlank { "♪" },
-        color = color,
+        text = annotated,
+        color = if (activeWord != null) p.muted else color,
         fontSize = fontSize,
         lineHeight = lineHeight,
         fontWeight = weight,
@@ -378,7 +400,11 @@ private fun LyricLineRow(
             .clickable(enabled = line.timestampMs != null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .semantics {
-                if (phase == LinePhase.Active) stateDescription = "Текущая строка"
+                if (phase == LinePhase.Active) {
+                    stateDescription = if (activeWord == null) "Текущая строка" else
+                        "Текущая строка, активное слово: " +
+                            line.text.substring(activeWord.startCharIndex,activeWord.endCharIndexExclusive)
+                }
             },
     )
 }
