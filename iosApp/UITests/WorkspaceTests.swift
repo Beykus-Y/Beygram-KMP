@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 
 /// The fresh host test is intentionally unauthenticated. The other tests use the explicitly
 /// opted-in, offline Debug simulator gateway, but render the real shared workspace and player.
@@ -9,6 +10,24 @@ final class WorkspaceTests: XCTestCase {
         app.launch() // No fixture argument: the production app-private TDLib host must be used.
         defer { app.terminate() }
 
+        let first = credentialFields(in: app)
+        // Each assertion opens an actual software keyboard from a closed state; do not
+        // enter API keys, hashes, or any authentication action.
+        focusCredential(first.id, in: app)
+        XCTAssertFalse(first.submit.isEnabled)
+        capture("credential-free-keyboard")
+
+        // The keyboard must independently open for the hash input, rather than letting an
+        // already-visible keyboard from the ID input satisfy the second assertion.
+        app.terminate()
+        app.launch() // Still the fresh real native host, with no fixture argument.
+        let second = credentialFields(in: app)
+        focusCredential(second.hash, in: app)
+        XCTAssertFalse(second.submit.isEnabled)
+        capture("credential-free-hash-keyboard")
+    }
+
+    @MainActor private func credentialFields(in app: XCUIApplication) -> (id: XCUIElement, hash: XCUIElement, submit: XCUIElement) {
         // Compose exposes its inputs as TextView on the hosted simulator. Match the
         // exact semantic identifier/label instead of guessing positional native fields.
         let idView = app.textViews.matching(fieldPredicate("loginField", "Telegram API ID")).firstMatch
@@ -20,23 +39,48 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(waitFor(timeout: 15) { hashView.exists || hashText.exists || hashSecure.exists }, app.debugDescription)
         let idField = idView.exists ? idView : idText
         let hashField = hashView.exists ? hashView : hashSecure.exists ? hashSecure : hashText
-        XCTAssertTrue(waitHittable(idField, timeout: 10), app.debugDescription)
-        XCTAssertTrue(waitHittable(hashField, timeout: 10), app.debugDescription)
+        XCTAssertTrue(idField.exists && idField.isEnabled, app.debugDescription)
+        XCTAssertTrue(hashField.exists && hashField.isEnabled, app.debugDescription)
         XCTAssertNotEqual(idField, hashField, "API ID and hash must be separate input elements")
         let submit = button(app, "loginSubmit", fallback: "Продолжить")
         XCTAssertTrue(submit.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(submit.isEnabled, "Empty credentials must not permit submission")
         XCTAssertFalse(button(app, "musicNavButton", fallback: "Музыка").exists)
+        return (idField, hashField, submit)
+    }
 
-        XCTAssertTrue(waitHittable(idField, timeout: 10), app.debugDescription)
-        idField.tap()
+    @MainActor private func focusCredential(_ field: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(field.exists && field.isEnabled, app.debugDescription)
+        XCTAssertTrue(waitFor(timeout: 10) { !app.keyboards.firstMatch.exists },
+                      "A credential-free launch must begin with the software keyboard closed")
+        // The actual Compose accessibility TextView may have a visible screen frame
+        // without an XCTest hit point. Only in that case, tap inside its verified frame.
+        // The real software keyboard assertion below remains mandatory.
+        if field.isHittable {
+            field.tap()
+        } else {
+            guard field.exists, field.isEnabled, field.elementType == .textView else {
+                XCTFail("Only a present, enabled Compose TextView proxy may use frame-based tapping")
+                return
+            }
+            let window = app.windows.firstMatch
+            guard window.exists else { XCTFail("No visible window for credential field"); return }
+            let windowFrame = window.frame
+            let fieldFrame = field.frame
+            let visible = fieldFrame.intersection(windowFrame)
+            guard !visible.isNull, !visible.isInfinite, !fieldFrame.isInfinite,
+                  visible.width >= max(24,fieldFrame.width * 0.75), visible.height >= max(24,fieldFrame.height * 0.75),
+                  windowFrame.width > 0, windowFrame.height > 0,
+                  windowFrame.contains(CGPoint(x: fieldFrame.midX, y: fieldFrame.midY))
+            else {
+                XCTFail("Credential field has no visible tappable frame: \(fieldFrame) in \(windowFrame)")
+                return
+            }
+            let point = CGVector(dx: (fieldFrame.midX-windowFrame.minX)/windowFrame.width,
+                                 dy: (fieldFrame.midY-windowFrame.minY)/windowFrame.height)
+            window.coordinate(withNormalizedOffset: point).tap()
+        }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        capture("credential-free-keyboard")
-        XCTAssertTrue(waitHittable(hashField, timeout: 10), app.debugDescription)
-        hashField.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertFalse(submit.isEnabled)
-        // No API key, hash, credentials, or authentication action is entered.
     }
 
     @MainActor func testReadyWorkspaceKeyboardAndBackgroundMusic() throws {
