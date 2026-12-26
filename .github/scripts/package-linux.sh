@@ -58,11 +58,14 @@ else
     echo "Offline network namespace unavailable; no package will be published." >&2
     exit 1
 fi
-if "${offline[@]}" \
-    /usr/bin/env -i HOME="$work/home" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" \
-    XDG_DATA_HOME="$work/data" TMPDIR="$work/tmp" LANG=C.UTF-8 PATH=/usr/bin:/bin SKIKO_RENDER_API=SOFTWARE \
-    /usr/bin/timeout --kill-after=10s 100s /usr/bin/xvfb-run -a /usr/bin/env PATH="$work/empty-path" \
-    "$launcher" --smoke "--smoke-report=$report" > "$work/startup.log" 2>&1; then
+if (
+    cd "$work/extracted"
+    "${offline[@]}" \
+        /usr/bin/env -i HOME="$work/home" XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" \
+        XDG_DATA_HOME="$work/data" TMPDIR="$work/tmp" LANG=C.UTF-8 PATH=/usr/bin:/bin SKIKO_RENDER_API=SOFTWARE \
+        /usr/bin/timeout --kill-after=10s 100s /usr/bin/xvfb-run -a /usr/bin/env PATH="$work/empty-path" \
+        "$launcher" --smoke "--smoke-report=$report"
+) > "$work/startup.log" 2>&1; then
     :
 else
     status=$?
