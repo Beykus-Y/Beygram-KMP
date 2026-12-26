@@ -1,5 +1,9 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.contacts.ContactAddressBook
+import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
+import com.beykus.beygram.kmp.contacts.ContactOwnerChanged
+import com.beykus.beygram.kmp.contacts.TdAddressBook
 import com.beykus.beygram.kmp.folders.ChatFolderLoadState
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
 import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
@@ -50,7 +54,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ContactDirectoryGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -140,6 +144,8 @@ class TdGateway internal constructor(
     private val identityProbeVersion = MutableStateFlow(0L)
     private val identityVerified = MutableStateFlow(true)
     override val notificationIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
+    override val contactIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
+    override val contactOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
     private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
@@ -1056,6 +1062,28 @@ class TdGateway internal constructor(
         qrCloseFailed = true
         clearQrState(QrLoginState.Failed)
         _login.value = LoginStep.Loading
+    }
+
+    override suspend fun openAddressBook(): ContactAddressBook? = identityLock.withLock {
+        if (shuttingDown || !identityVerified.value || mediaResetting.value ||
+            _authorizationState.value !is AuthorizationStateReady) return@withLock null
+        val ownerClient = td
+        val ownerEpoch = _authEpoch.value
+        val ownerProbe = identityProbeVersion.value
+        fun current(): Boolean = !shuttingDown && ownerClient === td &&
+            ownerEpoch == _authEpoch.value && ownerProbe == identityProbeVersion.value &&
+            identityVerified.value && !mediaResetting.value && _authorizationState.value is AuthorizationStateReady
+        TdAddressBook(::current) { request ->
+            coroutineScope {
+                // Capture and dispatch under the same owner gate. A cancelled UI
+                // request never resumes into a newly authenticated account/client.
+                val pending = identityLock.withLock {
+                    if (!current()) throw ContactOwnerChanged()
+                    async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
+                }
+                pending.await().also { if (!current()) throw ContactOwnerChanged() }
+            }
+        }
     }
 
     override suspend fun chats(): List<ChatRow> {
