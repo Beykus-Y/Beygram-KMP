@@ -243,6 +243,11 @@ class TdChatArchiveTest {
                     gateway.folderLoadStates.value[10]?.loadedOnce == true }
                 gateway.selectChatList(ChatListFilterTarget.Folder(10)).getOrThrow()
                 val epoch = gateway.authEpoch.value
+                val music = gateway.telegramMusicGateway
+                val oldMusic = if (music.supported) assertNotNull(music.currentIdentity()) else {
+                    assertNull(music.currentIdentity())
+                    null
+                }
                 native.archiveFolderPositions[44] = mapOf(10 to 700L)
                 native.deferredGetChatIds += 44L
                 val oldPage = async { gateway.loadMoreFolderChats(10, 25) }
@@ -251,6 +256,7 @@ class TdChatArchiveTest {
                 native.deferNextGetMe = true
                 native.emitAuth("authorizationStateReady")
                 awaitArchiveCondition { native.deferredGetMe != null && !gateway.archiveIdentityVerified.value }
+                assertNull(music.currentIdentity(), "same-owner hold retires music while folder metadata is held")
                 native.emitArchiveFixtureFolders(listOf(10 to "Superseded rename", 20 to "Other"))
                 native.emitArchiveFixtureFolders(listOf(10 to "Current rename", 20 to "Other", 30 to "New folder"))
                 native.emitConnectionState("connectionStateReady")
@@ -261,6 +267,12 @@ class TdChatArchiveTest {
                     gateway.archiveIdentityVerified.value &&
                         gateway.chatFolders.value.folders.any { it.id == 10 && it.title == "Current rename" }
                 }
+                if (oldMusic != null) {
+                    val restoredMusic = assertNotNull(music.currentIdentity())
+                    assertEquals(oldMusic.owner, restoredMusic.owner)
+                    assertEquals(oldMusic.epoch, restoredMusic.epoch)
+                    assertTrue(restoredMusic.probe > oldMusic.probe)
+                } else assertNull(music.currentIdentity())
                 // The old response must not block or overwrite the resumed owner-bound page.
                 awaitArchiveCondition { folderLoads(10) > beforeLoads && gateway.activeChats.value.any { it.id == 44L } &&
                     gateway.folderLoadStates.value[10]?.loading == false }

@@ -30,6 +30,7 @@ import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.LocalAppearanceNightToggle
 import com.beykus.beygram.kmp.ui.stickers.LocalChatPlaybackActiveUi
 import com.beykus.beygram.kmp.ui.LocalDesktopChrome
+import com.beykus.beygram.kmp.ui.LocalTelegramMusicAction
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -50,6 +51,7 @@ internal data class QueueTrack(
     val catalogProvider: Provider? = null,
     val catalogVisibility: CatalogVisibility = CatalogVisibility.UNKNOWN,
     val catalogTrackId: String? = null,
+    val telegramMusic: TelegramMusicTrack? = null,
 ) {
     suspend fun resolveMedia(forceFresh: Boolean = false): MusicMedia? =
         if (forceFresh) (resolve?.invoke() ?: media) else (media ?: resolve?.invoke())
@@ -122,11 +124,17 @@ internal class MusicSession(
     private var resumeAfterVoiceFlag = false
     private var pausePendingForVoice = false
     private var retiringFromStop = false
+    private var dormantTelegramRestore by mutableStateOf(false)
+    internal val telegramRestoreDormant get() = dormantTelegramRestore
+    internal val telegramResumeWritable get() = !dormantTelegramRestore && (currentTrack?.telegramMusic == null || preparedTelegram != null)
+    private var preparedTelegram by mutableStateOf<TelegramMusicTrack?>(null)
     private var pendingQueue: Pair<List<QueueTrack>, Int>? = null
     private var lastEofPositionMs: Long? = null
     var pausedExternally by mutableStateOf(false)
         private set
     val playbackGeneration: Long get() = generation
+    internal fun telegramPersistenceStamp() = TelegramMusicPersistenceStamp(generation,queueRevision,queueIndex,
+        currentTrack?.key,currentTrack?.telegramMusic?.origin)
 
     val available get() = deck != null
     val bgMixAvailable: Boolean get() = bgMixEngine != null
@@ -198,16 +206,64 @@ internal class MusicSession(
         beginTrack(normalized[start], autoplay = true)
     }
 
-    private fun beginTrack(track: QueueTrack, autoplay: Boolean = true, resumeFromMs: Long = 0L, isReconnect: Boolean = false) {
+    /** Install a verified dormant queue. No audio backend load/download/resume occurs here. */
+    internal fun restoreTelegramQueuePaused(
+        tracks: List<QueueTrack>, index: Int, positionMs: Long,
+        shuffle: Boolean, repeat: PlaybackRepeatMode,
+    ): Boolean {
+        if (deck == null || busy || title.isNotBlank() || tracks.size !in 1..MAX_TELEGRAM_MUSIC_ITEMS ||
+            index !in tracks.indices) return false
+        val entries = tracks.map { it.telegramMusic ?: return false }
+        if (entries.any { !it.allowed() || !it.origin.valid || it.origin.owner != entries[index].origin.owner } ||
+            entries.map { it.origin }.distinct().size != entries.size) return false
+        ++generation
+        ++queueRevision
+        queue = tracks
+        queueIndex = index
+        shuffleEnabled = shuffle
+        repeatMode = repeat
+        order = if (shuffle) listOf(index)+tracks.indices.filter { it != index }.shuffled() else tracks.indices.toList()
+        orderPos = if (shuffle) 0 else index
+        val selected = tracks[index]
+        title = selected.title; artist = selected.artist; artworkUrl = null
+        lastKnownDurationMs = selected.durationMs ?: 0L
+        lastKnownPositionMs = positionMs.coerceIn(0L,lastKnownDurationMs.takeIf { it > 0L } ?: 86_400_000L)
+        status = DeckState(lastKnownPositionMs,lastKnownDurationMs,false)
+        error = ""; busy = false; advancing = false; seeking = false
+        resetBgMixForTrack()
+        dormantTelegramRestore = true
+        return true
+    }
+
+    /** Used by the auth/media update observer and before any backend action. */
+    internal fun enforceTelegramMusicAuthority(): Boolean {
+        val current = currentTrack?.telegramMusic
+        if ((current != null && !current.allowed()) || preparedTelegram?.allowed() == false) {
+            runCatching { deck?.pause() }
+            stop()
+            return false
+        }
+        return true
+    }
+
+    private fun beginTrack(track: QueueTrack, autoplay: Boolean = true, resumeFromMs: Long = 0L,
+                           isReconnect: Boolean = false, exactRestoreSeek: Boolean = false) {
         val output = deck ?: return
         if (retiringFromStop) return
+        if (track.telegramMusic?.allowed() == false) { runCatching { output.pause() }; stop(); return }
+        if (track.telegramMusic != null || preparedTelegram != null) {
+            // Do not keep a previous Telegram file playing during a new asynchronous resolve.
+            runCatching { output.pause() }
+            preparedTelegram = null
+        }
+        dormantTelegramRestore = false
         val active = ++generation
         ++queueRevision
         preparation?.cancel()
         seekJob?.cancel()
         if (!isReconnect) {
             reconnectAttempts = 0
-            lastKnownPositionMs = 0L
+            lastKnownPositionMs = if (exactRestoreSeek) resumeFromMs else 0L
             lastKnownDurationMs = track.durationMs ?: 0L
             resumeAfterVoiceFlag = false
             pausePendingForVoice = false
@@ -231,19 +287,24 @@ internal class MusicSession(
                         withContext(ioDispatcher) { track.resolveMedia(forceFresh = isReconnect) }
                     }
                 } ?: throw IllegalStateException("No playable source")
-                if (generation != active) return@launch
+                if (generation != active || !enforceTelegramMusicAuthority()) return@launch
                 withTimeout(25_000) { output.load(media) }
-                if (generation != active) return@launch
-                if (resumeFromMs > 1_000L && output.supportsSeek) {
+                if (generation != active || !enforceTelegramMusicAuthority()) return@launch
+                if (exactRestoreSeek && resumeFromMs > 0L) {
+                    val limit = output.snapshot().durationMs.takeIf { it > 0L } ?: resumeFromMs
+                    check(output.supportsSeek && withTimeout(15_000) { output.seekTo(resumeFromMs.coerceAtMost(limit)) })
+                } else if (resumeFromMs > 1_000L && output.supportsSeek) {
                     runCatching { withTimeout(15_000) { output.seekTo(resumeFromMs) } }
                 }
-                if (generation != active) return@launch
+                if (generation != active || !enforceTelegramMusicAuthority()) return@launch
+                preparedTelegram = track.telegramMusic
                 if (pausePendingForVoice) {
                     pausePendingForVoice = false
                     resumeAfterVoiceFlag = true
                 } else if (autoplay) {
                     // A prepared-but-paused deck must not evict the currently playing note.
                     beforePlayback()
+                    if (generation != active || !enforceTelegramMusicAuthority()) return@launch
                     output.resume()
                 }
                 if (generation != active) return@launch
@@ -285,7 +346,7 @@ internal class MusicSession(
     }
 
     fun tick() {
-        if (busy || title.isBlank() || error.isNotEmpty()) return
+        if (!enforceTelegramMusicAuthority() || dormantTelegramRestore || busy || title.isBlank() || error.isNotEmpty()) return
         val active = generation
         val wasAdvancing = advancing
         val snap: DeckState = try {
@@ -520,10 +581,16 @@ internal class MusicSession(
     }
 
     fun toggle() {
-        if (busy) return
+        if (busy || !enforceTelegramMusicAuthority()) return
+        if (dormantTelegramRestore) {
+            val track = currentTrack ?: return
+            beginTrack(track,autoplay = true,resumeFromMs = status.positionMs,exactRestoreSeek = true)
+            return
+        }
         if (error.isNotEmpty()) {
             val track = currentTrack ?: return
-            beginTrack(track, autoplay = true, resumeFromMs = lastKnownPositionMs, isReconnect = true)
+            beginTrack(track, autoplay = true, resumeFromMs = lastKnownPositionMs, isReconnect = true,
+                exactRestoreSeek = track.telegramMusic != null)
             return
         }
         try {
@@ -541,7 +608,7 @@ internal class MusicSession(
                 resumeAfterVoiceFlag = false
                 pausedExternally = false
                 handledEndGeneration = -1L
-                beforePlayback(); output.resume()
+                beforePlayback(); if (!enforceTelegramMusicAuthority()) return; output.resume()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.play() } }
             }
             tick()
@@ -553,16 +620,21 @@ internal class MusicSession(
 
     fun seekTo(positionMs: Long) {
         val output = deck ?: return
-        if (busy || !output.supportsSeek || title.isBlank() || error.isNotEmpty()) return
+        if (!enforceTelegramMusicAuthority() || busy || !output.supportsSeek || title.isBlank() || error.isNotEmpty()) return
         val duration = status.durationMs
         val target = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
+        if (dormantTelegramRestore) {
+            status = status.copy(positionMs = target)
+            lastKnownPositionMs = target
+            return
+        }
         seeking = true
         seekJob?.cancel()
         val active = generation
         seekJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val ok = withTimeout(25_000) { output.seekTo(target) }
-                if (generation == active) {
+                if (generation == active && enforceTelegramMusicAuthority()) {
                     if (ok) {
                         status = output.snapshot()
                         advancing = status.playing || status.starting
@@ -635,6 +707,7 @@ internal class MusicSession(
     }
 
     fun pauseForVoice() {
+        if (!enforceTelegramMusicAuthority() || dormantTelegramRestore) return
         if (busy) {
             // A track is still loading: keep the queue/dock, just make sure it does not start
             // playing over the voice note once preparation completes.
@@ -657,6 +730,7 @@ internal class MusicSession(
     }
 
     fun resumeAfterVoice() {
+        if (!enforceTelegramMusicAuthority() || dormantTelegramRestore) return
         if (busy) {
             // Voice finished before preparation did. The original autoplay remains valid;
             // remove the deferred pause rather than leaving a prepared deck stuck.
@@ -673,6 +747,7 @@ internal class MusicSession(
                 pausedExternally = false
                 handledEndGeneration = -1L
                 beforePlayback()
+                if (!enforceTelegramMusicAuthority()) return
                 output.resume()
                 if (bgMixActive) scope.launch { runCatching { bgMixEngine?.play() } }
                 tick()
@@ -683,6 +758,9 @@ internal class MusicSession(
     }
 
     fun stop() {
+        if (preparedTelegram != null || currentTrack?.telegramMusic != null) runCatching { deck?.pause() }
+        preparedTelegram = null
+        dormantTelegramRestore = false
         ++generation
         ++queueRevision
         val running = preparation
@@ -812,6 +890,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     onOpenContacts: (() -> Unit)? = null,
     onPlayerPanelOpened: (() -> Unit)? = null,
     playerPanelCloseSignal: Int = 0,
+    telegramMusic: TelegramMusicGateway? = null,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
@@ -828,7 +907,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         ),
     ) {
         Surface(color=c.background, contentColor=c.onBackground) {
-            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,content)
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,content)
         }
     }
 }
@@ -841,6 +920,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     onOpenContacts: (() -> Unit)?,
     onPlayerPanelOpened: (() -> Unit)?,
     playerPanelCloseSignal: Int,
+    telegramMusic: TelegramMusicGateway?,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -848,6 +928,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val scope=rememberCoroutineScope()
     val arbiter=remember { ChatAudioArbiter() }
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
+    val playTelegramMusic = rememberTelegramMusicAction(s,telegramMusic)
     // App-lifetime catalog transport: owned by the music workspace frame, not individual tabs,
     // so closing a catalog panel or leaving the music screen never kills its HTTP engine.
     val runtime = remember { MusicRuntime() }
@@ -967,6 +1048,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             }) {
                 CompositionLocalProvider(
                     LocalDesktopChrome provides desktopSlots,
+                    LocalTelegramMusicAction provides playTelegramMusic,
                     LocalChatPlaybackActive provides !music,
                     LocalChatPlaybackActiveUi provides !music,
                     LocalPauseMusicForVoice provides s::pauseForVoice,
