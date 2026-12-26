@@ -13,11 +13,15 @@ actual fun videoNotePlaybackSupported(): Boolean = false
 
 actual suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
     if (bytes.isEmpty()) return@withContext null
-    runCatching {
-        Image.makeFromEncoded(bytes).use { img ->
-            if (img.width in 1..512 && img.height in 1..512) img.toComposeImageBitmap() else null
-        }
-    }.getOrNull()
+    val image = runCatching { Image.makeFromEncoded(bytes) }.getOrNull() ?: return@withContext null
+    if (image.width !in 1..512 || image.height !in 1..512) {
+        image.close()
+        return@withContext null
+    }
+    runCatching { image.toComposeImageBitmap() }.getOrElse {
+        image.close()
+        null
+    }
 }
 
 @Composable

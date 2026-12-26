@@ -367,25 +367,58 @@ class LyricsCoreTest {
             }
         }
         val repository = LyricsRepository(primary = primary, fallback = fallback)
-        val track = LyricsTrack("Song", "Artist")
+        val track = LyricsTrack("Song", "Artist", externalLookupPublic = true)
         val results = listOf(
-            async { repository.load(track) },
-            async { repository.load(track) },
-            async { repository.load(track) },
+            async { repository.load(track, allowExternalFallback = true) },
+            async { repository.load(track, allowExternalFallback = true) },
+            async { repository.load(track, allowExternalFallback = true) },
         ).awaitAll()
         assertTrue(results.all { it is LyricsLoadState.Ready })
         assertEquals(1, primaryCalls)
         assertEquals(1, fallbackCalls)
 
         // Cached result is returned without another provider call.
-        assertIs<LyricsLoadState.Ready>(repository.load(track))
+        assertIs<LyricsLoadState.Ready>(repository.load(track, allowExternalFallback = true))
         assertEquals(1, primaryCalls)
         assertEquals(1, fallbackCalls)
 
         // Force refresh bypasses the cache.
-        assertIs<LyricsLoadState.Ready>(repository.load(track, forceRefresh = true))
+        assertIs<LyricsLoadState.Ready>(repository.load(track, forceRefresh = true, allowExternalFallback = true))
         assertEquals(2, primaryCalls)
         assertEquals(2, fallbackCalls)
+    }
+
+    @Test
+    fun externalLyricsRequirePublicMetadataAndOptInAndDoNotReuseOldCache() = runTest {
+        var calls = 0
+        val public = LyricsTrack("fixture song", "fixture artist", externalLookupPublic = true)
+        val unknown = public.copy(externalLookupPublic = false)
+        val doc = LyricsDocument(mode = LyricsMode.Plain, lines = listOf(LyricsLine(null, "Synthetic line")),
+            plainText = "Synthetic line", source = LyricsSource.LrcLib)
+        val cache = LyricsCache().apply { put(public.cacheKey, LyricsFetchResult.Found(doc)) }
+        val fallback = object : LyricsProvider {
+            override suspend fun fetch(track: LyricsTrack): LyricsFetchResult {
+                calls++
+                assertTrue(track.externalLookupPublic)
+                return LyricsFetchResult.Found(doc)
+            }
+        }
+        val repository = LyricsRepository(fallback = fallback, cache = cache)
+        assertEquals(LyricsLoadState.NotFound, repository.load(unknown, allowExternalFallback = true))
+        assertEquals(LyricsLoadState.NotFound, repository.load(public))
+        assertEquals(0, calls)
+        assertIs<LyricsLoadState.Ready>(repository.load(public, allowExternalFallback = true))
+        assertEquals(1, calls)
+        assertEquals(LyricsLoadState.NotFound, repository.load(public))
+        assertEquals(LyricsLoadState.NotFound, repository.load(unknown, forceRefresh = true, allowExternalFallback = true))
+        assertEquals(1, calls)
+        // A provider's own lyrics lookup remains enabled without third-party metadata permission.
+        val primary = object : LyricsProvider {
+            override suspend fun fetch(track: LyricsTrack) = LyricsFetchResult.Found(doc.copy(source = LyricsSource.YandexMusic))
+        }
+        val firstParty = LyricsRepository(primary = primary, fallback = fallback)
+        assertIs<LyricsLoadState.Ready>(firstParty.load(LyricsTrack("fixture", provider = Provider.YANDEX, providerId = "1")))
+        assertEquals(1, calls)
     }
 
     @Test

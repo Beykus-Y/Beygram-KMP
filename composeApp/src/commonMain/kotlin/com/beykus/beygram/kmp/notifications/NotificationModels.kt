@@ -121,6 +121,28 @@ data class NotificationOpenTarget(
     val accountId: String = "legacy",
 )
 
+/** Cache bytes only for a currently valid grant in this specific account generation. */
+internal data class NotificationAvatarKey(val authEpoch: Long, val ref: ChatMediaRef)
+
+internal fun notificationAvatarKey(
+    group: NotificationPayload,
+    authorized: Boolean,
+    authEpoch: Long,
+): NotificationAvatarKey? {
+    if (!authorized || !group.metadataReady || group.isSecret || group.hasProtectedContent) return null
+    val ref = group.avatar?.takeIf {
+        it.canDownload && it.chatId == group.chatId && it.kind == com.beykus.beygram.kmp.ChatMediaKind.Avatar
+    } ?: return null
+    return NotificationAvatarKey(authEpoch, ref)
+}
+
+internal fun notificationWithAvatar(
+    group: NotificationPayload,
+    authorized: Boolean,
+    authEpoch: Long,
+    cache: Map<NotificationAvatarKey, ByteArray>,
+): NotificationPayload = group.copy(avatarBytes = notificationAvatarKey(group, authorized, authEpoch)?.let(cache::get))
+
 /**
  * Isolated gateway contract for TDLib notifications, presentation state, and reply/dismiss actions.
  * Implemented by [com.beykus.beygram.kmp.TdGateway].

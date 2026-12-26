@@ -88,9 +88,14 @@ public final class ReleaseCatalog {
     }
     private static final class NotPublished extends IOException {}
     private static void transfer(URL initial, OutputStream out, long limit, long size, boolean asset) throws IOException {
+        transfer(initial, out, limit, size, asset, url -> (HttpURLConnection)url.openConnection());
+    }
+    @FunctionalInterface interface Connections { HttpURLConnection open(URL url) throws IOException; }
+    // Package-private seam for deterministic offline tests of the exact request/redirect loop.
+    static void transfer(URL initial, OutputStream out, long limit, long size, boolean asset, Connections connections) throws IOException {
         URL url=initial; long deadline=System.nanoTime()+(asset?300L:20L)*1_000_000_000L;
         for(int hop=0;hop<=2;hop++) {
-            HttpURLConnection c=(HttpURLConnection)url.openConnection();
+            HttpURLConnection c=connections.open(url);
             try {
                 c.setInstanceFollowRedirects(false); c.setUseCaches(false);
                 c.setConnectTimeout(8_000); c.setReadTimeout(8_000);

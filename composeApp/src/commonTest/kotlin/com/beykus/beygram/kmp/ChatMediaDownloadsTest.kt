@@ -10,6 +10,33 @@ class ChatMediaDownloadsTest {
     private val ref = ChatMediaRef(22,77,ChatMediaKind.Photo,100,120,80,true)
     private fun event(bytes: Long, complete: Boolean = false) =
         ChatMediaFile(77,100,bytes,true,complete,"fixture-only")
+    @Test fun cancelledOwnerReleasesRegistrySlotEvenWhileRegistryMutexIsContended() = runTest {
+        val registryMutex = kotlinx.coroutines.sync.Mutex()
+        val registry = SharedMediaFileLocks(registryMutex)
+        val entered = CompletableDeferred<Unit>()
+        val owner = launch {
+            registry.withLock(77) {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        entered.await()
+        assertEquals(1, registry.activeSlotCount())
+        registryMutex.lock()
+        try {
+            owner.cancel()
+            runCurrent()
+            // Cleanup must wait for the registry lock rather than abort from cancellation.
+            assertFalse(owner.isCompleted)
+        } finally {
+            registryMutex.unlock()
+        }
+        owner.join()
+        assertEquals(0, registry.activeSlotCount())
+        assertEquals("new owner", registry.withLock(77) { "new owner" })
+        assertEquals(0, registry.activeSlotCount())
+    }
+
     @Test fun coalescesTwoObserversAndCancelsOnlyAfterLastViewerLeaves() = runTest {
         var nativeRequests = 0
         var cancels = 0

@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.beykus.beygram.kmp.music.MusicTransport
+import com.beykus.beygram.kmp.music.lyrics.LyricsRepository
 
 /**
  * App-lifetime HTTP runtime for the music catalog. [transport] is created once when the music
@@ -12,12 +13,20 @@ internal class MusicRuntime(
     val transport: MusicTransport? = newMusicHttpEngine()?.let(::MusicTransport),
 ) {
     private var closed = false
+    private var lyrics: LyricsRepository? = null
+
+    /** Accessed by the UI dispatcher, owned by this runtime rather than the process. */
+    fun lyricsRepository(factory: () -> LyricsRepository): LyricsRepository {
+        check(!closed) { "Music runtime is closed" }
+        return lyrics ?: factory().also { lyrics = it }
+    }
 
     val isClosed: Boolean get() = closed
 
     fun close() {
         if (closed) return
         closed = true
+        lyrics = null
         transport?.close()
     }
 }

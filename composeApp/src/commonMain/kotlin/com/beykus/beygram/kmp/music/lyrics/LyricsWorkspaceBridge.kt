@@ -1,5 +1,9 @@
 package com.beykus.beygram.kmp.music.lyrics.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.TextButton
+import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -11,17 +15,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.beykus.beygram.kmp.MusicSession
+import com.beykus.beygram.kmp.MusicRuntime
+import com.beykus.beygram.kmp.LocalMusicRuntime
 import com.beykus.beygram.kmp.QueueTrack
 import com.beykus.beygram.kmp.YandexTokensStore
-import com.beykus.beygram.kmp.music.MusicTransport
+import com.beykus.beygram.kmp.music.YandexMusicConfig
+import com.beykus.beygram.kmp.music.CatalogVisibility
 import com.beykus.beygram.kmp.music.Provider
 import com.beykus.beygram.kmp.music.lyrics.LrcLibLyricsProvider
 import com.beykus.beygram.kmp.music.lyrics.LyricsCache
+import com.beykus.beygram.kmp.music.lyrics.LyricsDiskStorage
 import com.beykus.beygram.kmp.music.lyrics.LyricsLoadState
 import com.beykus.beygram.kmp.music.lyrics.LyricsRepository
 import com.beykus.beygram.kmp.music.lyrics.LyricsTrack
 import com.beykus.beygram.kmp.music.lyrics.YandexLyricsProvider
-import com.beykus.beygram.kmp.newMusicHttpEngine
 import com.beykus.beygram.kmp.rememberPlatformYandexTokensStore
 import com.beykus.beygram.kmp.yandexMusicConfig
 import kotlinx.coroutines.CoroutineScope
@@ -32,21 +39,24 @@ import kotlinx.coroutines.launch
  * Creates the lyrics repository from the project's existing Yandex configuration (`SIGN_KEY` from
  * build config / desktop environment), the stored OAuth token and the platform disk cache.
  */
-// Process-wide transport/repository: switching tabs or closing a lyrics panel must not recreate
-// the HTTP client or drop the lyrics cache. The app-lifetime transport comes from MusicRuntime
-// when available; otherwise one shared transport lives for the process.
-private val sharedLyricsTransport: MusicTransport? by lazy { newMusicHttpEngine()?.let(::MusicTransport) }
-private var sharedLyricsRepository: LyricsRepository? = null
-
+// Keep cache and transport for the MusicFrame lifetime, never across its auth-epoch remount.
 @Composable
-fun rememberLyricsRepository(): LyricsRepository {
-    val runtimeTransport = com.beykus.beygram.kmp.LocalMusicRuntime.current?.transport
-    val config = remember { yandexMusicConfig() }
-    val tokenStore: YandexTokensStore = rememberPlatformYandexTokensStore()
-    val disk = rememberPlatformLyricsDiskStorage()
-    return remember(runtimeTransport, config, tokenStore, disk) {
-        sharedLyricsRepository ?: run {
-            val transport = runtimeTransport ?: sharedLyricsTransport
+internal fun rememberLyricsRepository(
+    configOverride: YandexMusicConfig? = null,
+    tokenStoreOverride: YandexTokensStore? = null,
+    diskOverride: LyricsDiskStorage? = null,
+): LyricsRepository {
+    val frameRuntime = LocalMusicRuntime.current
+    // Standalone previews/tests own their fallback runtime and release it on disposal.
+    val ownedRuntime = remember(frameRuntime) { if (frameRuntime == null) MusicRuntime() else null }
+    DisposableEffect(ownedRuntime) { onDispose { ownedRuntime?.close() } }
+    val runtime = frameRuntime ?: checkNotNull(ownedRuntime)
+    val config = configOverride ?: remember { yandexMusicConfig() }
+    val tokenStore = tokenStoreOverride ?: rememberPlatformYandexTokensStore()
+    val disk = diskOverride ?: rememberPlatformLyricsDiskStorage()
+    return remember(runtime, config, tokenStore, disk) {
+        runtime.lyricsRepository {
+            val transport = runtime.transport
             val cache = LyricsCache(disk = disk)
             val primary = transport?.let { net ->
                 YandexLyricsProvider(
@@ -68,7 +78,7 @@ fun rememberLyricsRepository(): LyricsRepository {
                 )
             }
             val fallback = transport?.let { net -> LrcLibLyricsProvider(net) }
-            LyricsRepository(primary = primary, fallback = fallback, cache = cache).also { sharedLyricsRepository = it }
+            LyricsRepository(primary = primary, fallback = fallback, cache = cache)
         }
     }
 }
@@ -87,6 +97,23 @@ class LyricsWorkspaceController internal constructor(
 
     private var currentTrack: LyricsTrack? = null
     private var loadJob: Job? = null
+    private var approvedPublicTrackKey: String? by mutableStateOf(null)
+
+    val canRequestExternalLyrics: Boolean
+        get() = session.currentTrack?.let { it.catalogProvider != null && it.catalogVisibility == CatalogVisibility.PUBLIC } == true &&
+            !externalAuthorized
+    private val externalAuthorized: Boolean
+        get() = session.currentTrack?.let { it.catalogProvider != null && it.catalogVisibility == CatalogVisibility.PUBLIC &&
+            it.key == approvedPublicTrackKey } == true
+    val hasProviderLyricsScope: Boolean
+        get() = session.currentTrack?.catalogProvider == Provider.YANDEX ||
+            session.currentTrack?.let { it.catalogProvider != null && it.catalogVisibility == CatalogVisibility.PUBLIC } == true
+
+    fun authorizeExternalLyrics() {
+        if (!canRequestExternalLyrics) return
+        approvedPublicTrackKey = session.currentTrack?.key
+        retry()
+    }
 
     fun currentLyricsTrack(): LyricsTrack? {
         val title = session.title.trim()
@@ -102,6 +129,9 @@ class LyricsWorkspaceController internal constructor(
 
     fun onTrackChanged() {
         val track = currentLyricsTrack()
+        if (approvedPublicTrackKey != session.currentTrack?.key || session.currentTrack?.catalogVisibility != CatalogVisibility.PUBLIC) {
+            approvedPublicTrackKey = null
+        }
         if (track == null) {
             loadJob?.cancel()
             currentTrack = null
@@ -115,22 +145,28 @@ class LyricsWorkspaceController internal constructor(
         trackKey = key
         loadJob?.cancel()
         state = LyricsLoadState.Loading
+        val queue = session.currentTrack
+        val approved = externalAuthorized
         loadJob = scope.launch {
-            val result = repository.load(track)
-            if (trackKey == key && currentTrack == track) state = result
+            if (session.currentTrack != queue) return@launch
+            val result = repository.load(track, allowExternalFallback = approved)
+            if (session.currentTrack == queue && trackKey == key && currentTrack == track) state = result
         }
     }
 
     fun retry() {
-        val track = currentTrack ?: currentLyricsTrack() ?: return
+        val track = currentLyricsTrack() ?: return
         val key = track.cacheKey
         currentTrack = track
         trackKey = key
         loadJob?.cancel()
         state = LyricsLoadState.Loading
+        val queue = session.currentTrack
+        val approved = externalAuthorized
         loadJob = scope.launch {
-            val result = repository.load(track, forceRefresh = true)
-            if (trackKey == key && currentTrack == track) state = result
+            if (session.currentTrack != queue) return@launch
+            val result = repository.load(track, forceRefresh = true, allowExternalFallback = approved)
+            if (session.currentTrack == queue && trackKey == key && currentTrack == track) state = result
         }
     }
 
@@ -143,9 +179,12 @@ class LyricsWorkspaceController internal constructor(
     }
 }
 
-private fun QueueTrack?.toLyricsTrack(title: String, artist: String, durationMs: Long?): LyricsTrack {
-    val key = this?.key.orEmpty()
-    if (key.startsWith("yandex:")) {
+internal fun QueueTrack?.toLyricsTrack(title: String, artist: String, durationMs: Long?): LyricsTrack? {
+    val queue = this ?: return null
+    val key = queue.key
+    // First-party lyrics by known provider ID retain their existing policy. Other external
+    // metadata searches require a provider-confirmed public record and separate opt-in.
+    if (queue.catalogProvider == Provider.YANDEX && key.startsWith("yandex:")) {
         val rest = key.removePrefix("yandex:")
         val separator = rest.lastIndexOf(':')
         val id = if (separator > 0) rest.substring(0, separator) else rest
@@ -156,10 +195,14 @@ private fun QueueTrack?.toLyricsTrack(title: String, artist: String, durationMs:
                 durationMs = durationMs,
                 provider = Provider.YANDEX,
                 providerId = id,
+                externalLookupPublic = queue.catalogVisibility == CatalogVisibility.PUBLIC,
             )
         }
     }
-    return LyricsTrack(title = title, artist = artist, durationMs = durationMs)
+    if (queue.catalogProvider == null || queue.catalogVisibility != CatalogVisibility.PUBLIC) return null
+    return LyricsTrack(title = title, artist = artist, durationMs = durationMs,
+        provider = queue.catalogProvider, providerId = key.substringAfter(':').substringBefore(':').takeIf { it.isNotBlank() },
+        externalLookupPublic = true)
 }
 
 @Composable
@@ -172,7 +215,8 @@ internal fun rememberLyricsWorkspaceController(session: MusicSession): LyricsWor
     DisposableEffect(controller) {
         onDispose { controller.close() }
     }
-    LaunchedEffect(controller, session.currentTrack?.key, session.title, session.artist) {
+    LaunchedEffect(controller, session.currentTrack?.key, session.currentTrack?.catalogProvider,
+        session.currentTrack?.catalogVisibility, session.title, session.artist) {
         controller.onTrackChanged()
     }
     return controller
@@ -188,12 +232,25 @@ internal fun LyricsWorkspaceHost(
     modifier: Modifier = Modifier,
 ) {
     val controller = rememberLyricsWorkspaceController(session)
-    LyricsPanel(
-        state = controller.state,
-        positionMs = 0L,
-        positionMsProvider = { session.status.positionMs },
-        onSeekTo = controller::seekTo,
-        onRetry = controller::retry,
-        modifier = modifier,
-    )
+    Column(modifier) {
+        if (controller.canRequestExternalLyrics && controller.state !is LyricsLoadState.Ready) {
+            TextButton(onClick = controller::authorizeExternalLyrics, modifier = Modifier.fillMaxWidth()) {
+                Text("Искать в LRCLIB: отправить название, исполнителя и длительность")
+            }
+        } else if (!controller.hasProviderLyricsScope) {
+            Text("Внешний поиск отключён: публичность аудио не подтверждена.")
+        }
+        LyricsPanel(
+            state = when {
+                !controller.hasProviderLyricsScope -> LyricsLoadState.NotFound
+                controller.currentLyricsTrack()?.cacheKey != controller.trackKey -> LyricsLoadState.Loading
+                else -> controller.state
+            },
+            positionMs = 0L,
+            positionMsProvider = { session.status.positionMs },
+            onSeekTo = controller::seekTo,
+            onRetry = controller::retry,
+            modifier = Modifier.weight(1f),
+        )
+    }
 }

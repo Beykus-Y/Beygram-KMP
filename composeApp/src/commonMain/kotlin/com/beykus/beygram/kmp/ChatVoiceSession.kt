@@ -4,6 +4,8 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import com.beykus.beygram.kmp.ui.*
+import com.beykus.beygram.kmp.ui.videonotes.LocalVideoNotePlaybackCoordinator
+import com.beykus.beygram.kmp.ui.videonotes.VideoNotePlaybackCoordinator
 
 internal const val VOICE_LIMIT = 2 * 1024 * 1024
 internal const val VOICE_MAX_SECONDS = 120
@@ -53,6 +55,7 @@ internal fun ChatVoiceScope(
     val resumeMusic by rememberUpdatedState(LocalResumeMusicAfterVoice.current)
     val currentOnJumpToMessage by rememberUpdatedState(onJumpToMessage)
     val arbiter = LocalChatAudioArbiter.current
+    val chatPlaybackActive = LocalChatPlaybackActive.current
     // The voice session lives above chat switches: changing the open chat must not stop a playing note.
     val player = if (media == null) null else rememberChatVoicePlayer()
     val scope = rememberCoroutineScope()
@@ -62,26 +65,61 @@ internal fun ChatVoiceScope(
             VoiceSession(player, scope, media, onReleaseFocus = { resumeMusic() })
         }
         DisposableEffect(s, player, arbiter) {
-            arbiter?.attach(s, s::stopForMusic)
             player.onForegroundLost(s::stop)
-            onDispose { player.onForegroundLost(null); arbiter?.detach(s); s.stop() }
+            onDispose { player.onForegroundLost(null); s.stop() }
         }
+        // Music overlays the chat without disposing it (to retain its draft). Release the
+        // active note explicitly when the route is hidden, including an in-flight load.
+        LaunchedEffect(s, chatPlaybackActive) { if (!chatPlaybackActive) s.stop() }
         LaunchedEffect(s, s.state.playing, s.state.loading) {
             while (s.state.playing || s.state.loading) { delay(120); s.tick() }
         }
         s
     }
+    val currentSession by rememberUpdatedState(session)
+    val video = remember(gateway) {
+        VideoNotePlaybackCoordinator(
+            acquireAudio = { currentSession?.stopForMusic(); pauseMusic() },
+            releaseAudio = { resumeMusic() },
+        )
+    }
+    DisposableEffect(video, arbiter) {
+        arbiter?.attach(video) { currentSession?.stopForMusic(); video.close(releaseFocus = false) }
+        onDispose { arbiter?.detach(video); video.close() }
+    }
+    LaunchedEffect(video, chatPlaybackActive) { if (!chatPlaybackActive) video.close() }
+    val pauseForVoice: () -> Unit = { video.close(releaseFocus = false); pauseMusic() }
     val controls = session?.let { s ->
         UiVoiceControls(s.active, s.state) { ref ->
             if (ref.chat == chat && ref.message != null) {
+                video.cancelPending()
                 val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.Voice, ref.bytes,
                     ref.width, ref.height, ref.allowed, ref.message, ref.revision)
-                s.toggle(ref, model, pauseMusic)
+                s.toggle(ref, model, pauseForVoice)
             }
         }
     }
     val activeVoice = session?.active
-    val mediaBarSlot: (@Composable () -> Unit)? = if (session != null && activeVoice != null && activeVoice.message != null) {
+    val activeVideo = video.active
+    val mediaBarSlot: (@Composable () -> Unit)? = if (activeVideo != null && activeVideo.ref.chat == chat && activeVideo.ref.message != null) {
+        {
+            SlimChatMediaBar(
+                state = UiChatMediaBarState(
+                    messageId = activeVideo.ref.message!!,
+                    senderName = chatTitle.ifBlank { "Чат" },
+                    kind = ChatMediaBarKind.VideoNote,
+                    playing = activeVideo.playing,
+                    positionMs = activeVideo.positionMs,
+                    durationMs = activeVideo.durationMs,
+                ),
+                showSpeed = false,
+                onTogglePlay = video::toggle,
+                onCycleSpeed = {},
+                onJumpToMessage = { messageId -> currentOnJumpToMessage(messageId) },
+                onClose = { video.close() },
+            )
+        }
+    } else if (session != null && activeVoice != null && activeVoice.message != null) {
         {
             SlimChatMediaBar(
                 state = UiChatMediaBarState(
@@ -95,11 +133,12 @@ internal fun ChatVoiceScope(
                 ),
                 showSpeed = session.supportsSpeed,
                 onTogglePlay = {
+                    video.cancelPending()
                     val model = ChatMediaRef(
                         activeVoice.chat, activeVoice.file, ChatMediaKind.Voice, activeVoice.bytes,
                         activeVoice.width, activeVoice.height, activeVoice.allowed, activeVoice.message, activeVoice.revision,
                     )
-                    session.toggle(activeVoice, model, pauseMusic)
+                    session.toggle(activeVoice, model, pauseForVoice)
                 },
                 onCycleSpeed = {
                     if (session.supportsSpeed) {
@@ -118,6 +157,7 @@ internal fun ChatVoiceScope(
     } else null
     CompositionLocalProvider(
         LocalChatVoiceControls provides controls,
+        LocalVideoNotePlaybackCoordinator provides video,
         LocalChatMediaBarSlot provides mediaBarSlot,
         content = content,
     )

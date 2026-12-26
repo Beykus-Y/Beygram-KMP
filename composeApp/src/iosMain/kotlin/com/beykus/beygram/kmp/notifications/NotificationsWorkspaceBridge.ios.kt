@@ -11,4 +11,5 @@ actual fun NotificationsWorkspaceHost(
     preferences: NotificationPreferences,
     onOpenWindow: () -> Unit,
     onExitApplication: () -> Unit,
+    authEpoch: Long,
 ) = Unit

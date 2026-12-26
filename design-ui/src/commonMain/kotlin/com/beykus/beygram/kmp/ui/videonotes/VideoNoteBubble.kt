@@ -18,6 +18,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.ui.LocalChatMediaLoader
 import com.beykus.beygram.kmp.ui.UiMediaState
 import com.beykus.beygram.kmp.ui.stickers.LocalRawMediaLoader
+import com.beykus.beygram.kmp.ui.stickers.LocalChatPlaybackActiveUi
 import com.beykus.beygram.kmp.ui.stickers.RawMediaState
 import com.beykus.beygram.kmp.ui.workspacePalette
 
@@ -78,6 +81,10 @@ fun VideoNoteMessageBubble(
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
     val playbackSupported = videoNotePlaybackSupported()
+    val coordinator = LocalVideoNotePlaybackCoordinator.current
+    val chatPlaybackActive = LocalChatPlaybackActiveUi.current
+    val owner = remember(videoNote.file) { Any() }
+    val currentOnPlayed by rememberUpdatedState(onPlayed)
     var unavailableNoticed by remember(videoNote.file) { mutableStateOf(false) }
 
     // Decode instant minithumbnail bytes (unless secret)
@@ -121,51 +128,71 @@ fun VideoNoteMessageBubble(
     val isDownloading = rawState is RawMediaState.Downloading
     val downloadFailed = rawState is RawMediaState.Failed || rawState is RawMediaState.TooLarge || rawState is RawMediaState.Unavailable
 
-    LaunchedEffect(readyMedia, pendingPlayAfterDownload) {
-        if (readyMedia != null && pendingPlayAfterDownload) {
-            pendingPlayAfterDownload = false
-            playbackFailed = false
-            activeSession = true
-            playing = true
-            if (!playedMarked) {
-                playedMarked = true
-                onPlayed()
+    fun resetPlayback() {
+        pendingPlayAfterDownload = false
+        playing = false
+        activeSession = false
+        progressFraction = 0f
+        remainingSeconds = videoNote.durationSeconds
+    }
+
+    fun togglePlayback() {
+        if (!activeSession || !chatPlaybackActive) return
+        playing = !playing
+        coordinator?.setPlaying(owner, playing)
+    }
+
+    fun startPlayback() {
+        val ref = videoNote.file ?: return
+        if (!chatPlaybackActive || !playbackSupported || !ref.allowed || videoNote.isSecret || readyMedia == null) return
+        playbackFailed = false
+        if (coordinator != null && !coordinator.start(owner, ref, videoNote.durationSeconds * 1000L, ::togglePlayback, ::resetPlayback)) return
+        activeSession = true
+        playing = true
+    }
+
+    DisposableEffect(owner, coordinator) { onDispose { coordinator?.detach(owner) } }
+    LaunchedEffect(chatPlaybackActive, videoNote.file?.allowed, videoNote.isSecret, readyMedia) {
+        if (!chatPlaybackActive || videoNote.file?.allowed != true || videoNote.isSecret || readyMedia == null) {
+            if (activeSession) { coordinator?.detach(owner); resetPlayback() }
+            if (!chatPlaybackActive || videoNote.file?.allowed != true || videoNote.isSecret) {
+                coordinator?.cancelPending(owner)
+                pendingPlayAfterDownload = false
             }
         }
     }
-
+    LaunchedEffect(readyMedia, pendingPlayAfterDownload) {
+        if (readyMedia != null && pendingPlayAfterDownload) {
+            pendingPlayAfterDownload = false
+            startPlayback()
+        }
+    }
     LaunchedEffect(downloadFailed) {
-        if (downloadFailed) pendingPlayAfterDownload = false
+        if (downloadFailed) { coordinator?.cancelPending(owner); pendingPlayAfterDownload = false }
     }
 
-    val canDownload = videoNote.file?.allowed == true && rawMediaLoader != null
+    val canDownload = videoNote.file?.allowed == true && !videoNote.isSecret && rawMediaLoader != null
 
     fun handleClick() {
-        if (!canDownload) return
+        if (!canDownload || !chatPlaybackActive) return
         if (!playbackSupported) {
             // Desktop/iOS have no video decoder yet: never mark as played or fake playback.
             unavailableNoticed = true
             if (readyMedia == null && !isDownloading) downloadAttempt++
             return
         }
-        if (readyMedia == null) {
-            if (!isDownloading) {
-                pendingPlayAfterDownload = true
-                downloadAttempt++
-            }
-        } else {
-            playbackFailed = false
-            if (!activeSession) {
-                activeSession = true
-                playing = true
-                if (!playedMarked) {
-                    playedMarked = true
-                    onPlayed()
-                }
-            } else {
-                playing = !playing
-            }
+        if (activeSession) { togglePlayback(); return }
+        val ref = videoNote.file ?: return
+        if (pendingPlayAfterDownload) {
+            coordinator?.cancelPending(owner)
+            pendingPlayAfterDownload = false
+            return
         }
+        if (coordinator != null && !coordinator.request(owner, ref) { pendingPlayAfterDownload = false }) return
+        if (readyMedia == null) {
+            pendingPlayAfterDownload = true
+            if (!isDownloading) downloadAttempt++
+        } else startPlayback()
     }
 
     val stateDesc = when {
@@ -227,16 +254,19 @@ fun VideoNoteMessageBubble(
                         onProgress = { posMs, durMs ->
                             progressFraction = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
                             remainingSeconds = ((durMs - posMs + 500L) / 1000L).toInt().coerceAtLeast(0)
+                            coordinator?.update(owner, playing, posMs, durMs)
+                            if (playing && posMs > 0L && !playedMarked) {
+                                playedMarked = true
+                                currentOnPlayed()
+                            }
                         },
                         onEnded = {
-                            playing = false
-                            activeSession = false
-                            progressFraction = 0f
-                            remainingSeconds = videoNote.durationSeconds
+                            coordinator?.detach(owner)
+                            resetPlayback()
                         },
                         onError = {
-                            playing = false
-                            activeSession = false
+                            coordinator?.detach(owner)
+                            resetPlayback()
                             playbackFailed = true
                         },
                         modifier = Modifier.fillMaxSize().clip(CircleShape),

@@ -20,14 +20,15 @@ private class InactiveDownloadException : Exception()
  * Serializes native ownership per TDLib `fileId` so two schedulers can never request or cancel the same file
  * concurrently (`CancelDownloadFile(onlyIfPending = false)` from one must not abort the other's active transfer).
  */
-internal class SharedMediaFileLocks {
+internal class SharedMediaFileLocks(private val lock: Mutex = Mutex()) {
     private class Slot {
         val mutex = Mutex()
         var users = 0
     }
 
-    private val lock = Mutex()
     private val slots = mutableMapOf<Int, Slot>()
+
+    internal suspend fun activeSlotCount(): Int = lock.withLock { slots.size }
 
     suspend fun <T> withLock(fileId: Int, block: suspend () -> T): T {
         val slot = lock.withLock {
@@ -38,9 +39,12 @@ internal class SharedMediaFileLocks {
         try {
             return slot.mutex.withLock { block() }
         } finally {
-            lock.withLock {
-                slot.users--
-                if (slot.users == 0 && slots[fileId] === slot) slots.remove(fileId)
+            // Cancellation while the registry lock is contended must not leak a reference.
+            withContext(NonCancellable) {
+                lock.withLock {
+                    slot.users--
+                    if (slot.users == 0 && slots[fileId] === slot) slots.remove(fileId)
+                }
             }
         }
     }

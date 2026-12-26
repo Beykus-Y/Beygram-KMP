@@ -60,6 +60,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.ui.WorkspaceAvatar
 import com.beykus.beygram.kmp.ui.workspaceBar
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.workspacePalette
 import com.beykus.beygram.kmp.ui.workspaceSurface
 
@@ -165,7 +166,7 @@ fun GlobalSearchPane(
                     },
                 placeholder = { Text(labels.searchPlaceholder, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(workspaceGeometry().searchRadius),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                 trailingIcon = if (state.query.isNotEmpty()) {
@@ -272,7 +273,7 @@ fun GlobalSearchPane(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                .workspaceSurface(RoundedCornerShape(18.dp), p.surface, outline = true, elevated = false),
+                .workspaceSurface(RoundedCornerShape(workspaceGeometry().cardRadius), p.surface, outline = workspaceGeometry().classic, elevated = false),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -692,7 +693,7 @@ private fun <T> SearchChipRow(
 @Composable
 private fun SearchChip(title: String, selected: Boolean, onClick: () -> Unit) {
     val p = workspacePalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(workspaceGeometry().buttonRadius)
     Box(
         modifier = Modifier
             .heightIn(min = 36.dp)

@@ -6,6 +6,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.MaterialTheme
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -14,6 +17,7 @@ import com.beykus.beygram.kmp.music.MusicTransport
 import com.beykus.beygram.kmp.music.YandexMusicConfig
 import com.beykus.beygram.kmp.music.YandexTokens
 import com.beykus.beygram.kmp.ui.BeyGramTheme
+import com.beykus.beygram.kmp.ui.BeyGramStyle
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
@@ -54,8 +58,9 @@ class YandexMusicPanelTest {
         try {
             val opened = mutableListOf<String>()
             val store = MemoryTokensStore()
+            var style by mutableStateOf(BeyGramStyle.Material)
             setContent {
-                BeyGramTheme {
+                BeyGramTheme(style = style) {
                     MaterialTheme {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                             YandexMusicPanel(
@@ -68,6 +73,10 @@ class YandexMusicPanelTest {
                         }
                     }
                 }
+            }
+            for (candidate in BeyGramStyle.entries) {
+                runOnIdle { style = candidate }
+                onNodeWithTag("yandexSignInStart").assertIsDisplayed()
             }
             onNodeWithTag("yandexSignInStart").performClick()
             waitUntil(timeoutMillis = 5_000) {

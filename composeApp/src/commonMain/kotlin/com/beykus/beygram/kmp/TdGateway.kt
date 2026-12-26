@@ -88,11 +88,18 @@ class TdGateway internal constructor(
     private val _login = MutableStateFlow(LoginStep.Loading)
     private val _authEpoch = MutableStateFlow(0L)
     /** Bumped whenever the signed-in session leaves Ready or the self user changes. UI keys its session state by it. */
-    val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
+    override val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
     private var lastSelfUserId: Long? = null
 
     private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }) { ghostController.config }
     private val archive = GhostMessageArchive()
+    // Eligibility and retained snapshots must change together. Unknown chat metadata
+    // is never permission; a stale history response may not reopen a revoked chat.
+    private val archiveLock = Mutex()
+    private val archiveAllowedChats = mutableSetOf<Long>()
+    private val archiveProtectedChats = mutableSetOf<Long>()
+    private val archiveAutoDeleteChats = mutableSetOf<Long>()
+    private var archiveRevision = 0L
     private val documents = DocumentUploads()
     private val revokedMediaChats = MutableStateFlow<Set<Long>>(emptySet())
     private val allowedChats = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
@@ -312,38 +319,45 @@ class TdGateway internal constructor(
         // Chat Memory archive keeps nothing while both preservation switches are off.
         lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
             ghostController.state.collect { config ->
-                if (!config.preserveDeletedMessages && !config.preserveEditedMessages) archive.clearAll()
+                if (!config.preserveDeletedMessages && !config.preserveEditedMessages) archiveLock.withLock {
+                    archiveRevision++
+                    archive.clearAll()
+                }
             }
         }
         // Presence: only force offline while hideOnline (or failClosed) is active. Normal config sends no SetOption,
         // identical to the pre-Ghost gateway; turning the switch off restores online after a forced offline.
         lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
-            var forcedOffline = false
-            combine(_authorizationState, ghostController.state) { auth, config -> auth to config }
-                .collectLatest { (auth, config) ->
-                    if (auth !is AuthorizationStateReady) {
-                        forcedOffline = false
+            // Cancellation of a send waiting for acknowledgement cannot undo a request
+            // that has already reached TDLib. Track an attempted offline transition before
+            // suspension. Reconcile every effective policy change without relying on a
+            // previous, possibly interrupted acknowledgement.
+            var mayBeForcedOffline = false
+            combine(_authorizationState, ghostController.state) { auth, config ->
+                (auth is AuthorizationStateReady) to GhostPolicy.allows(config, GhostEffect.ONLINE, null)
+            }
+                .distinctUntilChanged()
+                .collectLatest { (ready, allowed) ->
+                    if (!ready) {
+                        mayBeForcedOffline = false
                         return@collectLatest
                     }
-                    val allowed = GhostPolicy.allows(config, GhostEffect.ONLINE, null)
                     if (!allowed) {
-                        while (!forcedOffline) {
+                        mayBeForcedOffline = true
+                        while (true) {
                             val sent = try {
                                 ghostGateway.setOnline(false) == GhostRequestResult.Sent
                             } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-                            if (sent) {
-                                forcedOffline = true
-                                break
-                            }
+                            if (sent) break
                             delay(ONLINE_RETRY_DELAY_MS)
                         }
-                    } else if (forcedOffline) {
-                        while (forcedOffline) {
+                    } else if (mayBeForcedOffline) {
+                        while (true) {
                             val sent = try {
                                 ghostGateway.setOnline(true) == GhostRequestResult.Sent
                             } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
                             if (sent) {
-                                forcedOffline = false
+                                mayBeForcedOffline = false
                                 break
                             }
                             delay(ONLINE_RETRY_DELAY_MS)
@@ -359,6 +373,29 @@ class TdGateway internal constructor(
         }
 
     private suspend fun handleUpdate(update: Update) {
+        // Apply privacy revocations before emitting a chat-change event or processing
+        // any related timeline update. No disk or network call runs inside this lock.
+        when (update) {
+            is UpdateNewChat -> archiveLock.withLock {
+                archiveRevision++
+                applyArchiveChatFacts(update.chat)
+            }
+            is UpdateChatHasProtectedContent -> archiveLock.withLock {
+                if (update.hasProtectedContent) archiveProtectedChats.add(update.chatId)
+                else archiveProtectedChats.remove(update.chatId)
+                invalidateArchiveChat(update.chatId)
+            }
+            is UpdateChatMessageAutoDeleteTime -> archiveLock.withLock {
+                if (update.messageAutoDeleteTime > 0) archiveAutoDeleteChats.add(update.chatId)
+                else archiveAutoDeleteChats.remove(update.chatId)
+                invalidateArchiveChat(update.chatId)
+            }
+            is UpdateMessageEphemeralContent -> archiveLock.withLock {
+                archiveRevision++
+                archive.forget(update.chatId, listOf(update.messageId))
+            }
+            else -> Unit
+        }
         var restartClosedClient: TdClient? = null
         var resetUnsupportedClient: TdClient? = null
         when (update) {
@@ -370,6 +407,8 @@ class TdGateway internal constructor(
             is UpdateMessageEdited -> changedChatIdsFlow.tryEmit(update.chatId)
             is UpdateChatReadOutbox -> changedChatIdsFlow.tryEmit(update.chatId)
             is UpdateChatHasProtectedContent -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateChatMessageAutoDeleteTime -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateMessageEphemeralContent -> changedChatIdsFlow.tryEmit(update.chatId)
             is UpdateDeleteMessages -> {
                 changedChatIdsFlow.tryEmit(update.chatId)
                 if (!update.fromCache) removedTimelineRowsFlow.tryEmit(update.chatId to update.messageIds.toList())
@@ -391,24 +430,47 @@ class TdGateway internal constructor(
             }
             is UpdateMessageSendSucceeded -> documents.completeMessage(UploadKey(update.message.chatId, update.oldMessageId))
             is UpdateMessageSendFailed -> documents.completeMessage(UploadKey(update.message.chatId, update.oldMessageId))
-            is UpdateNewMessage -> if (archiveActive() && !update.message.isOutgoing) {
-                archive.remember(update.message.chatId, listOf(update.message.toGhostSnapshot()))
+            is UpdateNewMessage -> archiveLock.withLock {
+                val message = update.message
+                if (mayArchive(message.chatId) && !message.isOutgoing && message.canEnterGhostArchive()) {
+                    archive.remember(message.chatId, listOf(message.toGhostSnapshot()))
+                } else if (!message.canEnterGhostArchive()) {
+                    archiveRevision++
+                    archive.forget(message.chatId, listOf(message.id))
+                }
             }
             is UpdateMessageContent -> {
                 revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
                     timelineEdits.tryEmit(TimelineEdited(update.chatId, update.messageId, revision))
                 }
-                if (archiveActive()) archive.onEdited(update.chatId, update.messageId, update.newContent.chatBody(), nowMillis())
+                // This update carries only content, not current canBeSaved/ephemeral
+                // metadata. Keep the previously eligible copy, but take new text only
+                // from a verified full message in historyPage.
+                archiveLock.withLock {
+                    if (mayArchive(update.chatId)) archive.onEdited(update.chatId, update.messageId, nowMillis())
+                }
             }
             is UpdateMessageEdited -> {
                 // TDLib emits UpdateMessageContent alongside UpdateMessageEdited for text edits; media revocation
                 // and TimelineEdited are driven by UpdateMessageContent so we do not double-revoke/double-emit here.
-                if (archiveActive()) archive.onEdited(update.chatId, update.messageId, nowMillis())
+                archiveLock.withLock {
+                    if (mayArchive(update.chatId)) archive.onEdited(update.chatId, update.messageId, nowMillis())
+                }
             }
             is UpdateDeleteMessages -> if (!update.fromCache) {
                 // Non-permanent here can mean the chat no longer has access to the message.
                 revokeMessages(update.chatId, update.messageIds, deleted = true)
-                if (ghostController.config.preserveDeletedMessages) archive.onDeleted(update.chatId, update.messageIds, nowMillis())
+                archiveLock.withLock {
+                    if (update.isPermanent && mayArchive(update.chatId) && ghostController.config.preserveDeletedMessages) {
+                        archive.onDeleted(update.chatId, update.messageIds, nowMillis())
+                    } else {
+                        // Non-permanent removals can mean loss of access, not an ordinary
+                        // deletion. Also fence a history request that already captured
+                        // the removed message before this revocation.
+                        archiveRevision++
+                        archive.forget(update.chatId, update.messageIds)
+                    }
+                }
                 if (update.isPermanent) update.messageIds.forEach { documents.completeIfBound(UploadKey(update.chatId, it)) }
             }
             else -> Unit
@@ -447,7 +509,29 @@ class TdGateway internal constructor(
         if (me != null && client === td && _authorizationState.value is AuthorizationStateReady) {
             val previous = lastSelfUserId
             lastSelfUserId = me.id
-            if (previous != null && previous != me.id) _authEpoch.update { it + 1L }
+            if (previous != null && previous != me.id) {
+                archiveLock.withLock {
+                    archiveRevision++
+                    archiveAllowedChats.clear()
+                    archiveProtectedChats.clear()
+                    archiveAutoDeleteChats.clear()
+                    archive.clearAll()
+                }
+                // A new identity can reuse a numeric fileId. Revoke previous
+                // avatar grants before publishing its new UI generation, including
+                // the scheduler's ready-byte cache (not just the Compose cache).
+                val avatarChats = issuedMedia.value.filter { it.kind == ChatMediaKind.Avatar }
+                    .map { it.chatId }.toSet() + SELF_AVATAR_CHAT_ID
+                val revision = mediaRevision.updateAndGet { it + 1L }
+                selfAvatarAllowed.value = false
+                chatMediaRevisions.update { previous ->
+                    previous + avatarChats.associateWith { revision }
+                }
+                issuedMedia.update { refs -> refs.filterNot { it.kind == ChatMediaKind.Avatar }.toSet() }
+                downloads.invalidate { it.kind == ChatMediaKind.Avatar }
+                notificationsController.resetForIdentityChange()
+                _authEpoch.update { it + 1L }
+            }
         }
     }
 
@@ -463,7 +547,13 @@ class TdGateway internal constructor(
         lastSelfUserId = null
         voiceMarkLock.withLock { voiceMarks.clear() }
         _connectionState.value = TdConnectionStatus.Unknown
-        archive.clearAll()
+        archiveLock.withLock {
+            archiveRevision++
+            archiveAllowedChats.clear()
+            archiveProtectedChats.clear()
+            archiveAutoDeleteChats.clear()
+            archive.clearAll()
+        }
         documents.reset()
         downloads.reset()
     }
@@ -540,9 +630,30 @@ class TdGateway internal constructor(
         else -> LoginStep.Unsupported
     }
 
-    private fun archiveActive(): Boolean {
+    // Called only under archiveLock.
+    private fun mayArchive(chatId: Long): Boolean {
         val config = ghostController.config
-        return config.preserveDeletedMessages || config.preserveEditedMessages
+        return _authorizationState.value is AuthorizationStateReady &&
+            chatId in archiveAllowedChats &&
+            (config.preserveDeletedMessages || config.preserveEditedMessages)
+    }
+
+    private fun applyArchiveChatFacts(chat: Chat) {
+        if (_authorizationState.value is AuthorizationStateReady && chat.canEnterGhostArchive() &&
+            chat.id !in archiveProtectedChats && chat.id !in archiveAutoDeleteChats
+        ) {
+            archiveAllowedChats.add(chat.id)
+        } else {
+            archiveAllowedChats.remove(chat.id)
+            archive.clear(chat.id)
+        }
+    }
+
+    // Called only under archiveLock.
+    private fun invalidateArchiveChat(chatId: Long) {
+        archiveRevision++
+        archiveAllowedChats.remove(chatId)
+        archive.clear(chatId)
     }
 
     suspend fun restoreDocument(chat: Long, message: Long, document: LocalDocument) {
@@ -660,6 +771,7 @@ class TdGateway internal constructor(
 
     private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
         val requestedAt = mediaRevision.value
+        val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
         val messages = mutableListOf<Message>()
@@ -686,10 +798,30 @@ class TdGateway internal constructor(
         val nativeChat = loadMediaChat(chat)
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough) }.asReversed()
-        val config = ghostController.config
         val snapshots = currentRows.map { it.toGhostSnapshot() }
-        if (config.preserveDeletedMessages || config.preserveEditedMessages) archive.remember(chat, snapshots)
-        val visibleRows = archive.visible(chat, snapshots, config)
+        val visibleRows = archiveLock.withLock {
+            if (archiveRevision != memoryRequestedAt) {
+                // A concurrent policy/auth/ephemeral change invalidated this response.
+                return@withLock archive.visible(
+                    chat, snapshots.filterNot { isDeletedMessage(chat, it.id) }, GhostModeConfig.Normal,
+                )
+            }
+            if (nativeChat == null || nativeChat.id != chat) {
+                archiveAllowedChats.remove(chat)
+                archive.clear(chat)
+            } else {
+                applyArchiveChatFacts(nativeChat)
+            }
+            val config = ghostController.config
+            if (mayArchive(chat)) {
+                val forbidden = messages.filterNot { it.canEnterGhostArchive() }.map { it.id }.toSet()
+                archive.forget(chat, forbidden)
+                archive.remember(chat, snapshots.filterNot { it.id in forbidden })
+                archive.visible(chat, snapshots, config)
+            } else {
+                archive.visible(chat, snapshots, GhostModeConfig.Normal)
+            }
+        }
         val currentById = currentRows.associateBy { it.id }
         val rows = visibleRows.map { row ->
             val current = currentById[row.id]

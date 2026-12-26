@@ -15,4 +15,5 @@ expect fun NotificationsWorkspaceHost(
     preferences: NotificationPreferences = NotificationPreferences(),
     onOpenWindow: () -> Unit = {},
     onExitApplication: () -> Unit = {},
+    authEpoch: Long = 0L,
 )

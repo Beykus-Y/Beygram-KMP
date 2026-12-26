@@ -7,6 +7,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -33,7 +34,7 @@ internal class ScriptedTd(
         put("@type","message"); put("id",row?.id ?: 7); put("chat_id",42)
         put("is_outgoing", row != null)
         put("sender_id",buildJsonObject { put("@type","messageSenderUser"); put("user_id",5) })
-        put("receiver_id",buildJsonObject { put("@type","messageSenderUser"); put("user_id",9) })
+        put("can_be_saved", true)
         put("content",buildJsonObject {
             put("@type","messageText")
             put("text",buildJsonObject { put("@type","formattedText"); put("text",row?.text ?: fixtureText) })
@@ -61,7 +62,8 @@ internal class ScriptedTd(
         }
         check(events.trySend(event.toString()).isSuccess)
     }
-    val requests = mutableListOf<JsonObject>()
+    private val requestLog = MutableStateFlow<List<JsonObject>>(emptyList())
+    val requests: List<JsonObject> get() = requestLog.value
     private val events = Channel<String>(Channel.UNLIMITED)
     fun emitAuth(state: String) {
         val auth = buildJsonObject {
@@ -107,7 +109,7 @@ internal class ScriptedTd(
     override fun createClientId() = 1
     override fun send(clientId: Int, request: String) {
         val json = Json.parseToJsonElement(request).jsonObject
-        requests += json
+        requestLog.update { it + json }
         val kind = json["@type"]!!.jsonPrimitive.content
         val answer = buildJsonObject {
             put("@client_id", clientId); put("@extra", json.getValue("@extra"))

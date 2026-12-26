@@ -46,6 +46,9 @@ internal data class QueueTrack(
     val bgMixEligible: Boolean = media is MusicMedia.Local,
     val previewOnly: Boolean = false,
     val resolve: (suspend () -> MusicMedia?)? = null,
+    // Set only by real provider mappings; a local file or a key prefix proves no privacy scope.
+    val catalogProvider: Provider? = null,
+    val catalogVisibility: CatalogVisibility = CatalogVisibility.UNKNOWN,
 ) {
     suspend fun resolveMedia(forceFresh: Boolean = false): MusicMedia? =
         if (forceFresh) (resolve?.invoke() ?: media) else (media ?: resolve?.invoke())
@@ -223,11 +226,12 @@ internal class MusicSession(
                     runCatching { withTimeout(15_000) { output.seekTo(resumeFromMs) } }
                 }
                 if (generation != active) return@launch
-                beforePlayback()
                 if (pausePendingForVoice) {
                     pausePendingForVoice = false
                     resumeAfterVoiceFlag = true
                 } else if (autoplay) {
+                    // A prepared-but-paused deck must not evict the currently playing note.
+                    beforePlayback()
                     output.resume()
                 }
                 if (generation != active) return@launch
@@ -451,7 +455,10 @@ internal class MusicSession(
         }
         try {
             val output = deck ?: return
-            if (output.snapshot().playing) {
+            val snapshot = output.snapshot()
+            // Every player surface exposes Pause during native startup as well as running.
+            // Treat a pending start as an active request; another resume would reset its gate.
+            if (snapshot.playing || snapshot.starting) {
                 resumeAfterVoiceFlag = false
                 pausedExternally = false
                 advancing = false
@@ -575,6 +582,13 @@ internal class MusicSession(
     }
 
     fun resumeAfterVoice() {
+        if (busy) {
+            // Voice finished before preparation did. The original autoplay remains valid;
+            // remove the deferred pause rather than leaving a prepared deck stuck.
+            pausePendingForVoice = false
+            resumeAfterVoiceFlag = false
+            return
+        }
         if (!resumeAfterVoiceFlag) return
         resumeAfterVoiceFlag = false
         if (busy || title.isBlank() || error.isNotEmpty()) return
@@ -924,7 +938,9 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             onDismiss = { drawerOpen = false },
         )
         if (playerExpanded && s.title.isNotBlank()) {
-            FullMusicPlayer(s, onCollapse = { playerExpanded = false })
+            CompositionLocalProvider(LocalMusicRuntime provides runtime) {
+                FullMusicPlayer(s, onCollapse = { playerExpanded = false })
+            }
         }
     }
     }

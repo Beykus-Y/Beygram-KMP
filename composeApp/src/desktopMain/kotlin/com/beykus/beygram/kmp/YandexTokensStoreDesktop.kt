@@ -17,6 +17,13 @@ import java.nio.file.Path
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import java.util.Properties
 
 /** JNA binding for Windows DPAPI (CryptProtectData / CryptUnprotectData) and LocalFree. */
@@ -115,21 +122,35 @@ internal object DesktopDpapi {
 }
 
 /**
- * Desktop token storage: tokens are encrypted with Windows DPAPI (per-user) and written
- * atomically with owner-only permissions. Legacy plaintext properties files are still read once
- * for migration. Nothing here logs token material.
+ * Desktop token storage: Windows DPAPI (per-user); POSIX uses AES-GCM with a random
+ * owner-only local key. The POSIX fallback protects the token file alone, not against a
+ * process running as the same user or a compromise of both the key and token files.
+ * Never write plaintext if encryption or permission checks fail. Legacy plaintext files
+ * are accepted for migration on next successful write. Nothing here logs token material.
  */
 internal class DesktopYandexTokensStore(private val path: Path) : YandexTokensStore {
     @Synchronized
     override fun read(): YandexTokens? {
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null
-        val raw = runCatching { Files.readAllBytes(path) }.getOrNull() ?: return null
-        if (raw.size > MAGIC.size && raw.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
-            val payload = raw.copyOfRange(MAGIC.size, raw.size)
-            val plain = DesktopDpapi.unprotect(payload) ?: return null
+        val raw = runCatching {
+            Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(MAX_STORE_BYTES + 1) }
+        }.getOrNull() ?: return null
+        if (raw.size > MAX_STORE_BYTES) return null
+        val plain = when {
+            raw.startsWith(DPAPI_MAGIC) -> DesktopDpapi.unprotect(raw.copyOfRange(DPAPI_MAGIC.size, raw.size)) ?: return null
+            raw.startsWith(POSIX_MAGIC) -> PosixTokenCipher.decrypt(path, raw.copyOfRange(POSIX_MAGIC.size, raw.size)) ?: return null
+            else -> null
+        }
+        if (plain != null) {
             val props = Properties()
-            runCatching { props.load(ByteArrayInputStream(plain)) }.onFailure { return null }
-            return parseProps(props)
+            try {
+                props.load(ByteArrayInputStream(plain))
+                return parseProps(props)
+            } catch (_: Exception) {
+                return null
+            } finally {
+                plain.fill(0)
+            }
         }
         // Legacy (pre-DPAPI) plaintext properties: allow reading, next write migrates.
         val props = Properties()
@@ -154,6 +175,7 @@ internal class DesktopYandexTokensStore(private val path: Path) : YandexTokensSt
         runCatching {
             val parent = path.toAbsolutePath().parent
             Files.createDirectories(parent)
+            if (Files.isSymbolicLink(path)) return@runCatching
             val props = Properties().apply {
                 setProperty(KEY_ACCESS, tokens.accessToken)
                 if (!tokens.refreshToken.isNullOrBlank()) setProperty(KEY_REFRESH, tokens.refreshToken)
@@ -162,15 +184,19 @@ internal class DesktopYandexTokensStore(private val path: Path) : YandexTokensSt
             val plainOut = ByteArrayOutputStream()
             props.store(plainOut, null)
             val plain = plainOut.toByteArray()
-            val encrypted = DesktopDpapi.protect(plain)
-            val bytes = if (encrypted != null) {
-                MAGIC + encrypted
-            } else {
-                // Non-Windows or DPAPI unavailable: fall back to a plaintext properties file but
-                // still atomic + owner-only (POSIX 0600).
-                plain
+            if (plain.size > MAX_STORE_BYTES - 1024) { plain.fill(0); return@runCatching }
+            val windows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+            val bytes = try {
+                if (windows) {
+                    DPAPI_MAGIC + (DesktopDpapi.protect(plain) ?: return@runCatching)
+                } else {
+                    POSIX_MAGIC + (PosixTokenCipher.encrypt(path, plain) ?: return@runCatching)
+                }
+            } finally {
+                plain.fill(0)
             }
-            val temp = Files.createTempFile(parent, ".yandex-tokens-", ".tmp")
+            val temp = if (windows) Files.createTempFile(parent, ".yandex-tokens-", ".tmp")
+                else Files.createTempFile(parent, ".yandex-tokens-", ".tmp", PosixTokenCipher.privatePermissions)
             try {
                 runCatching {
                     temp.toFile().apply {
@@ -193,11 +219,95 @@ internal class DesktopYandexTokensStore(private val path: Path) : YandexTokensSt
     }
 
     private companion object {
-        val MAGIC = "BGTOK2|".encodeToByteArray()
+        const val MAX_STORE_BYTES = 64 * 1024
+        val DPAPI_MAGIC = "BGTOK2|".encodeToByteArray()
+        val POSIX_MAGIC = "BGTOK3|".encodeToByteArray()
         const val KEY_ACCESS = "access_token"
         const val KEY_REFRESH = "refresh_token"
         const val KEY_EXPIRES_AT = "expires_at_ms"
     }
+}
+
+private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
+    size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
+
+/** A bounded POSIX-only file key; no embedded key, no plaintext fallback. */
+private object PosixTokenCipher {
+    private val random = SecureRandom()
+    private val permissions = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+    val privatePermissions = PosixFilePermissions.asFileAttribute(permissions)
+    private const val KEY_BYTES = 32
+    private const val NONCE_BYTES = 12
+    private const val TAG_BITS = 128
+    private val aad = "BeyGram KMP Yandex token store BGTOK3".encodeToByteArray()
+
+    private fun keyPath(path: Path) = path.resolveSibling(path.fileName.toString() + ".key")
+
+    private fun readKey(path: Path): ByteArray? {
+        val parent = path.toAbsolutePath().parent
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null
+        if (Files.getOwner(path, LinkOption.NOFOLLOW_LINKS) != Files.getOwner(parent, LinkOption.NOFOLLOW_LINKS)) return null
+        if (Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS) != permissions) return null
+        return Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+            input.readNBytes(KEY_BYTES + 1).takeIf { it.size == KEY_BYTES }
+        }
+    }
+
+    // Serialize creation inside this JVM. Publish a fully-written key with an atomic hard link
+    // (CREATE_NEW semantics), so another instance never sees a partially-written key or replaces it.
+    @Synchronized
+    private fun key(path: Path, create: Boolean): ByteArray? {
+        val target = keyPath(path)
+        val parent = target.toAbsolutePath().parent
+        if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) return null
+        val user = parent.fileSystem.userPrincipalLookupService.lookupPrincipalByName(System.getProperty("user.name"))
+        if (Files.getOwner(parent, LinkOption.NOFOLLOW_LINKS) != user) return null
+        // Prevent another local user from swapping the file between permission check and open.
+        val parentPermissions = Files.getPosixFilePermissions(parent, LinkOption.NOFOLLOW_LINKS)
+        if (PosixFilePermission.GROUP_WRITE in parentPermissions || PosixFilePermission.OTHERS_WRITE in parentPermissions) return null
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return readKey(target)
+        if (!create) return null
+        val temp = Files.createTempFile(parent, ".yandex-key-", ".tmp", privatePermissions)
+        val fresh = ByteArray(KEY_BYTES).also(random::nextBytes)
+        try {
+            Files.write(temp, fresh, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)
+            try {
+                Files.createLink(target, temp)
+            } catch (_: java.nio.file.FileAlreadyExistsException) {
+                // Another store won creation; decrypt/overwrite only with its existing private key.
+            }
+            return readKey(target)
+        } finally {
+            fresh.fill(0)
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    fun encrypt(path: Path, plain: ByteArray): ByteArray? = runCatching {
+        val key = key(path, create = true) ?: return null
+        try {
+            val nonce = ByteArray(NONCE_BYTES).also(random::nextBytes)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
+            cipher.updateAAD(aad)
+            nonce + cipher.doFinal(plain)
+        } finally {
+            key.fill(0)
+        }
+    }.getOrNull()
+
+    fun decrypt(path: Path, payload: ByteArray): ByteArray? = runCatching {
+        if (payload.size < NONCE_BYTES + TAG_BITS / 8) return null
+        val key = key(path, create = false) ?: return null
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, payload, 0, NONCE_BYTES))
+            cipher.updateAAD(aad)
+            cipher.doFinal(payload, NONCE_BYTES, payload.size - NONCE_BYTES)
+        } finally {
+            key.fill(0)
+        }
+    }.getOrNull()
 }
 
 private fun defaultYandexTokensPath(): Path {

@@ -16,6 +16,7 @@ actual fun NotificationsWorkspaceHost(
     preferences: NotificationPreferences,
     onOpenWindow: () -> Unit,
     onExitApplication: () -> Unit,
+    authEpoch: Long,
 ) {
     val trayController = remember(onOpenWindow, onExitApplication) {
         DesktopSystemTrayController(

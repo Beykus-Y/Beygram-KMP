@@ -56,6 +56,7 @@ data class SoundCloudTrack(
     val waveformUrl: String? = null,
     val userId: Long? = null,
     val description: String? = null,
+    val visibility: CatalogVisibility = CatalogVisibility.UNKNOWN,
 )
 
 data class SoundCloudPlaylist(
@@ -601,6 +602,11 @@ private fun parseTrack(obj: JsonObject?): SoundCloudTrack? {
         waveformUrl = obj.textOrNull("waveform_url")?.takeIf(::isSafeAssetUrl),
         userId = user?.longOrNull("id"),
         description = obj.textOrNull("description"),
+        visibility = when (obj.textOrNull("sharing")?.lowercase()) {
+            "public" -> CatalogVisibility.PUBLIC
+            "private" -> CatalogVisibility.PRIVATE
+            else -> CatalogVisibility.UNKNOWN
+        },
     )
 }
 

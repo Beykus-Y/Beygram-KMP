@@ -244,17 +244,15 @@ private fun TgsLottieCanvas(
     var currentFrame by remember(animation) { mutableStateOf(animation.inPoint) }
 
     LaunchedEffect(animation, playing) {
-        if (!playing) {
-            currentFrame = animation.inPoint
-            return@LaunchedEffect
-        }
+        if (!playing) return@LaunchedEffect
         var startNanos = -1L
         val total = animation.totalFrames
         val durationNanos = (animation.durationMs * 1_000_000L).coerceAtLeast(16_000_000L)
+        val resumeOffset = ((currentFrame - animation.inPoint) / total * durationNanos).toLong()
         while (true) {
             withFrameNanos { frameNanos ->
                 if (startNanos < 0L) startNanos = frameNanos
-                val elapsed = (frameNanos - startNanos) % durationNanos
+                val elapsed = (frameNanos - startNanos + resumeOffset) % durationNanos
                 val progress = elapsed.toFloat() / durationNanos.toFloat()
                 currentFrame = animation.inPoint + progress * total
             }
@@ -276,10 +274,7 @@ private fun AnimatedWebpFrames(
     if (frames.isEmpty()) return
     var index by remember(frames) { mutableIntStateOf(0) }
     LaunchedEffect(frames, playing) {
-        if (!playing || frames.size <= 1) {
-            index = 0
-            return@LaunchedEffect
-        }
+        if (!playing || frames.size <= 1) return@LaunchedEffect
         while (true) {
             val wait = durationsMs.getOrElse(index) { 40 }.coerceIn(16, 1000).toLong()
             delay(wait)

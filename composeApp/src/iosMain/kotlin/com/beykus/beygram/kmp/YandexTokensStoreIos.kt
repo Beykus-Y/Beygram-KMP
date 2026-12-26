@@ -41,8 +41,8 @@ import platform.Security.kSecValueData
 
 /**
  * iOS token storage in the Keychain (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: not synced
- * to iCloud and unreadable before first unlock). Falls back to NSUserDefaults only when the
- * Keychain call fails; legacy defaults entries are read once for migration.
+ * to iCloud and unreadable before first unlock). A failed Keychain write never writes new
+ * plaintext to NSUserDefaults; existing legacy defaults are accepted for migration.
  * (needs iOS compile check on macOS/Xcode.)
  */
 private class IosYandexTokensStore : YandexTokensStore {
@@ -117,12 +117,9 @@ private class IosYandexTokensStore : YandexTokensStore {
             defaults.removeObjectForKey(KEY_ACCESS)
             defaults.removeObjectForKey(KEY_REFRESH)
             defaults.removeObjectForKey(KEY_EXPIRES_AT)
-        } else {
-            defaults.setObject(tokens.accessToken, forKey = KEY_ACCESS)
-            if (tokens.refreshToken.isNullOrBlank()) defaults.removeObjectForKey(KEY_REFRESH)
-            else defaults.setObject(tokens.refreshToken, forKey = KEY_REFRESH)
-            defaults.setObject(tokens.expiresAtMs.toString(), forKey = KEY_EXPIRES_AT)
         }
+        // If any Keychain operation failed, retain the existing legacy material for migration;
+        // the current session can continue in memory but no new token is written to defaults.
     }
 
     private companion object {

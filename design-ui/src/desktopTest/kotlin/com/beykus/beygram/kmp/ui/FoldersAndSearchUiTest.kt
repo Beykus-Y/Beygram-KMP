@@ -78,8 +78,9 @@ class FoldersAndSearchUiTest {
         var openedMessage: Pair<Long, Long>? = null
         var loadedMoreMessages = 0
 
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            BeyGramTheme {
+            BeyGramTheme(style = style) {
                 GlobalSearchPane(
                     state = state,
                     actions = UiGlobalSearchActions(
@@ -113,7 +114,10 @@ class FoldersAndSearchUiTest {
             }
         }
 
-        onNodeWithText("Recent Studio").assertIsDisplayed()
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithText("Recent Studio").assertIsDisplayed()
+        }
         onNode(hasSetTextAction()).performTextInput("design")
         onAllNodesWithText("Design Team")[0].assertIsDisplayed()
         onNodeWithText("BeyGram Channel").assertIsDisplayed()

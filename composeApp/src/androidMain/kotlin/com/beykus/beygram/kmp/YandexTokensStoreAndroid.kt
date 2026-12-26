@@ -17,8 +17,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Android token storage: OAuth tokens are encrypted with an AES-256-GCM key held in AndroidKeyStore
- * and stored in private SharedPreferences. If the keystore is unavailable (broken/older device),
- * the store falls back to private SharedPreferences only. Never logs token material.
+ * and stored in private SharedPreferences. If the keystore is unavailable, keep the current
+ * in-memory authorization but do not write new plaintext credentials. Never logs token material.
  */
 private class AndroidYandexTokensStore(context: Context) : YandexTokensStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -90,17 +90,11 @@ private class AndroidYandexTokensStore(context: Context) : YandexTokensStore {
             val cipherText = cipher.doFinal(json.encodeToByteArray())
             Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(cipherText, Base64.NO_WRAP)
         }.getOrNull()
-        if (blob != null) {
-            editor.putString(KEY_BLOB, blob)
-            editor.remove(KEY_ACCESS).remove(KEY_REFRESH).remove(KEY_EXPIRES_AT)
-        } else {
-            // Fallback: private SharedPreferences (no log, no external storage).
-            editor.remove(KEY_BLOB)
-            editor.putString(KEY_ACCESS, tokens.accessToken)
-            if (tokens.refreshToken.isNullOrBlank()) editor.remove(KEY_REFRESH)
-            else editor.putString(KEY_REFRESH, tokens.refreshToken)
-            editor.putLong(KEY_EXPIRES_AT, tokens.expiresAtMs)
-        }
+        // Preserve the last successfully stored material if encryption is unavailable. Never
+        // replace it with plaintext. Existing legacy entries migrate on a successful write.
+        if (blob == null) return
+        editor.putString(KEY_BLOB, blob)
+        editor.remove(KEY_ACCESS).remove(KEY_REFRESH).remove(KEY_EXPIRES_AT)
         editor.apply()
     }
 

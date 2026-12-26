@@ -211,6 +211,17 @@ class GhostMessageArchive(
 
     fun totalMessages(): Int = _state.value.chats.values.sumOf { it.size }
 
+    /** Remove copies that are no longer eligible for retention. */
+    fun forget(chatId: Long, ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        _state.update { state ->
+            val existing = state.chats[chatId] ?: return@update state
+            val kept = existing - ids.toSet()
+            if (kept.isEmpty()) ArchiveState(state.chats - chatId, state.order - chatId)
+            else state.copy(chats = state.chats + (chatId to kept))
+        }
+    }
+
     /** Drops everything remembered for [chatId]. */
     fun clear(chatId: Long) {
         _state.update { state ->

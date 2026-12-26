@@ -227,11 +227,11 @@ class GhostTdGatewayTest {
 
     @Test fun preserveDeletedMessagesKeepsDeletedRowOnlyWhenEnabled() = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
-            val native = ScriptedTd()
+            val native = ScriptedTd(fullLogin = true)
             val controller = GhostModeController(GhostModeConfig(preserveDeletedMessages = true))
             val gateway = TdGateway("fixture-only", native, controller)
             try {
-                gateway.start()
+                gateway.loginToReady()
                 assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
 
                 // A from-cache deletion must not mark the message as deleted.
@@ -264,11 +264,11 @@ class GhostTdGatewayTest {
 
     @Test fun preserveEditedMessagesKeepsOriginalTextOnlyWhenEnabled() = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
-            val native = ScriptedTd()
+            val native = ScriptedTd(fullLogin = true)
             val controller = GhostModeController(GhostModeConfig(preserveEditedMessages = true))
             val gateway = TdGateway("fixture-only", native, controller)
             try {
-                gateway.start()
+                gateway.loginToReady()
                 assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
 
                 // UpdateMessageEdited without new content marks the message edited; there is no earlier text to keep.

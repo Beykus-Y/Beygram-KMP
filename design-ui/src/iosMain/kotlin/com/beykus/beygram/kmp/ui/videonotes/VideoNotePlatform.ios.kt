@@ -11,11 +11,16 @@ actual fun videoNotePlaybackSupported(): Boolean = false
 
 actual suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
-    return runCatching {
-        Image.makeFromEncoded(bytes).use { img ->
-            if (img.width in 1..512 && img.height in 1..512) img.toComposeImageBitmap() else null
-        }
-    }.getOrNull()
+    val image = runCatching { Image.makeFromEncoded(bytes) }.getOrNull() ?: return null
+    if (image.width !in 1..512 || image.height !in 1..512) {
+        image.close()
+        return null
+    }
+    // The returned Compose bitmap owns its Skia representation; do not close a live image.
+    return runCatching { image.toComposeImageBitmap() }.getOrElse {
+        image.close()
+        null
+    }
 }
 
 @Composable

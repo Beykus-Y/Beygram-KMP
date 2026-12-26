@@ -45,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.workspaceBar
+import com.beykus.beygram.kmp.ui.workspaceGeometry
+import com.beykus.beygram.kmp.ui.workspaceSurface
 import com.beykus.beygram.kmp.ui.workspacePalette
 
 private val INACTIVE_TTL_OPTIONS = listOf(7, 30, 90, 180, 365)
@@ -115,7 +117,7 @@ fun ActiveSessionsScreen(
             state.error?.takeIf { it.isNotBlank() }?.let { message ->
                 item {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(workspaceGeometry().cardRadius),
                         color = dangerColor.copy(alpha = 0.12f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -349,11 +351,11 @@ private fun SessionsGroupCard(title: String, content: @Composable () -> Unit) {
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = p.surface,
-            border = BorderStroke(1.dp, p.line),
+        Box(
+            modifier = Modifier.fillMaxWidth().workspaceSurface(
+                RoundedCornerShape(workspaceGeometry().cardRadius), p.surface,
+                outline = workspaceGeometry().classic, elevated = false,
+            ),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 content()
@@ -519,7 +521,7 @@ private fun SessionStatusPill(text: String, bg: Color, fg: Color) {
 @Composable
 private fun SessionStatusBanner(text: String, bg: Color, fg: Color) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(workspaceGeometry().cardRadius),
         color = bg,
         modifier = Modifier.fillMaxWidth(),
     ) {

@@ -183,6 +183,13 @@ internal class TdNotificationsController(
                     publishLocked()
                 }
             }
+            is io.xbot.tdlib.api.UpdateChatPhoto -> lock.withLock {
+                chats[update.chatId]?.let { existing ->
+                    chats[update.chatId] = existing.copy(photo = update.photo)
+                    refreshChatGroupMetadataLocked(update.chatId)
+                    publishLocked()
+                }
+            }
             is UpdateChatPermissions -> lock.withLock {
                 chats[update.chatId]?.let { existing ->
                     chats[update.chatId] = existing.copy(permissions = update.permissions)
@@ -485,6 +492,11 @@ internal class TdNotificationsController(
 
     private fun publishLocked() {
         _notificationsState.update { it.copy(groups = groups.values.sortedBy { g -> g.groupId }) }
+    }
+
+    internal suspend fun resetForIdentityChange() {
+        reset()
+        _notificationPresentation.value = NotificationPresentation()
     }
 
     private suspend fun reset() {

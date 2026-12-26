@@ -27,7 +27,6 @@ import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
-import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
@@ -86,6 +85,7 @@ import com.beykus.beygram.kmp.music.titlesFor
 import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
 import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -227,12 +227,8 @@ internal fun YandexMusicPanel(
     val p = workspaceColors()
     val config = configOverride ?: remember { yandexMusicConfig() }
     if (!config.isOAuthConfigured) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Яндекс Музыка", style = MaterialTheme.typography.h6, fontWeight = FontWeight.Bold)
@@ -385,12 +381,8 @@ internal fun YandexMusicPanel(
     if (tokens == null) {
         val code = pending
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     Modifier
@@ -418,12 +410,8 @@ internal fun YandexMusicPanel(
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (code == null) {
@@ -481,7 +469,7 @@ internal fun YandexMusicPanel(
                                     copyError = CLIPBOARD_BUSY_MESSAGE
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                             colors = ButtonDefaults.buttonColors(
                                 backgroundColor = Color(0xffffcc00),
                                 contentColor = Color(0xff1a1610),
@@ -511,7 +499,7 @@ internal fun YandexMusicPanel(
                                     authNote = "Не удалось открыть браузер. Откройте ссылку вручную: ${code.verificationUrl}"
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                             modifier = Modifier.fillMaxWidth().testTag("yandexOpenLogin"),
                         ) { Text("Открыть страницу входа", fontWeight = FontWeight.SemiBold) }
                         Row(
@@ -722,6 +710,8 @@ internal fun YandexMusicPanel(
                             val isCurrent = item.id == track.id && index == start
                             QueueTrack(
                                 key = "yandex:${item.id.id}:$index",
+                                catalogProvider = item.id.provider,
+                                catalogVisibility = item.visibility,
                                 title = item.title,
                                 artist = item.artist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
                                 media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id, previewOnly = stream.previewOnly) else null,
@@ -952,12 +942,8 @@ internal fun YandexMusicPanel(
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { logout() }) { Text("Выйти", color = p.muted) }
             }
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     YandexCoverBox(coverUrl, Modifier.size(96.dp), corner = 18.dp, symbol = "♥", symbolSize = 32.sp)
@@ -1086,12 +1072,8 @@ internal fun YandexMusicPanel(
         }
 
         // Library: «Мне нравится» + playlists
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1130,12 +1112,11 @@ internal fun YandexMusicPanel(
                 }
                 if (!libraryBusy && libraryNote.isBlank() || likedIds.isNotEmpty() || likedTracks.isNotEmpty() || playlists.isNotEmpty()) {
                     // Liked card
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
+                    ProviderWorkspaceCard(
                         color = p.soft,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(workspaceGeometry().cardRadius))
                             .clickable(enabled = likedIds.isNotEmpty() || likedTracks.isNotEmpty()) {
                                 openPage = YandexCollectionPage.Liked
                                 collectionTracks = likedTracks
@@ -1205,12 +1186,8 @@ internal fun YandexMusicPanel(
         }
 
         // Search: debounced as you type, immediate by button.
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1231,7 +1208,7 @@ internal fun YandexMusicPanel(
                                 searchNonce++
                             }
                         }),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("yandexSearchField")
@@ -1312,7 +1289,7 @@ private fun YandexWaveHero(
     onSettings: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    Surface(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
+    ProviderWorkspaceCard(modifier = Modifier.fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -1435,7 +1412,7 @@ private fun YandexWaveHero(
 
 @Composable
 private fun YandexSettingChip(label: String, selected: Boolean, onClick: () -> Unit, tag: String? = null) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(workspaceGeometry().buttonRadius)
     Box(
         Modifier
             .clip(shape)
@@ -1479,12 +1456,8 @@ private fun YandexWaveSettingsCard(
     var draft by remember(initial) { mutableStateOf(initial) }
     var choice by remember(serverChoice) { mutableStateOf(serverChoice) }
     val coveredIds = remember(serverGroups) { serverGroups.map { it.id }.toSet() }
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colors.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp))
+    ProviderWorkspaceCard(
+        modifier = Modifier.fillMaxWidth()
             .testTag("yandexWaveSettingsCard"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1663,12 +1636,8 @@ internal fun YandexTrackListCard(
             letterSpacing = 0.8.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 tracks.forEachIndexed { index, track ->

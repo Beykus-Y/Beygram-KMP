@@ -65,7 +65,6 @@ actual fun VideoNotePlatformSurface(
     val currentOnProgress by rememberUpdatedState(onProgress)
     val currentOnEnded by rememberUpdatedState(onEnded)
     val currentOnError by rememberUpdatedState(onError)
-    val currentPlaying by rememberUpdatedState(playing)
 
     var player by remember(privatePath, videoBytes) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(privatePath, videoBytes) { mutableStateOf(false) }
@@ -76,6 +75,9 @@ actual fun VideoNotePlatformSurface(
         AudioManager.OnAudioFocusChangeListener { change ->
             if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                 runCatching { player?.let { if (it.isPlaying) it.pause() } }
+                // Release the inline session and its coordinator on focus loss; don't leave a
+                // stale Playing bar while the actual MediaPlayer is paused.
+                currentOnEnded()
             }
         }
     }
@@ -120,7 +122,7 @@ actual fun VideoNotePlatformSurface(
             }
             mp.setOnPreparedListener {
                 prepared = true
-                if (currentPlaying) runCatching { it.start() }
+                // Playback begins only after the prepared effect obtains audio focus.
             }
             mp.setOnCompletionListener {
                 currentOnEnded()
@@ -149,13 +151,18 @@ actual fun VideoNotePlatformSurface(
         if (!prepared) return@LaunchedEffect
         if (playing) {
             // Contour A: a playing video note takes transient audio focus so music/voice pause.
-            runCatching {
+            val granted = runCatching {
                 if (Build.VERSION.SDK_INT >= 26 && focusRequest != null) audioManager.requestAudioFocus(focusRequest)
                 else @Suppress("DEPRECATION") audioManager.requestAudioFocus(
                     focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
                 )
+            }.getOrNull() == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            if (!granted) { currentOnEnded(); return@LaunchedEffect }
+            if (runCatching { if (!mp.isPlaying) mp.start() }.isFailure) {
+                abandonFocus()
+                currentOnError()
+                return@LaunchedEffect
             }
-            runCatching { if (!mp.isPlaying) mp.start() }
             while (playing) {
                 val dur = runCatching { mp.duration.toLong() }.getOrDefault(durationSeconds * 1000L).coerceAtLeast(1L)
                 val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L).coerceIn(0L, dur)

@@ -6,6 +6,8 @@ import io.xbot.tdlib.TdLogMessageHandler
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -68,7 +70,6 @@ internal fun tdMessageBase(id: Long, chatId: Long, content: JsonObject, outgoing
     put("date", 1_700_000_000)
     put("can_be_saved", true)
     put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 5L) })
-    put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 9L) })
     put("content", content)
 }
 
@@ -121,18 +122,25 @@ internal class EngineTdFixture(
     data class Pending(val clientId: Int, val extra: JsonElement?, val request: JsonObject)
 
     private var nextClientId = 0
-    val requests = mutableListOf<JsonObject>()
+    private val requestLog = MutableStateFlow<List<JsonObject>>(emptyList())
+    val requests: List<JsonObject> get() = requestLog.value
     private val events = Channel<String>(Channel.UNLIMITED)
     @Volatile var currentClientId = 0
     @Volatile var closeChannelOnClose = false
     @Volatile var selfUserId = 99L
     @Volatile var selfAvatarFileId = 300
     @Volatile var failNextOnlineOptions = 0
-    val onlineOptions = mutableListOf<Boolean>()
+    private val successfulOnlineOptions = MutableStateFlow<List<Boolean>>(emptyList())
+    val onlineOptions: List<Boolean> get() = successfulOnlineOptions.value
+    private val attemptedOnlineOptions = MutableStateFlow<List<Boolean>>(emptyList())
+    val onlineAttempts: List<Boolean> get() = attemptedOnlineOptions.value
+    @Volatile var deferNextOnlineOption = false
     val chatIds = mutableListOf<Long>()
     val failGetChatIds = mutableSetOf<Long>()
     val chatTitles = mutableMapOf<Long, String>()
     val chatProtected = mutableSetOf<Long>()
+    val chatSecret = mutableSetOf<Long>()
+    val chatAutoDelete = mutableMapOf<Long, Int>()
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
     val deferredGetChatIds = mutableSetOf<Long>()
     val deferredGetChats = mutableMapOf<Long, Pending>()
@@ -173,7 +181,12 @@ internal class EngineTdFixture(
         put("id", id)
         put("title", chatTitles[id] ?: "Chat $id")
         put("has_protected_content", id in chatProtected)
-        put("type", buildJsonObject { put("@type", "chatTypePrivate"); put("user_id", id) })
+        put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
+        put("type", buildJsonObject {
+            put("@type", if (id in chatSecret) "chatTypeSecret" else "chatTypePrivate")
+            if (id in chatSecret) put("secret_chat_id", 11)
+            put("user_id", id)
+        })
         put("positions", buildJsonArray {
             add(buildJsonObject {
                 put("@type", "chatPosition")
@@ -307,6 +320,22 @@ internal class EngineTdFixture(
         })
     }
 
+    fun emitChatAutoDelete(chatId: Long, seconds: Int) {
+        chatAutoDelete[chatId] = seconds
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatMessageAutoDeleteTime")
+            put("chat_id", chatId)
+            put("message_auto_delete_time", seconds)
+        })
+    }
+
+    fun emitNewMessage(message: JsonObject) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateNewMessage")
+            put("message", message)
+        })
+    }
+
     fun emitEdited(chatId: Long, id: Long) {
         emitUpdate(buildJsonObject {
             put("@type", "updateMessageEdited")
@@ -349,7 +378,7 @@ internal class EngineTdFixture(
 
     override fun send(clientId: Int, request: String) {
         val json = Json.parseToJsonElement(request).jsonObject
-        requests += json
+        requestLog.update { it + json }
         currentClientId = clientId
         val kind = json.getValue("@type").jsonPrimitive.content
         val extra = json["@extra"]
@@ -361,18 +390,10 @@ internal class EngineTdFixture(
                         answer(optionString("1.8.71"))
                         emitAuth(if (autoReadyOnStart) "authorizationStateReady" else "authorizationStateWaitTdlibParameters", clientId)
                     }
-                    "online" -> {
-                        val value = json["value"]?.jsonObject?.get("value")?.let { element ->
-                            if (element is JsonNull) false else element.jsonPrimitive.boolean
-                        } ?: false
-                        if (failNextOnlineOptions > 0) {
-                            failNextOnlineOptions--
-                            answer(error(500, "Temporary online failure"))
-                        } else {
-                            onlineOptions += value
-                            answer(ok())
-                        }
-                    }
+                    "online" -> answer(buildJsonObject {
+                        put("@type", "optionValueBoolean")
+                        put("value", onlineOptions.lastOrNull() ?: false)
+                    })
                     else -> answer(ok())
                 }
             }
@@ -381,11 +402,17 @@ internal class EngineTdFixture(
                     val value = json["value"]?.jsonObject?.get("value")?.let { element ->
                         if (element is JsonNull) false else element.jsonPrimitive.boolean
                     } ?: false
-                    if (failNextOnlineOptions > 0) {
+                    val deferred = deferNextOnlineOption
+                    deferNextOnlineOption = false
+                    attemptedOnlineOptions.update { it + value }
+                    if (deferred) {
+                        // Model a request already delivered to TDLib with an unanswered RPC.
+                        // A cancelled caller must still reconcile the next policy.
+                    } else if (failNextOnlineOptions > 0) {
                         failNextOnlineOptions--
                         answer(error(500, "Temporary online failure"))
                     } else {
-                        onlineOptions += value
+                        successfulOnlineOptions.update { it + value }
                         answer(ok())
                     }
                 } else {

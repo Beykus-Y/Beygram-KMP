@@ -22,7 +22,6 @@ import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
-import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
@@ -55,6 +54,7 @@ import com.beykus.beygram.kmp.music.SoundCloudClient
 import com.beykus.beygram.kmp.music.SoundCloudPlaylist
 import com.beykus.beygram.kmp.music.SoundCloudTrack
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -84,6 +84,8 @@ internal fun buildSoundCloudQueue(
     val baseArtist = item.artist.ifBlank { "SoundCloud" }
     QueueTrack(
         key = "soundcloud:${item.id}:$index",
+        catalogProvider = com.beykus.beygram.kmp.music.Provider.SOUNDCLOUD,
+        catalogVisibility = item.visibility,
         title = item.title,
         artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
         media = if (isCurrent) {
@@ -241,7 +243,7 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        ProviderWorkspaceCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -274,12 +276,8 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -295,7 +293,7 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { if (!busy && resolvingId == null && query.isNotBlank()) doSearch() }),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("soundCloudQuery")
@@ -329,12 +327,8 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
 
         val playlist = openedPlaylist
         if (playlist != null) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
@@ -396,12 +390,8 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                     letterSpacing = 0.8.sp,
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colors.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+                ProviderWorkspaceCard(
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(vertical = 4.dp)) {
                         playlists.forEachIndexed { index, item ->
@@ -492,12 +482,8 @@ private fun SoundCloudTrackCard(
             letterSpacing = 0.8.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             if (tracks.isEmpty()) {
                 Text(

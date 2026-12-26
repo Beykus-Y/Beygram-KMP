@@ -64,6 +64,34 @@ class MusicSessionTest {
         override fun clear() { playing = false; position = 0L; endedNaturally = false; earlyEof = false }
     }
 
+    @Test fun pauseDuringNativeStartupCancelsPendingPlayInsteadOfRestartingGate() = runTest {
+        val deck = object : MusicDeck {
+            override val supportsCatalogStreams = false
+            var starting = false
+            var resumes = 0
+            var pauses = 0
+            override suspend fun load(media: MusicMedia) { starting = false }
+            override fun resume() { resumes++; starting = true }
+            override fun pause() { pauses++; starting = false }
+            override fun snapshot() = DeckState(0, 12_000, false, starting = starting)
+            override fun clear() { starting = false }
+        }
+        val session = MusicSession(deck, this, ioDispatcher = StandardTestDispatcher(testScheduler))
+        session.play("Synthetic", "", MusicMedia.Demo)
+        advanceUntilIdle()
+        assertTrue(session.status.starting)
+        assertEquals(1, deck.resumes)
+        session.toggle()
+        assertFalse(session.status.starting)
+        assertFalse(session.advancing)
+        assertEquals(1, deck.pauses)
+        assertEquals(1, deck.resumes, "Pause must not re-arm the startup gate")
+        session.toggle()
+        assertTrue(session.status.starting)
+        assertEquals(2, deck.resumes)
+        session.stop()
+    }
+
     @Test fun externalPauseDuringCallDoesNotReconnectAndExplicitPlayResumes() = runTest {
         val deck = ControllableDeck()
         val session = MusicSession(deck, this, ioDispatcher = StandardTestDispatcher(testScheduler))
@@ -197,7 +225,10 @@ class MusicSessionTest {
         val deck = ControllableDeck()
         val gate = CompletableDeferred<Unit>()
         deck.loadGate = gate
-        val session = MusicSession(deck, this, ioDispatcher = StandardTestDispatcher(testScheduler))
+        val arbiter = ChatAudioArbiter()
+        var noteInterruptions = 0
+        arbiter.attach(Any()) { noteInterruptions++ }
+        val session = MusicSession(deck, this, arbiter::beforeMusic, ioDispatcher = StandardTestDispatcher(testScheduler))
         session.playQueue(
             listOf(QueueTrack("a", "Alpha", "A", MusicMedia.Demo), QueueTrack("b", "Beta", "B", MusicMedia.Demo)),
             0,
@@ -211,12 +242,35 @@ class MusicSessionTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertFalse(deck.playing)
+        assertEquals(0, noteInterruptions, "preparation must not stop the active note")
         assertEquals(1, deck.loads)
         assertEquals("Alpha", session.title)
         // Voice ends: music resumes the same track.
         session.resumeAfterVoice()
         advanceUntilIdle()
         assertTrue(deck.playing)
+        assertEquals(1, noteInterruptions)
+        assertEquals(1, deck.loads)
+    }
+
+    @Test fun voiceFinishesBeforePreparationDoesSoOriginalAutoplayCanResume() = runTest {
+        val deck = ControllableDeck()
+        val gate = CompletableDeferred<Unit>()
+        deck.loadGate = gate
+        val arbiter = ChatAudioArbiter()
+        var beforeMusic = 0
+        arbiter.attach(Any()) { beforeMusic++ }
+        val session = MusicSession(deck, this, arbiter::beforeMusic, ioDispatcher = StandardTestDispatcher(testScheduler))
+        session.play("fixture", "", MusicMedia.Demo)
+        assertTrue(session.busy)
+        session.pauseForVoice()
+        session.resumeAfterVoice()
+        assertFalse(deck.playing)
+        assertEquals(0, beforeMusic)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(deck.playing)
+        assertEquals(1, beforeMusic)
         assertEquals(1, deck.loads)
     }
 

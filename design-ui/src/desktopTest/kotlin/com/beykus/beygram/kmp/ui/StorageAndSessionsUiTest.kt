@@ -58,8 +58,9 @@ class StorageAndSessionsUiTest {
             )
         )
 
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            BeyGramTheme {
+            BeyGramTheme(style = style) {
                 StorageSettingsScreen(
                     state = state,
                     actions = UiStorageActions(
@@ -74,7 +75,10 @@ class StorageAndSessionsUiTest {
             }
         }
 
-        onNodeWithText("3.3 MB").assertIsDisplayed()
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithText("3.3 MB").assertIsDisplayed()
+        }
         onNodeWithText("Photos").assertIsDisplayed()
         onNodeWithText("Stickers").assertIsDisplayed()
 
@@ -124,8 +128,9 @@ class StorageAndSessionsUiTest {
         var pickedTtl: Int? = null
         var confirmedDeviceId: Long? = null
 
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            BeyGramTheme {
+            BeyGramTheme(style = style) {
                 ActiveSessionsScreen(
                     state = state,
                     actions = UiSessionsActions(
@@ -154,7 +159,10 @@ class StorageAndSessionsUiTest {
             }
         }
 
-        onNodeWithText("ThinkPad X1").assertIsDisplayed()
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithText("ThinkPad X1").assertIsDisplayed()
+        }
         onNodeWithText("Pixel 9").performClick()
         onNodeWithText("198.51.100.12").assertIsDisplayed()
         onNodeWithText("Yes, it's me").performClick()

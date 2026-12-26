@@ -5,6 +5,7 @@ import com.beykus.beygram.kmp.ghost.GhostRequestResult
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.emptyFlow
@@ -45,6 +46,8 @@ data class TimelineEdited(val chat: Long, val message: Long, val revision: Long)
 /** The only contract application code needs. Wrapper-generated classes stay in TdGateway. */
 interface Telegram : AutoCloseable {
     val login: Flow<LoginStep>
+    /** Optional session generation, incremented even if the native login step stays Ready. */
+    val authEpoch: StateFlow<Long>? get() = null
     val changedChats: Flow<Long>
     val changedTimelineRows: Flow<TimelineEdited> get() = emptyFlow()
     val removedTimelineRows: Flow<Pair<Long, List<Long>>> get() = emptyFlow()

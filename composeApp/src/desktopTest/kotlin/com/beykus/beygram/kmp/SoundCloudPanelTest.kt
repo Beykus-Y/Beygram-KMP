@@ -11,6 +11,8 @@ import com.beykus.beygram.kmp.music.MusicTransport
 import com.beykus.beygram.kmp.music.PlaybackStream
 import com.beykus.beygram.kmp.music.SoundCloudTrack
 import io.ktor.client.engine.cio.CIO
+import com.beykus.beygram.kmp.ui.BeyGramStyle
+import com.beykus.beygram.kmp.ui.BeyGramTheme
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,11 +23,14 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class SoundCloudPanelTest {
     @Test fun soundCloudTabSitsNextToYandexAndOpensAnonymousSearch() = runDesktopComposeUiTest(900, 900) {
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            MaterialTheme {
-                val scope = rememberCoroutineScope()
-                val session = MusicSession(null, scope)
-                MusicCatalogPanel(session)
+            BeyGramTheme(style = style) {
+                MaterialTheme {
+                    val scope = rememberCoroutineScope()
+                    val session = MusicSession(null, scope)
+                    MusicCatalogPanel(session)
+                }
             }
         }
         onNodeWithTag("musicTabYandex").assertExists()
@@ -33,6 +38,12 @@ class SoundCloudPanelTest {
         onNodeWithText("Музыка SoundCloud").assertExists()
         onNodeWithTag("soundCloudQuery").assertExists()
         onNodeWithText("Найти").assertExists()
+        // The actual SoundCloud search card remains available in all workspace styles.
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithTag("soundCloudQuery").assertIsDisplayed()
+            onNodeWithText("Найти").assertIsDisplayed()
+        }
         // No manual token input is offered.
         onNodeWithText("Токен").assertDoesNotExist()
     }

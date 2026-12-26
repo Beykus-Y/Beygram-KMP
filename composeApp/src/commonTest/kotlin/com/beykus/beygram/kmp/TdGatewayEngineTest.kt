@@ -123,9 +123,21 @@ class TdGatewayEngineTest {
                 delay(150)
 
                 // A different self user reported after Ready bumps the epoch again.
+                // Keep the native file id unchanged to exercise account generation isolation.
+                val oldAvatar = assertNotNull(gateway.selfProfile()?.avatar)
+                fixture.emitUpdate(kotlinx.serialization.json.Json.decodeFromString<kotlinx.serialization.json.JsonObject>(
+                    """{"@type":"updateUnreadChatCount","chat_list":{"@type":"chatListMain"},"total_count":9,"unread_count":7,"unread_unmuted_count":7,"marked_as_unread_count":0,"marked_as_unread_unmuted_count":0}"""
+                ))
+                awaitCondition(label = "old notification projection") { gateway.notificationsState.value.totalUnreadChats == 7 }
                 fixture.selfUserId = 555L
                 fixture.emitAuth("authorizationStateReady")
                 awaitCondition(label = "self user change epoch") { gateway.authEpoch.value == 2L }
+                assertEquals(0, gateway.notificationsState.value.totalUnreadChats)
+                assertEquals(LoginStep.Ready, gateway.login.first())
+                val newAvatar = assertNotNull(gateway.selfProfile()?.avatar)
+                assertEquals(oldAvatar.fileId, newAvatar.fileId)
+                assertTrue(newAvatar.revision > oldAvatar.revision)
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldAvatar).first())
             } finally {
                 gateway.shutdown()
                 fixture.finish()
@@ -336,6 +348,37 @@ class TdGatewayEngineTest {
         } }
     }
 
+    @Test fun presenceReconcilesWhenPolicyChangesBeforeAcknowledgement() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fixture = EngineTdFixture()
+            fixture.deferNextOnlineOption = true
+            val controller = GhostModeController(GhostModeConfig(hideOnline = true))
+            val gateway = TdGateway("fixture-engine-online-race", fixture, controller)
+            try {
+                loginEngineGatewayToReady(gateway)
+                awaitCondition(label = "unanswered offline request") { fixture.onlineAttempts == listOf(false) }
+                assertEquals(emptyList(), fixture.onlineOptions)
+                controller.setHideOnline(false)
+                awaitCondition(label = "restored presence after interruption") {
+                    fixture.onlineAttempts == listOf(false, true)
+                }
+                controller.setHideOnline(true)
+                awaitCondition(label = "reapply privacy after interrupted restore") {
+                    fixture.onlineOptions.lastOrNull() == false
+                }
+                assertEquals(listOf(false, true, false), fixture.onlineAttempts)
+                controller.setHideTyping(true)
+                delay(150)
+                // Unrelated Ghost Mode switches cannot restart a completed presence transition.
+                assertEquals(listOf(false, true, false), fixture.onlineAttempts)
+                assertEquals(com.beykus.beygram.kmp.ghost.GhostRequestResult.Suppressed, gateway.setOnline(true))
+            } finally {
+                gateway.shutdown()
+                fixture.finish()
+            }
+        } }
+    }
+
     @Test fun onlineSetOptionFailureIsRetriedUntilSent() = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
             val fixture = EngineTdFixture()
@@ -354,8 +397,8 @@ class TdGatewayEngineTest {
                 awaitCondition(timeoutMs = 5_000, label = "offline retry") {
                     fixture.onlineOptions.count { !it } >= 2
                 }
-                val last = fixture.onlineOptions.last()
-                assertEquals(false, last)
+                assertEquals(listOf(false, true, false), fixture.onlineOptions)
+                assertEquals(listOf(false, true, false, false), fixture.onlineAttempts)
             } finally {
                 gateway.shutdown()
                 fixture.finish()

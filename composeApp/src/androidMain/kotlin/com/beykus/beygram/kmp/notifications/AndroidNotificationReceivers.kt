@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -26,6 +27,9 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
 
     @Volatile
     private var controller: NotificationsController? = null
+    private var lastController: WeakReference<NotificationsController>? = null
+    @Volatile
+    private var lastAuthEpoch: Long? = null
 
     fun preferencesForAccount(accountId: String): AndroidNotificationPreferencesStore =
         if (accountId == "legacy") preferences
@@ -34,18 +38,31 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
             AndroidNotificationPreferencesStore(context, it)
         }
 
-    fun attachController(controller: NotificationsController) {
+    @Synchronized
+    fun attachController(controller: NotificationsController, authEpoch: Long) {
+        val changedSession = lastAuthEpoch != null &&
+            (lastAuthEpoch != authEpoch || lastController?.get() !== controller)
+        if (changedSession) {
+            // Invalidate native notifications and reply tokens even if Ready never changed.
+            preferences.authorized = false
+            renderer.cancelAllOwned()
+        }
+        lastController = WeakReference(controller)
+        lastAuthEpoch = authEpoch
         this.controller = controller
-        flushQueuedReplies(controller)
+        flushQueuedReplies(controller, authEpoch)
     }
 
-    fun detachController(controller: NotificationsController? = null) {
-        if (controller == null || this.controller === controller) {
+    @Synchronized
+    fun detachController(controller: NotificationsController? = null, authEpoch: Long? = null) {
+        if ((controller == null || this.controller === controller) &&
+            (authEpoch == null || lastAuthEpoch == authEpoch)
+        ) {
             this.controller = null
         }
     }
 
-    private fun flushQueuedReplies(active: NotificationsController) {
+    private fun flushQueuedReplies(active: NotificationsController, authEpoch: Long) {
         scope.launch {
             val accounts = listOf("legacy") + preferences.knownAccounts()
             for (accountId in accounts) {
@@ -55,7 +72,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
                     continue
                 }
                 for (queued in prefs.queuedReplies()) {
-                    if (controller !== active) return@launch
+                    if (controller !== active || lastAuthEpoch != authEpoch) return@launch
                     if (prefs.replyToken() != queued.session) {
                         prefs.removeQueuedReply(queued.id)
                         continue

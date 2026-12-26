@@ -92,6 +92,22 @@ class SoundCloudApiTest {
         }
     }
 
+    @Test fun anonymousCatalogueVisibilityMustBeExplicit() = runTest {
+        fun withSharing(id: Long, sharing: String): String = trackJson(id).dropLast(1) + ",\"sharing\":\"$sharing\"}"
+        val engine = MockEngine { request ->
+            when (request.url.host) {
+                "soundcloud.com" -> htmlResponse()
+                "api-v2.soundcloud.com" -> jsonResponse("""{"collection":[${withSharing(1, "public")},${withSharing(2, "private")},${trackJson(3)}]}""")
+                else -> error("unexpected host")
+            }
+        }
+        val transport = MusicTransport(engine)
+        try {
+            val tracks = assertIs<Lookup.Found<List<SoundCloudTrack>>>(SoundCloudClient(transport).searchTracks("fixture")).value
+            assertEquals(listOf(CatalogVisibility.PUBLIC, CatalogVisibility.PRIVATE, CatalogVisibility.UNKNOWN), tracks.map { it.visibility })
+        } finally { transport.close() }
+    }
+
     @Test fun unauthorizedApiCallRefreshesClientIdAfterCooldown() = runTest {
         var clock = 5_000_000L
         var htmlIndex = 0

@@ -9,6 +9,31 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class TelegramIdentityUiTest {
+    @Test fun appearanceIsAvailableBeforeAuthAndPreservesLoginState() = runDesktopComposeUiTest(780, 560) {
+        val fixture = IdentityFixture(reject = false)
+        val store = object : com.beykus.beygram.kmp.ui.AppearanceStore {
+            var record: String? = null
+            override fun read(): String? = record
+            override fun write(record: String) { this.record = record }
+        }
+        setContent { App(fixture, appearanceStore = store) }
+        onNodeWithTag("loginField").performTextInput("123")
+        onNodeWithTag("appearanceNavButton").performClick()
+        onNodeWithTag("appearanceChoiceAmoled").performClick()
+        runOnIdle { assertEquals("1:Amoled:LiquidGlass", store.record) }
+        onNodeWithTag("appearanceDone").performClick()
+        onNodeWithTag("loginField").assertIsDisplayed()
+        // The appearance dialog is device-local and must not send authentication requests.
+        onNodeWithTag("loginField").assertTextContains("123")
+        runOnIdle {
+            assertEquals(
+                if (System.getenv("KMP_IDENTITY_PROOF") == "embedded") listOf(42 to "0".repeat(32))
+                else emptyList(),
+                fixture.configurations,
+            )
+        }
+    }
+
     @Test fun startupMatchesTheBuiltIdentity() {
         val embedded = System.getenv("KMP_IDENTITY_PROOF") == "embedded"
         runDesktopComposeUiTest(780, 560) {

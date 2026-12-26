@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.workspaceBar
+import com.beykus.beygram.kmp.ui.workspaceGeometry
+import com.beykus.beygram.kmp.ui.workspaceSurface
 import com.beykus.beygram.kmp.ui.workspacePalette
 
 private enum class ClearScope { Selected, All }
@@ -396,11 +398,11 @@ private fun StorageChoiceRow(title: String, selected: Boolean, enabled: Boolean,
 @Composable
 private fun StorageCard(content: @Composable () -> Unit) {
     val p = workspacePalette.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = p.surface,
-        border = BorderStroke(1.dp, p.line),
+    Box(
+        modifier = Modifier.fillMaxWidth().workspaceSurface(
+            RoundedCornerShape(workspaceGeometry().cardRadius), p.surface,
+            outline = workspaceGeometry().classic, elevated = false,
+        ),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),

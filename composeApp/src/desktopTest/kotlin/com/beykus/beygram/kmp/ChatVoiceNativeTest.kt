@@ -41,7 +41,8 @@ class ChatVoiceNativeTest {
             runOnIdle { assertEquals(0,fixture.requests) }
             onNodeWithContentDescription("Воспроизвести голосовое сообщение").performClick()
             waitUntil(timeoutMillis = 12_000) {
-                onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() ||
+                onAllNodes(hasTestTag("chatVoiceClock") and hasText("0:01 / 0:05"), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty() ||
                     onAllNodesWithText("Не удалось воспроизвести это голосовое сообщение.").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("Не удалось воспроизвести это голосовое сообщение.").assertDoesNotExist()
@@ -61,6 +62,7 @@ class ChatVoiceNativeTest {
             onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
             runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
+            onNodeWithTag("slimChatMediaBar", useUnmergedTree = true).assertDoesNotExist()
         }
     }
 

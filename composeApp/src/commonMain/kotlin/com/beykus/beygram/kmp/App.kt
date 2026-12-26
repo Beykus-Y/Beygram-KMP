@@ -52,14 +52,16 @@ fun App(
     onCheckUpdates: (() -> Unit)? = null,
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
-    var settingsOpen by remember(gateway) { mutableStateOf(false) }
-    var notificationPreferences by remember(gateway) { mutableStateOf(NotificationPreferences()) }
-    var selfProfile by remember(gateway) { mutableStateOf<SelfProfile?>(null) }
-    val drawerNavigation = remember(gateway) { DesktopDrawerNavigation() }
-    var playerPanelOpenSignal by remember(gateway) { mutableIntStateOf(0) }
-    var playerPanelCloseSignal by remember(gateway) { mutableIntStateOf(0) }
+    val authEpochState = gateway.authEpoch?.collectAsState() ?: remember { mutableStateOf(0L) }
+    val authEpoch = authEpochState.value
+    var settingsOpen by remember(gateway, authEpoch) { mutableStateOf(false) }
+    var notificationPreferences by remember(gateway, authEpoch) { mutableStateOf(NotificationPreferences()) }
+    var selfProfile by remember(gateway, authEpoch) { mutableStateOf<SelfProfile?>(null) }
+    val drawerNavigation = remember(gateway, authEpoch) { DesktopDrawerNavigation() }
+    var playerPanelOpenSignal by remember(gateway, authEpoch) { mutableIntStateOf(0) }
+    var playerPanelCloseSignal by remember(gateway, authEpoch) { mutableIntStateOf(0) }
 
-    LaunchedEffect(gateway, login) {
+    LaunchedEffect(gateway, authEpoch, login) {
         selfProfile = if (login == LoginStep.Ready) {
             try { gateway.selfProfile() }
             catch (e: CancellationException) { throw e }
@@ -68,18 +70,19 @@ fun App(
     }
 
     if (enableNotifications && gateway is NotificationsController) {
-        NotificationsWorkspaceHost(
-            controller = gateway,
-            authorized = login == LoginStep.Ready,
-            mediaGateway = gateway as? ChatMediaGateway,
-            preferences = notificationPreferences,
-            onOpenWindow = onOpenWindow,
-            onExitApplication = onExitApplication,
-        )
+        key(gateway, authEpoch) {
+            NotificationsWorkspaceHost(
+                controller = gateway,
+                authorized = login == LoginStep.Ready,
+                mediaGateway = gateway as? ChatMediaGateway,
+                preferences = notificationPreferences,
+                onOpenWindow = onOpenWindow,
+                onExitApplication = onExitApplication,
+                authEpoch = authEpoch,
+            )
+        }
     }
 
-    val authEpochState = (gateway as? TdGateway)?.authEpoch?.collectAsState() ?: remember { mutableStateOf(0L) }
-    val authEpoch = authEpochState.value
     AppearanceHost(appearanceStore, onLightChrome) { openAppearance ->
         key(gateway, authEpoch) {
             // Android UI Automator (uiautomator dump) only sees testTag values as resource-id when
@@ -107,6 +110,7 @@ fun App(
                         documentChooser,
                         login,
                         onOpenSettings = { settingsOpen = true },
+                        onOpenAppearance = openAppearance,
                         drawerNavigation = drawerNavigation,
                         playerPanelOpenSignal = playerPanelOpenSignal,
                         onOpenProfile = { playerPanelCloseSignal++ },
@@ -133,6 +137,7 @@ private fun TelegramSurface(
     documentChooser: DocumentChooser?,
     login: LoginStep,
     onOpenSettings: () -> Unit = {},
+    onOpenAppearance: () -> Unit,
     drawerNavigation: DesktopDrawerNavigation? = null,
     playerPanelOpenSignal: Int = 0,
     onOpenProfile: () -> Unit = {},
@@ -775,6 +780,11 @@ private fun TelegramSurface(
             ) {
                 Text("BeyGram KMP", color = loginPalette.text, style = MaterialTheme.typography.h5)
                 if (nativeVersion.isNotEmpty()) Text("TDLib " + nativeVersion)
+                // The unauthenticated screen does not render the chat workspace rail.
+                // Keep device-local appearance accessible before login, too.
+                TextButton(onClick = onOpenAppearance, modifier = Modifier.testTag("appearanceNavButton")) {
+                    Text("Оформление", color = loginPalette.accent)
+                }
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colors.error)
                 key(login) {
                     var field by remember { mutableStateOf("") }
