@@ -30,11 +30,13 @@ class DesktopSystemTrayController(
     private val labels: DesktopTrayLabels = DesktopTrayLabels(),
     private val onOpenWindow: () -> Unit = {},
     private val onExitApplication: () -> Unit = {},
+    private val notificationSink: ((String, String) -> Boolean)? = null,
 ) {
     private val handledByGroup = ConcurrentHashMap<Int, Int>()
     private var trayIcon: TrayIcon? = null
     private var installed = false
     private var lastUnread = -1
+    internal val displayedUnreadChats get() = lastUnread.coerceAtLeast(0)
     private val isLinux = System.getProperty("os.name", "")
         .lowercase(Locale.ROOT)
         .contains("linux")
@@ -78,12 +80,25 @@ class DesktopSystemTrayController(
         preferences: NotificationPreferences,
         presentation: NotificationPresentation,
         authorized: Boolean,
+        identityVerified: Boolean = true,
+        identityStillVerified: () -> Boolean = { true },
     ) {
+        fun held(): Boolean = authorized && (!identityVerified || !identityStillVerified())
+        if (held()) {
+            // Clear account-derived badge/tooltip without consuming alert ids.
+            // AWT/notify-send cannot reliably recall an already posted OS toast.
+            updateUnreadCount(0)
+            return
+        }
         val unread = if (authorized) state.totalUnreadChats else 0
         updateUnreadCount(unread)
         if (!state.initialized && authorized) return
 
         for (group in state.groups) {
+            if (held()) {
+                updateUnreadCount(0)
+                return
+            }
             val maxId = group.notices.maxOfOrNull { it.id } ?: 0
             val fresh = group.alertId > (handledByGroup[group.groupId] ?: 0)
             val suppressed = !authorized ||
@@ -118,7 +133,13 @@ class DesktopSystemTrayController(
                 rawBody
             }
 
-            if (postOsNotification(title, body)) {
+            // Recheck the live identity at the final native publication boundary,
+            // not just when Compose scheduled the render.
+            if (held()) {
+                updateUnreadCount(0)
+                return
+            }
+            if ((notificationSink ?: ::postOsNotification)(title, body)) {
                 handledByGroup[group.groupId] = maxId
             }
         }

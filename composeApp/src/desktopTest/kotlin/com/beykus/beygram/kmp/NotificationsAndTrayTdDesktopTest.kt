@@ -1,6 +1,9 @@
 package com.beykus.beygram.kmp
 
 import com.beykus.beygram.kmp.notifications.DesktopSystemTrayController
+import com.beykus.beygram.kmp.notifications.NotificationNoticeItem
+import com.beykus.beygram.kmp.notifications.NotificationPayload
+import com.beykus.beygram.kmp.notifications.NotificationsState
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationPreviewPolicy
@@ -264,6 +267,66 @@ class NotificationsAndTrayTdDesktopTest {
         val controller = DesktopSystemTrayController()
         controller.updateUnreadCount(5)
         controller.dispose()
+    }
+
+    @Test
+    fun identityHoldClearsDesktopBadgeWithoutConsumingOrRealertingNoticeIds() {
+        val posts = mutableListOf<Pair<String, String>>()
+        val tray = DesktopSystemTrayController(notificationSink = { title, body ->
+            posts += title to body
+            true
+        })
+        fun state(id: Int) = NotificationsState(
+            groups = listOf(NotificationPayload(
+                groupId = 1, chatId = 42, title = "Fixture", totalCount = 1,
+                notices = listOf(NotificationNoticeItem(id, 1L, "Fixture", "message-$id", true)),
+                alertId = id, metadataReady = true,
+            )), totalUnreadChats = 3, initialized = true,
+        )
+        var verified = true
+        fun render(id: Int) = tray.render(
+            state(id), NotificationPreferences(), NotificationPresentation(), authorized = true,
+            identityVerified = true, identityStillVerified = { verified },
+        )
+        try {
+            render(1)
+            assertEquals(3, tray.displayedUnreadChats)
+            assertEquals(listOf("Fixture" to "message-1"), posts)
+            verified = false
+            // A stale captured Ready value must not publish fresh old metadata.
+            render(2)
+            assertEquals(0, tray.displayedUnreadChats)
+            assertEquals(1, posts.size)
+            verified = true
+            render(1)
+            assertEquals(3, tray.displayedUnreadChats)
+            assertEquals(1, posts.size) // No replay of the handled notification.
+            render(2)
+            assertEquals(listOf("Fixture" to "message-1", "Fixture" to "message-2"), posts)
+
+            // Deterministically close the gate after preparing the metadata but
+            // before the fake native sink. No actual OS toast is sent by this test.
+            var reads = 0
+            tray.render(state(3), NotificationPreferences(), NotificationPresentation(),
+                authorized = true, identityVerified = true, identityStillVerified = { ++reads < 3 })
+            assertEquals(0, tray.displayedUnreadChats)
+            assertEquals(2, posts.size)
+            render(3)
+            assertEquals("Fixture" to "message-3", posts.last())
+            assertEquals(3, posts.size)
+        } finally {
+            tray.dispose()
+        }
+        // The workspace creates a new tray owner on a changed auth epoch;
+        // it must not inherit another identity's handled numeric ids.
+        val next = DesktopSystemTrayController(notificationSink = { title, body -> posts += title to body; true })
+        try {
+            next.render(state(1), NotificationPreferences(), NotificationPresentation(), authorized = true)
+            assertEquals(4, posts.size)
+            assertEquals("Fixture" to "message-1", posts.last())
+        } finally {
+            next.dispose()
+        }
     }
 
     @Test
