@@ -65,6 +65,8 @@ data class ChatWorkspaceState(
     val scrollToMessageId: Long? = null,
     /** Explicit navigation between distant history windows, including a return to latest. */
     val historyScrollRevision: Long = 0L,
+    /** A private chat opened from contacts may not yet be in the active folder. */
+    val selectedChat: UiChat? = null,
 )
 
 data class ChatWorkspaceActions(

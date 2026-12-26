@@ -332,14 +332,16 @@ private fun ChatList(
         if (nearEnd && autoLoad) loadMore()
     }
     Column(modifier.fillMaxHeight()) {
-        Box(
+        Row(
             Modifier.fillMaxWidth().height(DesktopMetrics.listHeaderHeight).padding(horizontal = 10.dp),
-            contentAlignment = Alignment.CenterStart,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             DesktopSearchField(
                 placeholder = "Поиск",
                 onClick = { hooks.onOpenSearch?.invoke() },
+                modifier = Modifier.weight(1f),
             )
+            hooks.chatListHeaderTrailing?.invoke()
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         if (showFolderTabs) hooks.folderTabsSlot?.invoke()
@@ -529,7 +531,8 @@ private fun ThreadPane(
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
-    val chat = state.chats.firstOrNull { it.id == id }
+    val listedChat = state.chats.firstOrNull { it.id == id }
+    val chat = listedChat ?: state.selectedChat?.takeIf { it.id == id }
     val openProfile = hooks.onOpenProfile
     Column(modifier.fillMaxSize()) {
         // 52dp chat header: avatar/title/status + Search/Call/Profile icons.
@@ -590,6 +593,7 @@ private fun ThreadPane(
                     val online = chat?.isOnline == true || chat?.statusText.equals("online", ignoreCase = true)
                     val status = when {
                         chat == null -> ""
+                        listedChat == null && chat.statusText.isBlank() -> ""
                         online -> "в сети"
                         chat.statusText.isNotBlank() -> chat.statusText
                         else -> "был(а) недавно"

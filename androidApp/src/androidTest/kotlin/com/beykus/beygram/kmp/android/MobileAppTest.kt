@@ -73,8 +73,20 @@ class MobileAppTest {
             gateway.delivery = TextStatus.Sent
             check(gateway.changedChats.tryEmit(22))
         }
-        waitUntil(4_000) { onAllNodesWithTag("messagePending").fetchSemanticsNodes().isEmpty() }
-        onNodeWithText("Test only").assertIsDisplayed()
+        // A missing Pending node is not sufficient: the LazyColumn bubble changes
+        // from the pending footer layout to the sent inline-meta layout. Semantics
+        // can lose the old node before the new row has completed layout.
+        val sentRow = onNode(hasText("Test only") and hasAnyAncestor(hasTestTag("chatTimeline")),
+            useUnmergedTree = true)
+        waitUntil(conditionDescription = "sent history row visible and pending cleared", timeoutMillis = 4_000) {
+            onAllNodesWithTag("messagePending").fetchSemanticsNodes().isEmpty() &&
+                onAllNodesWithTag("messageFailed").fetchSemanticsNodes().isEmpty() &&
+                sentRow.isDisplayed()
+        }
+        sentRow.assertIsDisplayed()
+        onNodeWithTag("messagePending").assertDoesNotExist()
+        onNodeWithTag("messageFailed").assertDoesNotExist()
+        runOnIdle { assertEquals(listOf(22L to "Test only"), gateway.sends) }
         onNodeWithTag("chatBackButton").performClick()
         onNodeWithTag("chatListRow-33").assertIsDisplayed()
     }

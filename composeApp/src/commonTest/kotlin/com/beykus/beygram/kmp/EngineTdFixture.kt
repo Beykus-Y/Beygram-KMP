@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
@@ -138,6 +139,12 @@ internal class EngineTdFixture(
     val onlineAttempts: List<Boolean> get() = attemptedOnlineOptions.value
     @Volatile var deferNextOnlineOption = false
     val chatIds = mutableListOf<Long>()
+    val contactIds = mutableListOf<Long>()
+    val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
+    val searchContactIds = mutableListOf<Long>()
+    @Volatile var importContactUserId = 0L
+    @Volatile var deferNextContacts = false
+    @Volatile var deferredContacts: Pair<Pending, JsonObject>? = null
     val failGetChatIds = mutableSetOf<Long>()
     val chatTitles = mutableMapOf<Long, String>()
     val chatProtected = mutableSetOf<Long>()
@@ -251,6 +258,30 @@ internal class EngineTdFixture(
         val (pending, page) = checkNotNull(deferredContextHistory)
         deferredContextHistory = null
         respond(pending.clientId, pending.extra, page)
+    }
+
+    fun answerDeferredContacts() {
+        val (pending, users) = checkNotNull(deferredContacts)
+        deferredContacts = null
+        respond(pending.clientId, pending.extra, users)
+    }
+
+    private fun contactUsersJson(ids: List<Long>): JsonObject = buildJsonObject {
+        put("@type", "users")
+        put("total_count", ids.size)
+        put("user_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+    }
+
+    private fun contactUserJson(id: Long, fields: Triple<String, String, String>): JsonObject = buildJsonObject {
+        put("@type", "user")
+        put("id", id)
+        put("first_name", fields.first)
+        put("last_name", fields.second)
+        put("phone_number", fields.third)
+        put("have_access", true)
+        put("is_contact", true)
+        put("status", buildJsonObject { put("@type", "userStatusEmpty") })
+        put("type", buildJsonObject { put("@type", "userTypeRegular") })
     }
 
     fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
@@ -498,6 +529,59 @@ internal class EngineTdFixture(
                 } else answer(user)
             }
             "getUserFullInfo" -> answer(error(404, "Not found"))
+            "getContacts" -> {
+                val users = contactUsersJson(contactIds.toList())
+                if (deferNextContacts) {
+                    deferNextContacts = false
+                    deferredContacts = Pending(clientId, extra, json) to users
+                } else answer(users)
+            }
+            "searchContacts" -> {
+                val limit = json.getValue("limit").jsonPrimitive.int
+                answer(contactUsersJson(searchContactIds.take(limit)))
+            }
+            "getUser" -> {
+                val id = json.getValue("user_id").jsonPrimitive.long
+                val fields = contactUsers[id]
+                if (fields == null) answer(error(404, "USER_NOT_FOUND"))
+                else answer(contactUserJson(id, fields))
+            }
+            "importContacts" -> {
+                val contact = json.getValue("contacts").jsonArray.single().jsonObject
+                val id = importContactUserId
+                if (id > 0) {
+                    contactUsers[id] = Triple(
+                        contact.getValue("first_name").jsonPrimitive.content,
+                        contact["last_name"]?.jsonPrimitive?.content.orEmpty(),
+                        contact.getValue("phone_number").jsonPrimitive.content,
+                    )
+                    if (id !in contactIds) contactIds += id
+                }
+                answer(buildJsonObject {
+                    put("@type", "importedContacts")
+                    put("user_ids", buildJsonArray { add(JsonPrimitive(id)) })
+                    put("importer_count", buildJsonArray { add(JsonPrimitive(0)) })
+                })
+            }
+            "addContact" -> {
+                val id = json.getValue("user_id").jsonPrimitive.long
+                val contact = json.getValue("contact").jsonObject
+                contactUsers[id] = Triple(contact["first_name"]?.jsonPrimitive?.content.orEmpty(),
+                    contact["last_name"]?.jsonPrimitive?.content.orEmpty(),
+                    contact["phone_number"]?.jsonPrimitive?.content.orEmpty())
+                if (id !in contactIds) contactIds += id
+                answer(ok())
+            }
+            "removeContacts" -> {
+                val ids = json.getValue("user_ids").jsonArray.map { it.jsonPrimitive.long }
+                contactIds.removeAll(ids.toSet())
+                answer(ok())
+            }
+            "createPrivateChat" -> {
+                val id = json.getValue("user_id").jsonPrimitive.long
+                if (id !in contactUsers) answer(error(404, "USER_NOT_FOUND"))
+                else answer(chatJson(id))
+            }
             "loadChats" -> {
                 if (chatIds.isEmpty()) answer(error(404, "No more chats")) else answer(ok())
             }

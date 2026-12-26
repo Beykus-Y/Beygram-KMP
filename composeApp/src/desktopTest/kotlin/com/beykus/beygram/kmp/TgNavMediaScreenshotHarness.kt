@@ -27,6 +27,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.contacts.*
 import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
 import com.beykus.beygram.kmp.search.GlobalSearchFilter
@@ -122,6 +123,7 @@ class TgNavMediaScreenshotHarness {
         waitForIdle()
         onNodeWithTag("contactsPane").assertIsDisplayed()
         onNodeWithText("Контакты").assertIsDisplayed()
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("contactRow-47").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("Мама").assertIsDisplayed()
         capture("contacts-${width}x$height", onRoot().captureToImage())
     }
@@ -304,7 +306,7 @@ class TgNavMediaScreenshotHarness {
     }
 }
 
-private class NavHarnessGateway : Telegram, GlobalSearchGateway {
+private class NavHarnessGateway : Telegram, GlobalSearchGateway, ContactDirectoryGateway {
     override val login = MutableStateFlow(LoginStep.Ready)
     override val changedChats = MutableSharedFlow<Long>(extraBufferCapacity = 1)
 
@@ -319,6 +321,20 @@ private class NavHarnessGateway : Telegram, GlobalSearchGateway {
         ChatRow(33, "Сохранённые сообщения"),
         ChatRow(47, "Мама"),
     )
+    override val contactIdentityVerified = MutableStateFlow(true)
+    override val contactOwnerRevision = MutableStateFlow(1L)
+    override suspend fun openAddressBook(): ContactAddressBook = object : ContactAddressBook {
+        override fun isCurrent() = true
+        override suspend fun load() = listOf(
+            ContactEntry(47L, "Мама", "", "Мама", "", ""),
+            ContactEntry(80L, "Анастасия", "fixture_contact", "Анастасия", "", ""),
+        )
+        override suspend fun search(query: String, limit: Int) = ContactSearchPage(load(), 2)
+        override suspend fun add(firstName: String, lastName: String, phone: String) = error("Offline fixture")
+        override suspend fun update(userId: Long, firstName: String, lastName: String, phone: String) = error("Offline fixture")
+        override suspend fun remove(userId: Long) = error("Offline fixture")
+        override suspend fun openPrivateChat(userId: Long) = ChatRow(userId, load().first { it.userId == userId }.title)
+    }
     override suspend fun selfProfile() = SelfProfile("Алексей Смирнов", "alex_smirnov", "+7 900 123-45-67")
     override suspend fun open(chat: Long) {}
     override suspend fun history(chat: Long): List<TextRow> = when (chat) {
