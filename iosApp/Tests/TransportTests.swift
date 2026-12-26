@@ -3,6 +3,11 @@ import XCTest
 @testable import BeyGram
 
 final class TransportTests: XCTestCase {
+    func testHostAllowsComposeFrameScheduling() {
+        XCTAssertEqual(Bundle.main.bundleIdentifier, "com.beykus.beygram.kmp.ios")
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CADisableMinimumFrameDurationOnPhone") as? Bool, true)
+    }
+
     @MainActor func testGeneratedVoicePlaysNativeTimePausesResumesAndCleansUp() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "afterglow-voice.ogg", withExtension: "b64"))
         let data = try XCTUnwrap(Data(base64Encoded: Data(contentsOf: url), options: .ignoreUnknownCharacters))

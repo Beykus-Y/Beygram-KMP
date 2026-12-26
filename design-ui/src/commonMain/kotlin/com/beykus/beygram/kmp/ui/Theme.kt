@@ -48,6 +48,14 @@ data class WorkspacePalette(
     val focus: Color = accent,
     val disabled: Color = muted.copy(alpha = 0.45f),
     val online: Color = Color(0xFF4CC38A),
+    /** Specular glass rim / hairline border; must stay visible in both dark and Liquid Glass Light. */
+    val rim: Color = line,
+    /** Off-state switch track / slider track; contrast against panels must be >= 3:1. */
+    val switchTrack: Color = muted,
+    /** Secondary text drawn on [outgoingBubble]. */
+    val outgoingMuted: Color = muted,
+    /** "Favorite/liked" accent that passes WCAG AA on light surfaces. */
+    val favorite: Color = Color(0xFFC2185B),
 )
 
 /** Shape/density tokens that change visibly between Classic, Material 3 and Liquid Glass. */
@@ -108,6 +116,8 @@ internal val warmLight = WorkspacePalette(
     activeRow = Color(0xFFE4E0F8), searchField = Color(0xFFEEF1F6), card = Color(0xFFF4F5F8),
     incomingBubble = Color.White, outgoingBubble = Color(0xFFE6DFFF), playerBar = Color(0xFFF4F5F8),
     focus = Color(0xFF6A4FDC), disabled = Color(0xFFB1B7C5), online = Color(0xFF177354),
+    rim = Color(0xFFB9C0CF), switchTrack = Color(0xFF6B7388), outgoingMuted = Color(0xFF4F566B),
+    favorite = Color(0xFFC2185B),
 )
 internal val warmDark = WorkspacePalette(
     background = Color(0xFF0E1015), surface = Color(0xFF171920), soft = Color(0xFF222530),
@@ -118,6 +128,8 @@ internal val warmDark = WorkspacePalette(
     activeRow = Color(0xFF29263D), searchField = Color(0xFF222530), card = Color(0xFF222530),
     incomingBubble = Color(0xFF1C1F28), outgoingBubble = Color(0xFF3B3166), playerBar = Color(0xFF1D202A),
     focus = Color(0xFF8E7BFF), disabled = Color(0xFF575D6D), online = Color(0xFF4CC38A),
+    rim = Color(0x66FFFFFF), switchTrack = Color(0xFF8B92A5), outgoingMuted = Color(0xFFD6CFF0),
+    favorite = Color(0xFFFF8FB3),
 )
 
 // Material 3: tonal containers, soft purple family.
@@ -130,6 +142,8 @@ internal val m3Dark = warmDark.copy(
     playerBar = Color(0xFF1E222B), text = Color(0xFFE9EBF2), muted = Color(0xFFA5ABBD),
     accent = Color(0xFFA894FF), accentInk = Color(0xFFD8D0FF), onAccent = Color(0xFF17131F),
     disabled = Color(0xFF656A78), online = Color(0xFF5BD3AB),
+    rim = Color(0x66FFFFFF), switchTrack = Color(0xFF8B92A5), outgoingMuted = Color(0xFFD6CFF0),
+    favorite = Color(0xFFFF8FB3),
 )
 internal val m3Light = WorkspacePalette(
     background = Color(0xFFF5F2FA), surface = Color(0xFFFFFFFF), soft = Color(0xFFECE7F5),
@@ -140,6 +154,8 @@ internal val m3Light = WorkspacePalette(
     activeRow = Color(0xFFE8DEF8), searchField = Color(0xFFEEE9F7), card = Color(0xFFECE7F5),
     incomingBubble = Color.White, outgoingBubble = Color(0xFFEADDFF), playerBar = Color(0xFFF0EBF8),
     focus = Color(0xFF6750A4), disabled = Color(0xFFB7B1C2), online = Color(0xFF1B7A5D),
+    rim = Color(0xFFC9C2D6), switchTrack = Color(0xFF6F6980), outgoingMuted = Color(0xFF4A4560),
+    favorite = Color(0xFFC2185B),
 )
 
 // Liquid Glass: translucent surfaces over the blurred ambient backdrop.
@@ -152,6 +168,8 @@ internal val glassDark = warmDark.copy(
     playerBar = Color(0x991D202A), text = Color(0xFFF2F4FA), muted = Color(0xFFC3C8D8),
     accent = Color(0xFFA493FF), accentInk = Color(0xFFE0DAFF), onAccent = Color(0xFF111318),
     focus = Color(0xFFA493FF), disabled = Color(0xFF727789), online = Color(0xFF62D6B0),
+    rim = Color(0x80FFFFFF), switchTrack = Color(0xFF8D93A8), outgoingMuted = Color(0xFFD6CEF2),
+    favorite = Color(0xFFFF8FB3),
 )
 internal val glassLight = WorkspacePalette(
     background = Color(0xFFE7EDF8), surface = Color(0xB8FFFFFF), soft = Color(0x99E9EEF7),
@@ -162,6 +180,41 @@ internal val glassLight = WorkspacePalette(
     activeRow = Color(0x99DED6FF), searchField = Color(0x99EEF2FA), card = Color(0x99FFFFFF),
     incomingBubble = Color(0xB8FFFFFF), outgoingBubble = Color(0xB3E7DFFF), playerBar = Color(0x99F4F6FC),
     focus = Color(0xFF5B4CCF), disabled = Color(0xFFA8B0C2), online = Color(0xFF167354),
+    // Liquid Glass Light sits on a very bright backdrop: white specular rims and tracks vanish,
+    // so use visible slate tokens (>= 3:1 against the translucent white panel).
+    rim = Color(0xFF606B82), switchTrack = Color(0xFF5D6780), outgoingMuted = Color(0xFF3F4660),
+    favorite = Color(0xFFC2185B),
+)
+
+// AMOLED: true black feed and wallpaper with near-black rail/panels, consistent across styles.
+internal val amoledDark = warmDark.copy(
+    background = Color.Black, feed = Color.Black, rail = Color(0xFF050507),
+    panel = Color(0xFF0A0A0D), surface = Color(0xFF0A0A0D), soft = Color(0xFF14161C),
+    card = Color(0xFF111318), searchField = Color(0xFF14161C), hover = Color(0xFF181B22),
+    incomingBubble = Color(0xFF111318), outgoingBubble = Color(0xFF2A2450), playerBar = Color(0xFF0D0F14),
+    selection = Color(0xFF221F36), activeRow = Color(0xFF221F36), line = Color(0xFF1F222B),
+    text = Color(0xFFF1F3F8), muted = Color(0xFF9AA1B4), outgoingMuted = Color(0xFFD9D3F2),
+    rim = Color(0x66FFFFFF), switchTrack = Color(0xFF7E8599),
+)
+internal val amoledM3Dark = m3Dark.copy(
+    background = Color.Black, feed = Color.Black, rail = Color(0xFF050507),
+    panel = Color(0xFF0A0A0D), surface = Color(0xFF0A0A0D), soft = Color(0xFF14161C),
+    card = Color(0xFF111318), searchField = Color(0xFF14161C), hover = Color(0xFF181B22),
+    incomingBubble = Color(0xFF111318), outgoingBubble = Color(0xFF2A2450), playerBar = Color(0xFF0D0F14),
+    selection = Color(0xFF221F36), activeRow = Color(0xFF221F36), line = Color(0xFF1F222B),
+    text = Color(0xFFF1F3F8), muted = Color(0xFF9AA1B4), outgoingMuted = Color(0xFFD9D3F2),
+    accent = Color(0xFFA894FF), accentInk = Color(0xFFD8D0FF), onAccent = Color(0xFF17131F),
+    disabled = Color(0xFF656A78), online = Color(0xFF5BD3AB),
+    rim = Color(0x66FFFFFF), switchTrack = Color(0xFF7E8599),
+)
+internal val amoledGlassDark = glassDark.copy(
+    background = Color.Black, feed = Color.Black, rail = Color(0xCC050507),
+    panel = Color(0xE60A0A0D), surface = Color(0xE60A0A0D), soft = Color(0x6614161C),
+    card = Color(0x99111318), searchField = Color(0x8014161C), hover = Color(0x26FFFFFF),
+    incomingBubble = Color(0xCC111318), outgoingBubble = Color(0xCC2A2450), playerBar = Color(0xCC0D0F14),
+    activeRow = Color(0x80221F36), selection = Color(0x80221F36), line = Color(0x26FFFFFF),
+    text = Color(0xFFF2F4FA), muted = Color(0xFFB3B9CC), outgoingMuted = Color(0xFFD9D3F2),
+    rim = Color(0x80FFFFFF), switchTrack = Color(0xFF8D93A8),
 )
 
 internal val workspacePalette = staticCompositionLocalOf { warmDark }
@@ -173,15 +226,16 @@ fun BeyGramTheme(
     style: BeyGramStyle = BeyGramStyle.Material,
     content: @Composable () -> Unit,
 ) {
+    val amoled = mode == BeyGramThemeMode.Amoled
     val dark = when (mode) {
         BeyGramThemeMode.System -> isSystemInDarkTheme()
         BeyGramThemeMode.Light -> false
-        else -> true
+        BeyGramThemeMode.Dark, BeyGramThemeMode.Amoled -> true
     }
     val p = when (style) {
-        BeyGramStyle.MaterialClassic -> if (dark) warmDark else warmLight
-        BeyGramStyle.Material -> if (dark) m3Dark else m3Light
-        BeyGramStyle.LiquidGlass -> if (dark) glassDark else glassLight
+        BeyGramStyle.MaterialClassic -> if (amoled) amoledDark else if (dark) warmDark else warmLight
+        BeyGramStyle.Material -> if (amoled) amoledM3Dark else if (dark) m3Dark else m3Light
+        BeyGramStyle.LiquidGlass -> if (amoled) amoledGlassDark else if (dark) glassDark else glassLight
     }
     val geometry = when (style) {
         BeyGramStyle.MaterialClassic -> classicGeometry

@@ -68,7 +68,7 @@ fun FolderRail(
     selectedFolderId: Int?,
     onSelectFolder: (Int?) -> Unit,
     modifier: Modifier = Modifier,
-    labels: UiFolderTabLabels = UiFolderTabLabels.English,
+    labels: UiFolderTabLabels = UiFolderTabLabels.Russian,
     onLongPressFolder: ((Int?) -> Unit)? = null,
 ) {
     if (tabs.isEmpty()) return

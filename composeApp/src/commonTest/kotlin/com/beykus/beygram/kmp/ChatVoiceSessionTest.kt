@@ -112,4 +112,82 @@ class ChatVoiceSessionTest {
         assertFalse(player.playing)
         assertTrue(session.state.error)
     }
+
+    @Test fun switchingBetweenVoiceNotesDoesNotReleaseFocusWhileNextLoads() = runTest {
+        val player = Player()
+        val remote = Gateway()
+        remote.live.value = ChatMediaTransfer.Cached(null, byteArrayOf(1))
+        var releases = 0
+        val session = VoiceSession(player, backgroundScope, remote, onReleaseFocus = { releases++ })
+        session.toggle(ui, ref) {}
+        runCurrent()
+        assertTrue(player.playing)
+        val otherRef = ChatMediaRef(9, 12, ChatMediaKind.Voice, 4, canDownload = true, messageId = 18)
+        val otherUi = UiMediaRef(9, 12, UiMediaKind.Voice, 4, 0, 0, true, 18)
+        session.toggle(otherUi, otherRef) {}
+        runCurrent()
+        // The old note was stopped to switch to the new one; focus must not bounce to music.
+        assertEquals(0, releases)
+        assertEquals(otherUi, session.active)
+        assertTrue(player.playing)
+    }
+
+    @Test fun endedSnapshotReleasesFocusAndClearsSession() = runTest {
+        val player = Player()
+        val remote = Gateway()
+        remote.live.value = ChatMediaTransfer.Cached(null, byteArrayOf(1))
+        var releases = 0
+        val session = VoiceSession(player, backgroundScope, remote, onReleaseFocus = { releases++ })
+        session.toggle(ui, ref) {}
+        runCurrent()
+        val before = player.resumes
+        player.playing = false
+        player.position = 5000
+        // Snapshot reports explicit ended flag (Java Clip rounding-safe end detection).
+        val endedPlayer = object : ChatVoicePlayer {
+            var playing = false
+            var calls = 0
+            override suspend fun load(bytes: ByteArray) = Unit
+            override fun resume(): Boolean { playing = true; return true }
+            override fun pause() { playing = false }
+            override fun snapshot(): VoiceSnapshot {
+                calls++
+                return if (playing && calls <= 1) VoiceSnapshot(100, 5000, true)
+                else { playing = false; VoiceSnapshot(5000, 5000, false, ended = true) }
+            }
+            override fun clear() { playing = false }
+        }
+        val endedSession = VoiceSession(endedPlayer, backgroundScope, remote, onReleaseFocus = { releases++ })
+        endedSession.toggle(ui, ref) {}
+        runCurrent()
+        endedSession.tick()
+        assertEquals(1, releases)
+        assertNull(endedSession.active)
+        assertTrue(before > 0)
+    }
+
+    @Test fun speedControlOnlyWorksWhenPlayerSupportsIt() = runTest {
+        val plain = Player()
+        val remote = Gateway()
+        val plainSession = VoiceSession(plain, backgroundScope, remote)
+        assertFalse(plainSession.supportsSpeed)
+        assertFalse(plainSession.setSpeed(1.5f))
+
+        val speeds = mutableListOf<Float>()
+        val fastPlayer = object : ChatVoicePlayer {
+            var playing = false
+            override suspend fun load(bytes: ByteArray) = Unit
+            override fun resume(): Boolean { playing = true; return true }
+            override fun pause() { playing = false }
+            override fun snapshot() = VoiceSnapshot(0, 5000, playing)
+            override fun clear() { playing = false }
+            override val supportsSpeed: Boolean = true
+            override fun setSpeed(speed: Float): Boolean { speeds += speed; return true }
+        }
+        val fastSession = VoiceSession(fastPlayer, backgroundScope, remote)
+        assertTrue(fastSession.supportsSpeed)
+        assertTrue(fastSession.setSpeed(1.5f))
+        assertTrue(fastSession.setSpeed(2f))
+        assertEquals(listOf(1.5f, 2f), speeds)
+    }
 }

@@ -32,21 +32,26 @@ interface GhostTransport {
     suspend fun openMessageContent(chatId: Long, messageId: Long)
 }
 
-/** Real TDLib transport: every method performs exactly the single corresponding TDLib request. */
-internal class TdPrivacyOps(private val td: TdClient) : GhostTransport {
+/**
+ * Real TDLib transport: every method performs exactly the single corresponding TDLib request.
+ * [td] is a provider so a gateway can swap the underlying client after `AuthorizationStateClosed`.
+ */
+internal class TdPrivacyOps(private val td: () -> TdClient) : GhostTransport {
+    constructor(td: TdClient) : this({ td })
+
     override suspend fun sendChatAction(chatId: Long, action: ChatAction) {
-        td.send(SendChatAction(chatId, null, "", action))
+        td().send(SendChatAction(chatId, null, "", action))
     }
 
     override suspend fun viewMessages(chatId: Long, messageIds: List<Long>, source: MessageSource, forceRead: Boolean) {
-        td.send(ViewMessages(chatId = chatId, messageIds = messageIds, source = source, forceRead = forceRead))
+        td().send(ViewMessages(chatId = chatId, messageIds = messageIds, source = source, forceRead = forceRead))
     }
 
     override suspend fun setOnline(online: Boolean) {
-        td.send(SetOption(name = "online", value = OptionValueBoolean(online)))
+        td().send(SetOption(name = "online", value = OptionValueBoolean(online)))
     }
 
     override suspend fun openMessageContent(chatId: Long, messageId: Long) {
-        td.send(OpenMessageContent(chatId = chatId, messageId = messageId))
+        td().send(OpenMessageContent(chatId = chatId, messageId = messageId))
     }
 }

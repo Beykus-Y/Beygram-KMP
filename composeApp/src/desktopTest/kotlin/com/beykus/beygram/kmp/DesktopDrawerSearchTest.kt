@@ -19,6 +19,7 @@ import com.beykus.beygram.kmp.search.GlobalSearchFilter
 import com.beykus.beygram.kmp.search.GlobalSearchGateway
 import com.beykus.beygram.kmp.search.GlobalSearchPage
 import com.beykus.beygram.kmp.ui.AppearanceStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
@@ -27,6 +28,39 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class DesktopDrawerSearchTest {
+
+    @Test
+    fun readyToReadyEpochChangeDropsOldProfileAndLoadsNewIdentity() = runDesktopComposeUiTest(1280, 800) {
+        val gateway = DrawerSearchFixture()
+        setContent { App(gateway) }
+        waitUntil(timeoutMillis = 4_000) { onAllNodesWithText("Inbox fixture").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("drawerTrigger").performClick()
+        mainClock.advanceTimeBy(400)
+        onNodeWithText("Алексей Смирнов").assertIsDisplayed()
+        onNodeWithText("@alex_smirnov").assertIsDisplayed()
+
+        // Same native Ready login; only the identity generation changes.
+        val next = CompletableDeferred<SelfProfile>()
+        runOnIdle {
+            gateway.profileGate = next
+            gateway.authEpoch.value++
+            assertEquals(LoginStep.Ready, gateway.login.value)
+        }
+        waitUntil(timeoutMillis = 4_000) { onAllNodesWithTag("sideDrawer").fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag("drawerTrigger").performClick()
+        mainClock.advanceTimeBy(400)
+        onNodeWithTag("sideDrawer").assertIsDisplayed()
+        onNodeWithText("Алексей Смирнов").assertDoesNotExist()
+        onNodeWithText("@alex_smirnov").assertDoesNotExist()
+
+        next.complete(SelfProfile("Новая сессия", phone = "+70000000002"))
+        waitUntil(timeoutMillis = 4_000) {
+            onAllNodesWithText("Новая сессия").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithText("Новая сессия").assertIsDisplayed()
+        onNodeWithText("+70000000002").assertIsDisplayed()
+        onNodeWithText("@alex_smirnov").assertDoesNotExist()
+    }
 
     @Test
     fun burgerOpens280dpDrawerWithProfileMenuAndNightSwitchWhileGearOpensSettings() = runDesktopComposeUiTest(1280, 800) {
@@ -153,6 +187,8 @@ class DesktopDrawerSearchTest {
 
 private class DrawerSearchFixture : Telegram, GlobalSearchGateway {
     override val login = MutableStateFlow(LoginStep.Ready)
+    override val authEpoch = MutableStateFlow(0L)
+    var profileGate: CompletableDeferred<SelfProfile>? = null
     override val changedChats = MutableSharedFlow<Long>(extraBufferCapacity = 1)
     val opened = mutableListOf<Long>()
     val chatQueries = mutableListOf<String>()
@@ -165,7 +201,7 @@ private class DrawerSearchFixture : Telegram, GlobalSearchGateway {
         ChatRow(33, "Saved Messages fixture"),
         ChatRow(44, "Мама"),
     )
-    override suspend fun selfProfile() = SelfProfile("Алексей Смирнов", "alex_smirnov", "+7 900 123-45-67")
+    override suspend fun selfProfile() = profileGate?.await() ?: SelfProfile("Алексей Смирнов", "alex_smirnov", "+7 900 123-45-67")
     override suspend fun open(chat: Long) { opened += chat }
     override suspend fun history(chat: Long): List<TextRow> = when (chat) {
         33L -> listOf(TextRow(330, "История избранного", false))

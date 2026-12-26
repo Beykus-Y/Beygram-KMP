@@ -4,7 +4,9 @@ import io.xbot.tdlib.api.*
 
 internal fun Chat.supportsAppMedia(): Boolean = type !is ChatTypeSecret && !hasProtectedContent
 internal fun Message.isChatMedia() = when (content) {
-    is MessagePhoto, is MessageVoiceNote, is MessageAudio, is MessageDocument -> true
+    is MessagePhoto, is MessageVoiceNote, is MessageAudio, is MessageDocument,
+    is MessageVideo, is MessageAnimation, is MessageSticker, is MessageVideoNote,
+    -> true
     else -> false
 }
 internal fun File.mediaEvent() = ChatMediaFile(id, mediaSize(), local.downloadedPrefixSize,
@@ -50,6 +52,37 @@ internal fun Message.mediaSummary(allowed: Boolean): ChatMediaSummary? {
             native.document.document.mediaRef(chatId, ChatMediaKind.Document, verified),
             native.document.thumbnail?.let { it.file.mediaRef(chatId, ChatMediaKind.Thumbnail, verified, it.width, it.height) },
             native.document.fileName)
+        is MessageVideo -> {
+            val video = native.video
+            ChatMediaSummary(ChatMediaKind.Document,
+                video.video.mediaRef(chatId, ChatMediaKind.Document, verified && !native.isSecret, video.width, video.height),
+                video.thumbnail?.let { it.file.mediaRef(chatId, ChatMediaKind.Thumbnail, verified, it.width, it.height) },
+                video.fileName.ifBlank { null }, video.duration, native.hasSpoiler)
+        }
+        is MessageAnimation -> {
+            val animation = native.animation
+            ChatMediaSummary(ChatMediaKind.Document,
+                animation.animation.mediaRef(chatId, ChatMediaKind.Document, verified && !native.isSecret, animation.width, animation.height),
+                animation.thumbnail?.let { it.file.mediaRef(chatId, ChatMediaKind.Thumbnail, verified, it.width, it.height) },
+                animation.fileName.ifBlank { null }, animation.duration, native.hasSpoiler)
+        }
+        is MessageSticker -> {
+            val sticker = native.sticker
+            val webm = sticker.format is StickerFormatWebm
+            ChatMediaSummary(ChatMediaKind.Document,
+                sticker.sticker.mediaRef(chatId, ChatMediaKind.Document, verified && !webm, sticker.width, sticker.height),
+                sticker.thumbnail?.let { it.file.mediaRef(chatId, ChatMediaKind.Thumbnail, verified, it.width, it.height) },
+                name = null)
+        }
+        is MessageVideoNote -> {
+            val videoNote = native.videoNote
+            ChatMediaSummary(ChatMediaKind.Document,
+                videoNote.video.mediaRef(chatId, ChatMediaKind.Document, verified && !native.isSecret, videoNote.length, videoNote.length),
+                if (!native.isSecret) videoNote.thumbnail?.let {
+                    it.file.mediaRef(chatId, ChatMediaKind.Thumbnail, verified, it.width, it.height)
+                } else null,
+                durationSeconds = videoNote.duration)
+        }
         else -> null
     }
 }

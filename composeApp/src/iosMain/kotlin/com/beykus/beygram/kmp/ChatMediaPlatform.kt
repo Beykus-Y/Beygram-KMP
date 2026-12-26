@@ -24,8 +24,11 @@ internal actual suspend fun checkedChatMediaBytes(accountRoot: String, path: Str
 
 internal actual suspend fun decodeChatMedia(image: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
     if (image.isEmpty() || image.size > 8 * 1024 * 1024) return@withContext null
-    val native = Image.makeFromEncoded(image)
+    val native = runCatching { Image.makeFromEncoded(image) }.getOrNull() ?: return@withContext null
     if (!validChatImageSize(native.width, native.height)) { native.close(); return@withContext null }
     // ImageBitmap retains the Skia image for composition.
-    native.toComposeImageBitmap()
+    runCatching { native.toComposeImageBitmap() }.getOrElse {
+        native.close()
+        null
+    }
 }

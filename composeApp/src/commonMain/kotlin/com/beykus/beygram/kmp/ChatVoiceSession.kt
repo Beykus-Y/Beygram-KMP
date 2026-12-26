@@ -4,10 +4,18 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import com.beykus.beygram.kmp.ui.*
+import com.beykus.beygram.kmp.ui.videonotes.LocalVideoNotePlaybackCoordinator
+import com.beykus.beygram.kmp.ui.videonotes.VideoNotePlaybackCoordinator
 
 internal const val VOICE_LIMIT = 2 * 1024 * 1024
 internal const val VOICE_MAX_SECONDS = 120
-internal data class VoiceSnapshot(val positionMs: Long, val durationMs: Long, val playing: Boolean, val starting: Boolean = false)
+internal data class VoiceSnapshot(
+    val positionMs: Long,
+    val durationMs: Long,
+    val playing: Boolean,
+    val starting: Boolean = false,
+    val ended: Boolean = false,
+)
 internal interface ChatVoicePlayer {
     suspend fun load(bytes: ByteArray)
     fun resume(): Boolean
@@ -15,6 +23,9 @@ internal interface ChatVoicePlayer {
     fun snapshot(): VoiceSnapshot
     fun clear()
     fun onForegroundLost(callback: (() -> Unit)?) {}
+    /** True only when the platform can actually change playback speed (no fake UI speed chip). */
+    val supportsSpeed: Boolean get() = false
+    fun setSpeed(speed: Float): Boolean = false
 }
 @Composable internal expect fun rememberChatVoicePlayer(): ChatVoicePlayer?
 internal val LocalChatPlaybackActive = staticCompositionLocalOf { true }
@@ -40,38 +51,73 @@ internal fun ChatVoiceScope(
     content: @Composable () -> Unit,
 ) {
     val media = gateway as? ChatMediaGateway
-    val enabled = LocalChatPlaybackActive.current
-    val pauseMusic = LocalPauseMusicForVoice.current
-    val resumeMusic = LocalResumeMusicAfterVoice.current
+    val pauseMusic by rememberUpdatedState(LocalPauseMusicForVoice.current)
+    val resumeMusic by rememberUpdatedState(LocalResumeMusicAfterVoice.current)
+    val currentOnJumpToMessage by rememberUpdatedState(onJumpToMessage)
     val arbiter = LocalChatAudioArbiter.current
-    var playbackSpeed by remember(gateway, chat) { mutableStateOf(1f) }
-    val session = if (media == null || chat == null || !enabled) null else key(gateway, chat) {
-        val player = rememberChatVoicePlayer()
-        if (player == null) null else {
-            val scope = rememberCoroutineScope()
-            val s = remember(player) { VoiceSession(player, scope, media, onReleaseFocus = resumeMusic) }
-            DisposableEffect(s, arbiter) {
-                arbiter?.attach(s, s::stopForMusic)
-                player.onForegroundLost(s::stop)
-                onDispose { player.onForegroundLost(null); arbiter?.detach(s); s.stop() }
-            }
-            LaunchedEffect(s, s.state.playing) {
-                while (s.state.playing) { delay(120); s.tick() }
-            }
-            s
+    val chatPlaybackActive = LocalChatPlaybackActive.current
+    // The voice session lives above direct chat A→B switches, but leaving the
+    // chat workspace altogether must cancel pending loads and release its deck.
+    val player = if (media == null) null else rememberChatVoicePlayer()
+    val scope = rememberCoroutineScope()
+    var playbackSpeed by remember(gateway) { mutableStateOf(1f) }
+    val session = if (player == null || media == null) null else {
+        val s = remember(player, media, scope) {
+            VoiceSession(player, scope, media, onReleaseFocus = { resumeMusic() })
         }
+        DisposableEffect(s, player, arbiter) {
+            player.onForegroundLost(s::stop)
+            onDispose { player.onForegroundLost(null); s.stop() }
+        }
+        LaunchedEffect(s, s.state.playing, s.state.loading) {
+            while (s.state.playing || s.state.loading) { delay(120); s.tick() }
+        }
+        s
     }
+    val currentSession by rememberUpdatedState(session)
+    val video = remember(gateway) {
+        VideoNotePlaybackCoordinator(
+            acquireAudio = { currentSession?.stopForMusic(); pauseMusic() },
+            releaseAudio = { resumeMusic() },
+        )
+    }
+    DisposableEffect(video, arbiter) {
+        arbiter?.attach(video) { currentSession?.stopForMusic(); video.close(releaseFocus = false) }
+        onDispose { arbiter?.detach(video); video.close() }
+    }
+    ChatPlaybackRouteLifetime(session, video, chat, chatPlaybackActive)
+    val pauseForVoice: () -> Unit = { video.close(releaseFocus = false); pauseMusic() }
     val controls = session?.let { s ->
         UiVoiceControls(s.active, s.state) { ref ->
             if (ref.chat == chat && ref.message != null) {
+                video.cancelPending()
                 val model = ChatMediaRef(ref.chat, ref.file, ChatMediaKind.Voice, ref.bytes,
                     ref.width, ref.height, ref.allowed, ref.message, ref.revision)
-                s.toggle(ref, model, pauseMusic)
+                s.toggle(ref, model, pauseForVoice)
             }
         }
     }
     val activeVoice = session?.active
-    val mediaBarSlot: (@Composable () -> Unit)? = if (session != null && activeVoice != null && activeVoice.message != null) {
+    val activeVideo = video.active
+    val mediaBarSlot: (@Composable () -> Unit)? = if (activeVideo != null && activeVideo.ref.chat == chat && activeVideo.ref.message != null) {
+        {
+            SlimChatMediaBar(
+                state = UiChatMediaBarState(
+                    messageId = activeVideo.ref.message!!,
+                    senderName = chatTitle.ifBlank { "Чат" },
+                    kind = ChatMediaBarKind.VideoNote,
+                    playing = activeVideo.playing,
+                    positionMs = activeVideo.positionMs,
+                    durationMs = activeVideo.durationMs,
+                ),
+                showSpeed = false,
+                onTogglePlay = video::toggle,
+                onCycleSpeed = {},
+                onJumpToMessage = { messageId -> currentOnJumpToMessage(messageId) },
+                onClose = { video.close() },
+            )
+        }
+    } else if (session != null && activeVoice != null && activeVoice.message != null) {
         {
             SlimChatMediaBar(
                 state = UiChatMediaBarState(
@@ -83,30 +129,60 @@ internal fun ChatVoiceScope(
                     durationMs = session.state.durationMs,
                     speed = playbackSpeed,
                 ),
+                showSpeed = session.supportsSpeed,
                 onTogglePlay = {
+                    video.cancelPending()
                     val model = ChatMediaRef(
                         activeVoice.chat, activeVoice.file, ChatMediaKind.Voice, activeVoice.bytes,
                         activeVoice.width, activeVoice.height, activeVoice.allowed, activeVoice.message, activeVoice.revision,
                     )
-                    session.toggle(activeVoice, model, pauseMusic)
+                    session.toggle(activeVoice, model, pauseForVoice)
                 },
                 onCycleSpeed = {
-                    playbackSpeed = when {
-                        playbackSpeed < 1.4f -> 1.5f
-                        playbackSpeed < 1.9f -> 2f
-                        else -> 1f
+                    if (session.supportsSpeed) {
+                        val next = when {
+                            playbackSpeed < 1.4f -> 1.5f
+                            playbackSpeed < 1.9f -> 2f
+                            else -> 1f
+                        }
+                        if (session.setSpeed(next)) playbackSpeed = next
                     }
                 },
-                onJumpToMessage = onJumpToMessage,
+                onJumpToMessage = { messageId -> currentOnJumpToMessage(messageId) },
                 onClose = { session.stop() },
             )
         }
     } else null
     CompositionLocalProvider(
         LocalChatVoiceControls provides controls,
+        LocalVideoNotePlaybackCoordinator provides video,
         LocalChatMediaBarSlot provides mediaBarSlot,
         content = content,
     )
+}
+
+/**
+ * The route can be hidden without disposing ChatVoiceScope (mobile back to chat
+ * list or music overlay). Dispose the open-route effect synchronously when the
+ * last chat closes, not on a direct non-null chat switch. Cancelling both owners
+ * also prevents an in-flight download from starting playback after the route left.
+ */
+@Composable
+internal fun ChatPlaybackRouteLifetime(
+    session: VoiceSession?,
+    video: VideoNotePlaybackCoordinator,
+    chat: Long?,
+    workspaceVisible: Boolean,
+) {
+    val routeOpen = chat != null && workspaceVisible
+    DisposableEffect(session, video, routeOpen) {
+        onDispose {
+            if (routeOpen) {
+                video.close()
+                session?.stop()
+            }
+        }
+    }
 }
 
 internal class VoiceSession(
@@ -119,6 +195,9 @@ internal class VoiceSession(
         private set
     var state by mutableStateOf(UiVoiceState())
         private set
+    val supportsSpeed: Boolean get() = deck.supportsSpeed
+
+    fun setSpeed(speed: Float): Boolean = if (deck.supportsSpeed) deck.setSpeed(speed) else false
 
     private var transfer: Job? = null
     private var checking: Job? = null
@@ -141,7 +220,9 @@ internal class VoiceSession(
             return
         }
         val old = transfer
-        stop()
+        // Switching note A→B must not release audio focus, otherwise background music flashes on
+        // while B is downloading.
+        stopInternal(releaseFocus = false)
         val token = generation
         currentRef = model
         active = ref
@@ -195,8 +276,12 @@ internal class VoiceSession(
         val nowPlaying = sample.playing || sample.starting
         state = UiVoiceState(playing = nowPlaying,
             positionMs = sample.positionMs, durationMs = sample.durationMs)
-        if (wasPlaying && !nowPlaying && sample.durationMs > 0L && sample.positionMs >= sample.durationMs) {
+        val naturalEnd = sample.ended ||
+            (sample.durationMs > 0L && sample.positionMs >= sample.durationMs - 50L && !nowPlaying && wasPlaying)
+        if (wasPlaying && !nowPlaying && naturalEnd) {
             onReleaseFocus()
+            stopInternal(releaseFocus = false)
+            return
         }
         if (sample.playing && sample.positionMs > 0 && !announced) {
             announced = true

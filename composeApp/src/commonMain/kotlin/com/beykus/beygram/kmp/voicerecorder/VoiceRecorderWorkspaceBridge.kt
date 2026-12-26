@@ -131,7 +131,7 @@ fun VoiceRecorderWorkspaceBar(
     gateway: VoiceRecorderGateway,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.English,
+    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.Russian,
     onSent: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -147,7 +147,7 @@ fun VoiceRecorderWorkspaceBar(
                 try {
                     gateway.sendVoiceNote(chatId, note)
                         .onSuccess { onSent() }
-                        .onFailure { err -> errorText = err.message ?: "Failed to send voice note" }
+                        .onFailure { err -> errorText = err.message ?: "Не удалось отправить голосовое сообщение" }
                 } catch (e: CancellationException) {
                     throw e
                 } finally {

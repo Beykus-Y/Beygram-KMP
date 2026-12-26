@@ -145,6 +145,8 @@ internal fun BlurredPlayerBackdrop(
     val geometry = workspaceGeometry()
     val dark = p.background.luminance() < 0.5f
     val image = LocalTrackArtworkOverride.current ?: rememberRemoteArtwork(artworkUrl)
+    // One BlurEffect instance per composition instead of recreating it inside graphicsLayer on every draw.
+    val coverBlur = remember { BlurEffect(52f, 52f, TileMode.Clamp) }
 
     Box(modifier.fillMaxSize().background(p.background)) {
         if (geometry.glass || alwaysBlurCover) {
@@ -158,7 +160,7 @@ internal fun BlurredPlayerBackdrop(
                         .graphicsLayer {
                             scaleX = 1.18f
                             scaleY = 1.18f
-                            renderEffect = BlurEffect(52f, 52f, TileMode.Clamp)
+                            renderEffect = coverBlur
                         },
                 )
                 val tint = if (dark) {
@@ -168,15 +170,8 @@ internal fun BlurredPlayerBackdrop(
                 }
                 Box(Modifier.fillMaxSize().background(tint))
             } else {
+                // Exactly one ambient blur when there is no cover (no stacked extra blur layers).
                 LiquidGlassBackdrop(Modifier.fillMaxSize())
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(
-                            if (dark) Color(0xFF0A0C14).copy(alpha = 0.42f)
-                            else Color(0xFFF4F6FA).copy(alpha = 0.45f),
-                        ),
-                )
             }
         }
     }
@@ -209,7 +204,7 @@ internal fun ChatListMusicDock(
             .fillMaxWidth()
             .background(dockBg)
             .then(
-                if (geometry.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.22f))
+                if (geometry.glass) Modifier.border(0.75.dp, p.rim)
                 else Modifier,
             )
             .testTag("miniPlayer"),
@@ -247,6 +242,16 @@ internal fun ChatListMusicDock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (duration > 0L) {
+                    Text(
+                        text = "${playerClock(session.status.positionMs)} / ${playerClock(duration)}",
+                        color = p.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("musicClock"),
+                    )
+                }
             }
             DesktopIconButton(
                 glyph = if (playing) DesktopGlyph.Pause else DesktopGlyph.Play,
@@ -300,7 +305,7 @@ internal fun MiniMusicPlayer(session: MusicSession, onExpand: () -> Unit) {
         (session.status.positionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
     val playing = session.status.playing || session.status.starting
-    val subtitle = if (session.error.isNotBlank()) "Playback unavailable" else session.artist.ifBlank { "BeyGram" }
+    val subtitle = if (session.error.isNotBlank()) "Воспроизведение недоступно" else session.artist.ifBlank { "BeyGram" }
     SlimMusicPlayerBar(
         title = session.title,
         artist = subtitle,
@@ -350,14 +355,14 @@ private fun BgMediaChip(session: MusicSession) {
     }
     Box(
         modifier = Modifier
-            .widthIn(min = 66.dp)
+            .width(76.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
             .then(
-                if (geometry.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+                if (geometry.glass) Modifier.border(0.75.dp, p.rim, RoundedCornerShape(14.dp))
                 else Modifier,
             )
-            .clickable(role = Role.Button) { session.enableBgMix(!session.bgMixEnabled) }
+            .clickable(enabled = session.bgMixAvailable, role = Role.Button) { session.enableBgMix(!session.bgMixEnabled) }
             .semantics {
                 contentDescription = "BG Media"
                 stateDescription = if (session.bgMixEnabled) reasonText else "выключен"
@@ -478,7 +483,8 @@ internal fun DesktopPlayerSidePanel(
                         if (lyricsOverride != null) {
                             LyricsPanel(
                                 state = lyricsOverride,
-                                positionMs = session.status.positionMs,
+                                positionMs = 0L,
+                                positionMsProvider = { session.status.positionMs },
                                 onSeekTo = session::seekTo,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -683,7 +689,8 @@ internal fun FullMusicPlayer(
                                     if (lyricsOverride != null) {
                                         LyricsPanel(
                                             state = lyricsOverride,
-                                            positionMs = session.status.positionMs,
+                                            positionMs = 0L,
+                                            positionMsProvider = { session.status.positionMs },
                                             onSeekTo = session::seekTo,
                                             modifier = Modifier.fillMaxSize(),
                                         )
@@ -858,7 +865,7 @@ private fun PlayerControlsBody(
             colors = SliderDefaults.colors(
                 thumbColor = p.accent,
                 activeTrackColor = p.accent,
-                inactiveTrackColor = p.line,
+                inactiveTrackColor = p.switchTrack,
                 disabledThumbColor = p.disabled,
                 disabledActiveTrackColor = p.line,
                 disabledInactiveTrackColor = p.line,
@@ -892,7 +899,7 @@ private fun PlayerControlsBody(
     ) {
         DesktopIconButton(
             glyph = DesktopGlyph.Shuffle,
-            contentDescription = "Shuffle",
+            contentDescription = "Перемешать",
             onClick = { session.toggleShuffle() },
             enabled = session.queue.size > 1,
             selected = session.shuffleEnabled,
@@ -903,7 +910,7 @@ private fun PlayerControlsBody(
         )
         DesktopIconButton(
             glyph = DesktopGlyph.Previous,
-            contentDescription = "Previous",
+            contentDescription = "Предыдущий трек",
             onClick = { session.previous() },
             enabled = session.hasPrevious,
             size = if (compact) 40.dp else 44.dp,
@@ -912,7 +919,7 @@ private fun PlayerControlsBody(
             modifier = Modifier.testTag("playerPrev"),
         )
         val playing = session.status.playing || session.status.starting
-        val playLabel = if (playing) "Pause" else "Resume"
+        val playLabel = if (playing) "Пауза" else "Воспроизвести"
         DesktopIconButton(
             glyph = if (playing) DesktopGlyph.Pause else DesktopGlyph.Play,
             contentDescription = playLabel,
@@ -927,7 +934,7 @@ private fun PlayerControlsBody(
         )
         DesktopIconButton(
             glyph = DesktopGlyph.Next,
-            contentDescription = "Next",
+            contentDescription = "Следующий трек",
             onClick = { session.next() },
             enabled = session.hasNext,
             size = if (compact) 40.dp else 44.dp,
@@ -937,7 +944,7 @@ private fun PlayerControlsBody(
         )
         DesktopIconButton(
             glyph = if (session.repeatMode == PlaybackRepeatMode.One) DesktopGlyph.RepeatOne else DesktopGlyph.Repeat,
-            contentDescription = "Repeat ${session.repeatMode.name}",
+            contentDescription = "Повтор: ${session.repeatMode.name}",
             onClick = { session.toggleRepeat() },
             enabled = true,
             selected = session.repeatMode != PlaybackRepeatMode.Off,
@@ -957,21 +964,21 @@ private fun PlayerControlsBody(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button) { session.toggleLike() }
-                .semantics { contentDescription = if (session.liked) "Unlike" else "Like" }
+                .semantics { contentDescription = if (session.liked) "Убрать из избранного" else "В избранное" }
                 .testTag("playerLike")
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DesktopGlyphIcon(
                 glyph = DesktopGlyph.Heart,
-                tint = if (session.liked) Color(0xFFFF5C8A) else p.muted,
+                tint = if (session.liked) p.favorite else p.muted,
                 modifier = Modifier.size(18.dp),
                 strokeScale = 1f,
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 if (session.liked) "В избранном" else "Мне нравится",
-                color = if (session.liked) Color(0xFFFF7AA6) else p.text,
+                color = if (session.liked) p.favorite else p.text,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -1007,7 +1014,7 @@ private fun VolumeControl(session: MusicSession, sliderWidth: Dp) {
         DesktopGlyphIcon(
             glyph = if (session.volume <= 0.01f) DesktopGlyph.VolumeOff else DesktopGlyph.Volume,
             tint = p.muted,
-            modifier = Modifier.size(18.dp).semantics { contentDescription = "Volume" },
+            modifier = Modifier.size(18.dp).semantics { contentDescription = "Громкость" },
             strokeScale = 1f,
         )
         Spacer(Modifier.width(6.dp))
@@ -1018,7 +1025,7 @@ private fun VolumeControl(session: MusicSession, sliderWidth: Dp) {
             colors = SliderDefaults.colors(
                 thumbColor = p.accent,
                 activeTrackColor = p.accent,
-                inactiveTrackColor = p.line,
+                inactiveTrackColor = p.switchTrack,
             ),
             modifier = Modifier.width(sliderWidth).testTag("playerVolume"),
         )
@@ -1092,7 +1099,8 @@ private fun PlayerLyricsSheet(
                 if (lyricsOverride != null) {
                     LyricsPanel(
                         state = lyricsOverride,
-                        positionMs = session.status.positionMs,
+                        positionMs = 0L,
+                        positionMsProvider = { session.status.positionMs },
                         onSeekTo = session::seekTo,
                         modifier = Modifier.fillMaxSize(),
                     )

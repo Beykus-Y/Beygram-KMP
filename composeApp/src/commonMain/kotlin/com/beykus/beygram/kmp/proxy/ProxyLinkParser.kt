@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp.proxy
 
+import com.beykus.beygram.kmp.proxy.mihomo.MihomoBase64
+
 /** Parses Telegram proxy links (tg://proxy, tg://socks, t.me/proxy, t.me/socks). */
 object ProxyLinkParser {
     fun parse(raw: String): ProxyServer? {
@@ -11,7 +13,7 @@ object ProxyLinkParser {
         val isSocks = lower.startsWith("tg://socks?") || lower.startsWith("https://t.me/socks?") ||
             lower.startsWith("http://t.me/socks?")
         if (!isMtproto && !isSocks) return null
-        val query = text.substringAfter("?", "")
+        val query = text.substringAfter("?", "").substringBefore('#')
         if (query.isEmpty()) return null
         val params = query.split("&").mapNotNull { item ->
             if (item.isBlank()) null else {
@@ -38,24 +40,5 @@ object ProxyLinkParser {
         }
     }
 
-    private fun decode(value: String): String {
-        if ('%' !in value) return value
-        val out = StringBuilder()
-        var i = 0
-        while (i < value.length) {
-            val c = value[i]
-            if (c == '%' && i + 2 < value.length) {
-                val hex = value.substring(i + 1, i + 3)
-                val code = hex.toIntOrNull(16)
-                if (code != null) {
-                    out.append(code.toChar())
-                    i += 3
-                    continue
-                }
-            }
-            out.append(c)
-            i++
-        }
-        return out.toString()
-    }
+    private fun decode(value: String): String = MihomoBase64.decodeUriPart(value)
 }

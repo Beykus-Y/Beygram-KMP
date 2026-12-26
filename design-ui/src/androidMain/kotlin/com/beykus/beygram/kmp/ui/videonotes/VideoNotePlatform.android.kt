@@ -1,10 +1,15 @@
 package com.beykus.beygram.kmp.ui.videonotes
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.Outline
 import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaDataSource
 import android.media.MediaPlayer
+import android.os.Build
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -20,10 +25,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+actual fun videoNotePlaybackSupported(): Boolean = true
+actual fun videoNotePlaybackLimitSeconds(): Int? = null
 
 private val OvalOutlineProvider = object : ViewOutlineProvider() {
     override fun getOutline(view: View, outline: Outline) {
@@ -57,16 +66,56 @@ actual fun VideoNotePlatformSurface(
     val currentOnProgress by rememberUpdatedState(onProgress)
     val currentOnEnded by rememberUpdatedState(onEnded)
     val currentOnError by rememberUpdatedState(onError)
-    val currentPlaying by rememberUpdatedState(playing)
 
     var player by remember(privatePath, videoBytes) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(privatePath, videoBytes) { mutableStateOf(false) }
     var activeSurface by remember { mutableStateOf<Surface?>(null) }
+    val appContext = LocalContext.current.applicationContext
+    val audioManager = remember(appContext) { appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val focusListener = remember(audioManager) {
+        AudioManager.OnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                runCatching { player?.let { if (it.isPlaying) it.pause() } }
+                // Release the inline session and its coordinator on focus loss; don't leave a
+                // stale Playing bar while the actual MediaPlayer is paused.
+                currentOnEnded()
+            }
+        }
+    }
+    val focusRequest = remember(audioManager, focusListener) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener(focusListener)
+                .setWillPauseWhenDucked(false)
+                .build()
+        } else null
+    }
+    fun abandonFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26 && focusRequest != null) audioManager.abandonAudioFocusRequest(focusRequest)
+            else @Suppress("DEPRECATION") audioManager.abandonAudioFocus(focusListener)
+        }
+    }
+    DisposableEffect(audioManager, focusRequest) {
+        onDispose { abandonFocus() }
+    }
 
     DisposableEffect(privatePath, videoBytes) {
         val mp = MediaPlayer()
         prepared = false
         try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
             if (!privatePath.isNullOrBlank()) {
                 mp.setDataSource(privatePath)
             } else if (videoBytes != null) {
@@ -74,7 +123,7 @@ actual fun VideoNotePlatformSurface(
             }
             mp.setOnPreparedListener {
                 prepared = true
-                if (currentPlaying) runCatching { it.start() }
+                // Playback begins only after the prepared effect obtains audio focus.
             }
             mp.setOnCompletionListener {
                 currentOnEnded()
@@ -102,7 +151,19 @@ actual fun VideoNotePlatformSurface(
         val mp = player ?: return@LaunchedEffect
         if (!prepared) return@LaunchedEffect
         if (playing) {
-            runCatching { if (!mp.isPlaying) mp.start() }
+            // Contour A: a playing video note takes transient audio focus so music/voice pause.
+            val granted = runCatching {
+                if (Build.VERSION.SDK_INT >= 26 && focusRequest != null) audioManager.requestAudioFocus(focusRequest)
+                else @Suppress("DEPRECATION") audioManager.requestAudioFocus(
+                    focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+                )
+            }.getOrNull() == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            if (!granted) { currentOnEnded(); return@LaunchedEffect }
+            if (runCatching { if (!mp.isPlaying) mp.start() }.isFailure) {
+                abandonFocus()
+                currentOnError()
+                return@LaunchedEffect
+            }
             while (playing) {
                 val dur = runCatching { mp.duration.toLong() }.getOrDefault(durationSeconds * 1000L).coerceAtLeast(1L)
                 val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L).coerceIn(0L, dur)
@@ -111,6 +172,7 @@ actual fun VideoNotePlatformSurface(
             }
         } else {
             runCatching { if (mp.isPlaying) mp.pause() }
+            abandonFocus()
         }
     }
 

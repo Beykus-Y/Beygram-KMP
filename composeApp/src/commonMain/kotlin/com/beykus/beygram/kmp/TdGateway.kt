@@ -31,73 +31,162 @@ import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalTime::class)
 private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TdGateway internal constructor(
     private val databaseDirectory: String,
-    native: TdLib,
-    private val ghostController: GhostModeController = GhostModeController(),
+    private val native: TdLib,
+    private val ghostController: GhostModeController,
+    private val persistGhost: Boolean,
 ) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController {
-    constructor(databaseDirectory: String) : this(databaseDirectory, NativeTdLib)
-    constructor(databaseDirectory: String, ghostController: GhostModeController) : this(databaseDirectory, NativeTdLib, ghostController)
+    constructor(databaseDirectory: String) : this(
+        databaseDirectory,
+        NativeTdLib,
+        GhostModePersistence.load(platformGhostModeStorage(databaseDirectory)),
+        persistGhost = true,
+    )
+    constructor(databaseDirectory: String, ghostController: GhostModeController) : this(
+        databaseDirectory,
+        NativeTdLib,
+        ghostController,
+        persistGhost = false,
+    )
+    constructor(databaseDirectory: String, native: TdLib) : this(
+        databaseDirectory,
+        native,
+        GhostModePersistence.load(platformGhostModeStorage(databaseDirectory)),
+        persistGhost = true,
+    )
+    constructor(databaseDirectory: String, native: TdLib, ghostController: GhostModeController) : this(
+        databaseDirectory,
+        native,
+        ghostController,
+        persistGhost = false,
+    )
+
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val td = TdClient.create(native, lifetime)
-    private val ghostGateway = GhostModeGateway(TdPrivacyOps(td)) { ghostController.config }
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val clientFlow = MutableStateFlow(TdClient.create(native, lifetime))
+    private val td: TdClient get() = clientFlow.value
+    @Volatile private var shuttingDown = false
+    @Volatile private var updatesJob: Job? = null
+    private val restartLock = Mutex()
+    private val authActionLock = Mutex()
+    private var unsupportedResetTarget: TdClient? = null
+
+    private val _authorizationState = MutableStateFlow<AuthorizationState?>(null)
+    private val _login = MutableStateFlow(LoginStep.Loading)
+    private val _authEpoch = MutableStateFlow(0L)
+    /** Bumped whenever the signed-in session leaves Ready or the self user changes. UI keys its session state by it. */
+    override val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
+    private var lastSelfUserId: Long? = null
+
+    private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }) { ghostController.config }
     private val archive = GhostMessageArchive()
-    private val messageInteractions by lazy { com.beykus.beygram.kmp.interactions.TdMessageInteractions(td) }
-    private val proxyGateway by lazy { com.beykus.beygram.kmp.proxy.TdProxyGateway(td) }
+    // Eligibility and retained snapshots must change together. Unknown chat metadata
+    // is never permission; a stale history response may not reopen a revoked chat.
+    private val archiveLock = Mutex()
+    private val archiveAllowedChats = mutableSetOf<Long>()
+    private val archiveProtectedChats = mutableSetOf<Long>()
+    private val archiveAutoDeleteChats = mutableSetOf<Long>()
+    private var archiveRevision = 0L
     private val documents = DocumentUploads()
-
-    /** Message actions (reply, edit, delete, forward, reactions) for the chat UI. */
-    fun messageInteractions(): com.beykus.beygram.kmp.interactions.MessageInteractionsGateway = messageInteractions
-
-    /** TDLib proxy management (GetProxies/AddProxy/EditProxy/EnableProxy/DisableProxy/RemoveProxy/PingProxy). */
-    fun proxy(): com.beykus.beygram.kmp.proxy.ProxyGateway = proxyGateway
     private val revokedMediaChats = MutableStateFlow<Set<Long>>(emptySet())
     private val allowedChats = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     private val issuedMedia = MutableStateFlow<Set<ChatMediaRef>>(emptySet())
-    private val mediaRevisions = MutableStateFlow<Map<Pair<Long, Long>, Long>>(emptyMap())
-    private val deletedMedia = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
+    private val mediaRevisions = MutableStateFlow<Map<Long, Map<Long, Long>>>(emptyMap())
+    private val deletedMedia = MutableStateFlow<Map<Long, Map<Long, Boolean>>>(emptyMap())
     private val chatMediaRevisions = MutableStateFlow<Map<Long, Long>>(emptyMap())
-    private val timelineEdits = MutableSharedFlow<TimelineEdited>(extraBufferCapacity = 32)
+    private val selfAvatarAllowed = MutableStateFlow(false)
+    private val timelineEdits = MutableSharedFlow<TimelineEdited>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
-    private val voiceMarkLock = kotlinx.coroutines.sync.Mutex()
+    private val voiceMarkLock = Mutex()
     private val mediaRevision = MutableStateFlow(0L)
+    private val mediaAccountRevision = MutableStateFlow(0L)
+    private val mediaResetting = MutableStateFlow(false)
+    private val identityProbeVersion = MutableStateFlow(0L)
+    private val identityVerified = MutableStateFlow(true)
+    override val notificationIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
+    private val identityLock = Mutex()
+    private val mediaResetLock = Mutex()
+    private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
+    private fun currentMediaAccount(generation: Long): Boolean =
+        identityVerified.value && !mediaResetting.value && mediaAccountRevision.value == generation
     private val _connectionState = MutableStateFlow(TdConnectionStatus.Unknown)
     /** Current TDLib connection state derived from `UpdateConnectionState`. */
     val connectionState: StateFlow<TdConnectionStatus> = _connectionState.asStateFlow()
+    private val mediaFileLocks = SharedMediaFileLocks()
     private val downloads = ChatMediaDownloads(lifetime, ::mediaAllowed,
         request = { ref -> td.send(DownloadFile(fileId = ref.fileId,
             priority = TdDownloadPriority.forKind(ref.kind),
             limit = ref.byteLimit.toLong() + 1, synchronous = false)).mediaEvent() },
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage || ref.isVoice) },
+        fileLocks = mediaFileLocks,
+        // Never send an old account's cancellation into a new account whose fileId may match.
+        canCancel = { ref -> identityVerified.value && ref.revision >= mediaAccountRevision.value },
+        accessGate = identityVerified,
     )
     private val foldersController = TdChatFoldersController(
-        td = td,
+        tdProvider = { td },
         scope = lifetime,
         onChatLoaded = ::rememberChat,
         issueAvatar = { issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null))) },
     )
-    private val searchController = TdGlobalSearchController(td, ::rememberChat) {
-        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
+    private fun searchController(generation: Long) = TdGlobalSearchController({ td }, { chat ->
+        if (currentMediaAccount(generation)) rememberChat(chat)
+    }) { chat ->
+        if (currentMediaAccount(generation))
+            issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
+        else null
     }
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
         databaseDirectory = databaseDirectory,
-        td = td,
+        tdProvider = { td },
         scope = lifetime,
         onChatRemembered = ::rememberChat,
         onThumbnailIssued = { ref -> issued(ref?.copy(revision = effectiveRevision(ref.chatId, ref.messageId))) },
+        fileLocks = mediaFileLocks,
+        accessGate = identityVerified,
     )
-    private val voiceNoteSender = TdVoiceNoteSender(td)
+    @Volatile private var voiceNoteSender = TdVoiceNoteSender(td)
+
+    @Volatile private var interactionsCache: Pair<TdClient, com.beykus.beygram.kmp.interactions.TdMessageInteractions>? = null
+    @Volatile private var proxyCache: Pair<TdClient, com.beykus.beygram.kmp.proxy.TdProxyGateway>? = null
+
+    /** Message actions (reply, edit, delete, forward, reactions) for the chat UI. */
+    fun messageInteractions(): com.beykus.beygram.kmp.interactions.MessageInteractionsGateway {
+        val current = td
+        interactionsCache?.let { if (it.first === current) return it.second }
+        val created = com.beykus.beygram.kmp.interactions.TdMessageInteractions(current)
+        interactionsCache = current to created
+        return created
+    }
+
+    /** TDLib proxy management (GetProxies/AddProxy/EditProxy/EnableProxy/DisableProxy/RemoveProxy/PingProxy). */
+    fun proxy(): com.beykus.beygram.kmp.proxy.ProxyGateway {
+        val current = td
+        proxyCache?.let { if (it.first === current) return it.second }
+        val created = com.beykus.beygram.kmp.proxy.TdProxyGateway(current)
+        proxyCache = current to created
+        return created
+    }
 
     private fun rememberChat(chat: Chat) {
+        if (!identityVerified.value || mediaResetting.value) return
         if (chat.supportsAppMedia()) {
             allowedChats.update { it + (chat.id to true) }
         } else {
@@ -108,19 +197,38 @@ class TdGateway internal constructor(
             lifetime.launch { downloads.disallow(chat.id) }
         }
     }
-    private val notificationsController = TdNotificationsController(td, lifetime, ::rememberChat) {
+
+    @Volatile private var notificationsController = createNotificationsController(td)
+    private fun createNotificationsController(client: TdClient) = TdNotificationsController(client, lifetime, ::rememberChat) {
         issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
     }
 
-    private fun mediaAllowed(ref: ChatMediaRef): Boolean =
-        td.authorizationState.value is AuthorizationStateReady &&
-            allowedChats.value[ref.chatId] == true && ref.chatId !in revokedMediaChats.value && ref in issuedMedia.value &&
-            ref.revision == effectiveRevision(ref.chatId, ref.messageId) &&
-            (ref.messageId == null || (ref.chatId to ref.messageId) !in deletedMedia.value)
+    private fun messageRevisionOf(chat: Long, message: Long): Long =
+        mediaRevisions.value[chat]?.get(message) ?: 0L
+
+    private fun isDeletedMessage(chat: Long, message: Long): Boolean =
+        deletedMedia.value[chat]?.containsKey(message) == true
+
+    private fun mediaAllowed(ref: ChatMediaRef): Boolean {
+        if (!identityVerified.value || mediaResetting.value || ref.revision < mediaAccountRevision.value) return false
+        if (_authorizationState.value !is AuthorizationStateReady) return false
+        if (ref.chatId in revokedMediaChats.value) return false
+        if (ref !in issuedMedia.value) return false
+        val chatAllowed = if (ref.chatId == SELF_AVATAR_CHAT_ID && ref.kind == ChatMediaKind.Avatar && ref.messageId == null) {
+            selfAvatarAllowed.value
+        } else {
+            allowedChats.value[ref.chatId] == true
+        }
+        if (!chatAllowed) return false
+        if (ref.revision != effectiveRevision(ref.chatId, ref.messageId)) return false
+        if (ref.messageId != null && isDeletedMessage(ref.chatId, ref.messageId)) return false
+        return true
+    }
 
     private fun effectiveRevision(chat: Long, message: Long?): Long = maxOf(
+        mediaAccountRevision.value,
         chatMediaRevisions.value[chat] ?: 0L,
-        message?.let { mediaRevisions.value[chat to it] } ?: 0L,
+        message?.let { messageRevisionOf(chat, it) } ?: 0L,
     )
 
     private suspend fun denyMediaChat(chat: Long) {
@@ -154,42 +262,70 @@ class TdGateway internal constructor(
     override suspend fun reportVoiceStarted(ref: ChatMediaRef) {
         val message = ref.messageId ?: return
         if (!validateVoice(ref)) return
-        val firstMark = voiceMarkLock.withLock {
-            voiceStillAllowed(ref) && voiceMarks.add(ref.chatId to message)
+        val key = ref.chatId to message
+        val allowedToSend = voiceMarkLock.withLock {
+            if (!voiceStillAllowed(ref)) return@withLock false
+            // Ghost Mode owns the OpenMessageContent signal: never bypass the interceptor, and do not record a
+            // "listened" mark when the effect is suppressed (so an explicit user replay under Normal still sends once).
+            if (!ghostGateway.allows(GhostEffect.OPEN_CONTENT, ref.chatId)) return@withLock false
+            if (key in voiceMarks) return@withLock false
+            voiceMarks.add(key)
+            true
         }
-        if (firstMark && voiceStillAllowed(ref)) td.send(OpenMessageContent(chatId = ref.chatId,messageId = message))
+        if (!allowedToSend) return
+        val result = try {
+            ghostGateway.openContent(ref.chatId, message)
+        } catch (e: CancellationException) {
+            voiceMarkLock.withLock { voiceMarks.remove(key) }
+            throw e
+        } catch (_: Exception) {
+            voiceMarkLock.withLock { voiceMarks.remove(key) }
+            return
+        }
+        if (result != GhostRequestResult.Sent) {
+            voiceMarkLock.withLock { voiceMarks.remove(key) }
+        }
     }
 
-    private suspend fun loadMediaChat(chat: Long): Chat? {
+    private suspend fun loadMediaChat(chat: Long, generation: Long = mediaAccountRevision.value): Chat? {
+        if (!currentMediaAccount(generation)) return null
         val native = try { td.send(GetChat(chatId = chat)) }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { denyMediaChat(chat); return null }
-        if (native.supportsAppMedia()) allowedChats.update { it + (chat to true) }
-        else denyMediaChat(chat)
+        catch (_: Exception) {
+            if (currentMediaAccount(generation)) denyMediaChat(chat)
+            return null
+        }
+        if (!currentMediaAccount(generation)) return null
+        if (native.supportsAppMedia()) allowedChats.update {
+            if (currentMediaAccount(generation)) it + (chat to true) else it
+        } else denyMediaChat(chat)
         return native
     }
 
-    private fun issued(ref: ChatMediaRef?): ChatMediaRef? {
-        if (ref?.canDownload == true) issuedMedia.update { (it + ref).takeLastMedia(1500) }
+    private fun issued(ref: ChatMediaRef?, generation: Long = mediaAccountRevision.value): ChatMediaRef? {
+        if (ref?.canDownload == true) {
+            if (!currentMediaAccount(generation) || ref.revision < generation) return ref.copy(canDownload = false)
+            issuedMedia.update { current ->
+                if (!currentMediaAccount(generation)) current
+                else ChatMediaLedger.boundGrants(previous = current, added = ref) { live -> downloads.isObserved(live) }
+            }
+        }
         return ref
     }
 
     private suspend fun revokeMessages(chat: Long, ids: Collection<Long>, deleted: Boolean): Long? {
-        val keys = ids.map { chat to it }.toSet()
-        if (keys.isEmpty()) return null
+        if (ids.isEmpty()) return null
         val next = mediaRevision.updateAndGet { it + 1 }
-        mediaRevisions.update { previous ->
-            (previous + keys.associateWith { next }).entries.toList().takeLast(4096).associate { it.toPair() }
+        val values = ids.associateWith { next }
+        mediaRevisions.update { previous -> ChatMediaLedger.putPerChat(previous, chat, values) }
+        if (deleted) {
+            deletedMedia.update { previous -> ChatMediaLedger.putPerChat(previous, chat, ids.associateWith { true }) }
         }
-        if (deleted) deletedMedia.update { (it + keys).toList().takeLast(4096).toSet() }
         fun affected(ref: ChatMediaRef) = ref.chatId == chat && ref.messageId?.let(ids::contains) == true
         issuedMedia.update { refs -> refs.filterNot(::affected).toSet() }
         downloads.invalidate(::affected)
         return next
     }
-
-    private fun Set<ChatMediaRef>.takeLastMedia(limit: Int) =
-        if (size <= limit) this else toList().takeLast(limit).toSet()
 
     override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = downloads.observe(ref)
 
@@ -198,92 +334,367 @@ class TdGateway internal constructor(
         downloads.prefetch(refs)
     }
 
+    internal suspend fun clearMediaMemoryCaches() {
+        downloads.clearMemoryCache()
+        stickerAndVideoNoteController.clearMemoryCache()
+    }
 
     init {
-        // This subscription is independent of the currently visible chat.
-        lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
-            td.updates.collect { update ->
-                when (update) {
-                    is UpdateFile -> downloads.update(update.file.mediaEvent())
-                    is UpdateConnectionState -> _connectionState.value = update.state.toConnectionStatus()
-                    is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) {
-                        revokedMediaChats.update { it + update.chatId }
-                        denyMediaChat(update.chatId)
-                    } else revokedMediaChats.update { it - update.chatId }
-                    is UpdateAuthorizationState -> if (update.authorizationState !is AuthorizationStateReady) {
-                        revokedMediaChats.value = emptySet()
-                        allowedChats.value = emptyMap()
-                        issuedMedia.value = emptySet()
-                        deletedMedia.value = emptySet()
-                        mediaRevisions.value = emptyMap()
-                        chatMediaRevisions.value = emptyMap()
-                        voiceMarkLock.withLock { voiceMarks.clear() }
-                        downloads.reset()
-                    }
-                    is UpdateMessageSendSucceeded -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
-                    is UpdateMessageSendFailed -> documents.complete(UploadKey(update.message.chatId, update.oldMessageId))
-                    is UpdateNewMessage -> if (archiveActive() && !update.message.isOutgoing) {
-                        archive.remember(update.message.chatId, listOf(update.message.toGhostSnapshot()))
-                    }
-                    is UpdateMessageContent -> {
-                        revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
-                            timelineEdits.emit(TimelineEdited(update.chatId, update.messageId, revision))
-                        }
-                        if (archiveActive()) archive.onEdited(update.chatId, update.messageId, update.newContent.chatBody(), nowMillis())
-                    }
-                    is UpdateMessageEdited -> {
-                        revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
-                            timelineEdits.emit(TimelineEdited(update.chatId, update.messageId, revision))
-                        }
-                        if (archiveActive()) archive.onEdited(update.chatId, update.messageId, nowMillis())
-                    }
-                    is UpdateDeleteMessages -> if (!update.fromCache) {
-                        // Non-permanent here can mean the chat no longer has access to the message.
-                        revokeMessages(update.chatId, update.messageIds, deleted = true)
-                        if (ghostController.config.preserveDeletedMessages) archive.onDeleted(update.chatId, update.messageIds, nowMillis())
-                        if (update.isPermanent) update.messageIds.forEach { documents.complete(UploadKey(update.chatId, it)) }
-                    }
-                    else -> Unit
-                }
-                foldersController.handleUpdate(update)
-                stickerAndVideoNoteController.handleUpdate(update)
-                notificationsController.handleUpdate(update)
-            }
+        if (persistGhost) {
+            GhostModePersistence(platformGhostModeStorage(databaseDirectory), ghostController).attach(lifetime)
         }
+        // This subscription is independent of the currently visible chat.
+        updatesJob = startCollectingUpdates(td)
         // Chat Memory archive keeps nothing while both preservation switches are off.
         lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
             ghostController.state.collect { config ->
-                if (!config.preserveDeletedMessages && !config.preserveEditedMessages) archive.clearAll()
+                if (!config.preserveDeletedMessages && !config.preserveEditedMessages) archiveLock.withLock {
+                    archiveRevision++
+                    archive.clearAll()
+                }
             }
         }
         // Presence: only force offline while hideOnline (or failClosed) is active. Normal config sends no SetOption,
         // identical to the pre-Ghost gateway; turning the switch off restores online after a forced offline.
         lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
-            var forcedOffline = false
-            combine(td.authorizationState, ghostController.state) { auth, config -> auth to config }.collect { (auth, config) ->
-                if (auth !is AuthorizationStateReady) {
-                    forcedOffline = false
-                    return@collect
-                }
-                val allowed = GhostPolicy.allows(config, GhostEffect.ONLINE, null)
-                if (!allowed) {
-                    if (!forcedOffline) {
-                        try {
-                            if (ghostGateway.setOnline(false) == GhostRequestResult.Sent) forcedOffline = true
-                        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            // Cancellation of a send waiting for acknowledgement cannot undo a request
+            // that has already reached TDLib. Track an attempted offline transition before
+            // suspension. Reconcile every effective policy change without relying on a
+            // previous, possibly interrupted acknowledgement.
+            var mayBeForcedOffline = false
+            combine(_authorizationState, ghostController.state) { auth, config ->
+                (auth is AuthorizationStateReady) to GhostPolicy.allows(config, GhostEffect.ONLINE, null)
+            }
+                .distinctUntilChanged()
+                .collectLatest { (ready, allowed) ->
+                    if (!ready) {
+                        mayBeForcedOffline = false
+                        return@collectLatest
                     }
-                } else if (forcedOffline) {
-                    try {
-                        if (ghostGateway.setOnline(true) == GhostRequestResult.Sent) forcedOffline = false
-                    } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                    if (!allowed) {
+                        mayBeForcedOffline = true
+                        while (true) {
+                            val sent = try {
+                                ghostGateway.setOnline(false) == GhostRequestResult.Sent
+                            } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                            if (sent) break
+                            delay(ONLINE_RETRY_DELAY_MS)
+                        }
+                    } else if (mayBeForcedOffline) {
+                        while (true) {
+                            val sent = try {
+                                ghostGateway.setOnline(true) == GhostRequestResult.Sent
+                            } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                            if (sent) {
+                                mayBeForcedOffline = false
+                                break
+                            }
+                            delay(ONLINE_RETRY_DELAY_MS)
+                        }
+                    }
                 }
+        }
+    }
+
+    private fun startCollectingUpdates(client: TdClient): Job =
+        lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.updates.collect { update -> handleUpdate(update) }
+        }
+
+    private suspend fun handleUpdate(update: Update) {
+        // Apply privacy revocations before emitting a chat-change event or processing
+        // any related timeline update. No disk or network call runs inside this lock.
+        when (update) {
+            is UpdateNewChat -> archiveLock.withLock {
+                archiveRevision++
+                applyArchiveChatFacts(update.chat)
+            }
+            is UpdateChatHasProtectedContent -> archiveLock.withLock {
+                if (update.hasProtectedContent) archiveProtectedChats.add(update.chatId)
+                else archiveProtectedChats.remove(update.chatId)
+                invalidateArchiveChat(update.chatId)
+            }
+            is UpdateChatMessageAutoDeleteTime -> archiveLock.withLock {
+                if (update.messageAutoDeleteTime > 0) archiveAutoDeleteChats.add(update.chatId)
+                else archiveAutoDeleteChats.remove(update.chatId)
+                invalidateArchiveChat(update.chatId)
+            }
+            is UpdateMessageEphemeralContent -> archiveLock.withLock {
+                archiveRevision++
+                archive.forget(update.chatId, listOf(update.messageId))
+            }
+            else -> Unit
+        }
+        var restartClosedClient: TdClient? = null
+        var resetUnsupportedClient: TdClient? = null
+        when (update) {
+            is UpdateNewMessage -> changedChatIdsFlow.tryEmit(update.message.chatId)
+            is UpdateMessageSendSucceeded -> changedChatIdsFlow.tryEmit(update.message.chatId)
+            is UpdateMessageSendFailed -> changedChatIdsFlow.tryEmit(update.message.chatId)
+            is UpdateChatLastMessage -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateMessageContent -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateMessageEdited -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateChatReadOutbox -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateChatHasProtectedContent -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateChatMessageAutoDeleteTime -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateMessageEphemeralContent -> changedChatIdsFlow.tryEmit(update.chatId)
+            is UpdateDeleteMessages -> {
+                changedChatIdsFlow.tryEmit(update.chatId)
+                if (!update.fromCache) removedTimelineRowsFlow.tryEmit(update.chatId to update.messageIds.toList())
+            }
+            else -> Unit
+        }
+        when (update) {
+            is UpdateFile -> downloads.update(update.file.mediaEvent())
+            is UpdateConnectionState -> _connectionState.value = update.state.toConnectionStatus()
+            is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) {
+                revokedMediaChats.update { it + update.chatId }
+                denyMediaChat(update.chatId)
+            } else revokedMediaChats.update { it - update.chatId }
+            is UpdateAuthorizationState -> {
+                val next = update.authorizationState
+                handleAuthorizationUpdate(next)
+                if (next is AuthorizationStateClosed && !shuttingDown) restartClosedClient = td
+                if (isUnsupportedAuthorization(next)) resetUnsupportedClient = td
+            }
+            is UpdateMessageSendSucceeded -> documents.completeMessage(UploadKey(update.message.chatId, update.oldMessageId))
+            is UpdateMessageSendFailed -> documents.completeMessage(UploadKey(update.message.chatId, update.oldMessageId))
+            is UpdateNewMessage -> archiveLock.withLock {
+                val message = update.message
+                if (mayArchive(message.chatId) && !message.isOutgoing && message.canEnterGhostArchive()) {
+                    archive.remember(message.chatId, listOf(message.toGhostSnapshot()))
+                } else if (!message.canEnterGhostArchive()) {
+                    archiveRevision++
+                    archive.forget(message.chatId, listOf(message.id))
+                }
+            }
+            is UpdateMessageContent -> {
+                revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
+                    timelineEdits.tryEmit(TimelineEdited(update.chatId, update.messageId, revision))
+                }
+                // This update carries only content, not current canBeSaved/ephemeral
+                // metadata. Keep the previously eligible copy, but take new text only
+                // from a verified full message in historyPage.
+                archiveLock.withLock {
+                    if (mayArchive(update.chatId)) archive.onEdited(update.chatId, update.messageId, nowMillis())
+                }
+            }
+            is UpdateMessageEdited -> {
+                // TDLib emits UpdateMessageContent alongside UpdateMessageEdited for text edits; media revocation
+                // and TimelineEdited are driven by UpdateMessageContent so we do not double-revoke/double-emit here.
+                archiveLock.withLock {
+                    if (mayArchive(update.chatId)) archive.onEdited(update.chatId, update.messageId, nowMillis())
+                }
+            }
+            is UpdateDeleteMessages -> if (!update.fromCache) {
+                // Non-permanent here can mean the chat no longer has access to the message.
+                revokeMessages(update.chatId, update.messageIds, deleted = true)
+                archiveLock.withLock {
+                    if (update.isPermanent && mayArchive(update.chatId) && ghostController.config.preserveDeletedMessages) {
+                        archive.onDeleted(update.chatId, update.messageIds, nowMillis())
+                    } else {
+                        // Non-permanent removals can mean loss of access, not an ordinary
+                        // deletion. Also fence a history request that already captured
+                        // the removed message before this revocation.
+                        archiveRevision++
+                        archive.forget(update.chatId, update.messageIds)
+                    }
+                }
+                if (update.isPermanent) update.messageIds.forEach { documents.completeIfBound(UploadKey(update.chatId, it)) }
+            }
+            else -> Unit
+        }
+        foldersController.handleUpdate(update)
+        stickerAndVideoNoteController.handleUpdate(update)
+        notificationsController.handleUpdate(update)
+        restartClosedClient?.let { closed ->
+            lifetime.launch { restartAfterClosed(closed) }
+        }
+        resetUnsupportedClient?.let { client ->
+            lifetime.launch { resetUnsupportedAuthorization(client) }
+        }
+    }
+
+    private suspend fun handleAuthorizationUpdate(next: AuthorizationState): Unit = identityLock.withLock {
+        val previous = _authorizationState.value
+        val probe = identityProbeVersion.updateAndGet { it + 1L }
+        // A duplicate Ready may precede an identity change. Suspend media authority
+        // immediately, before the asynchronous identity RPC can return.
+        if (previous is AuthorizationStateReady && next is AuthorizationStateReady) identityVerified.value = false
+        _authorizationState.value = next
+        _login.value = loginStepOf(next)
+        if (previous is AuthorizationStateReady && next !is AuthorizationStateReady) {
+            _authEpoch.update { it + 1L }
+        }
+        if (next !is AuthorizationStateReady) {
+            clearAccountState()
+            identityVerified.value = true
+        }
+        if (next is AuthorizationStateReady) {
+            val client = td
+            lifetime.launch { recordSelfUserId(client, probe) }
+        }
+    }
+
+    private suspend fun recordSelfUserId(client: TdClient, probe: Long) {
+        val me = try { client.send(GetMe) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        identityLock.withLock {
+            if (me == null || probe != identityProbeVersion.value || client !== td ||
+                _authorizationState.value !is AuthorizationStateReady) return@withLock
+            val previous = lastSelfUserId
+            lastSelfUserId = me.id
+            val changed = (previous != null && previous != me.id) || (previous == null && !identityVerified.value)
+            if (changed) resetAccountMedia(identityChanged = true)
+            // Only a successful current probe may reopen the authority gate.
+            if (changed) _authEpoch.update { it + 1L }
+            identityVerified.value = true
+        }
+    }
+
+    private suspend fun resetAccountMedia(identityChanged: Boolean) = mediaResetLock.withLock {
+        mediaResetting.value = true
+        try {
+            // Keep the authority floor monotonic even when native numeric ids are reused.
+            mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
+            revokedMediaChats.value = emptySet()
+            allowedChats.value = emptyMap()
+            issuedMedia.value = emptySet()
+            deletedMedia.value = emptyMap()
+            mediaRevisions.value = emptyMap()
+            chatMediaRevisions.value = emptyMap()
+            selfAvatarAllowed.value = false
+            profilesCache.value = null
+            voiceMarkLock.withLock { voiceMarks.clear() }
+            downloads.reset()
+            stickerAndVideoNoteController.resetAccountMedia()
+            if (identityChanged) {
+                archiveLock.withLock {
+                    archiveRevision++
+                    archiveAllowedChats.clear()
+                    archiveProtectedChats.clear()
+                    archiveAutoDeleteChats.clear()
+                    archive.clearAll()
+                }
+                foldersController.resetForIdentityChange()
+                notificationsController.resetForIdentityChange()
+            }
+        } finally {
+            mediaResetting.value = false
+        }
+    }
+
+    private suspend fun clearAccountState() {
+        resetAccountMedia(identityChanged = false)
+        lastSelfUserId = null
+        _connectionState.value = TdConnectionStatus.Unknown
+        archiveLock.withLock {
+            archiveRevision++
+            archiveAllowedChats.clear()
+            archiveProtectedChats.clear()
+            archiveAutoDeleteChats.clear()
+            archive.clearAll()
+        }
+        documents.reset()
+    }
+
+    private suspend fun restartAfterClosed(closedClient: TdClient) {
+        restartLock.withLock {
+            if (shuttingDown || clientFlow.value !== closedClient) return
+            clearAccountState()
+            _authorizationState.value = null
+            _login.value = LoginStep.Loading
+            val fresh = TdClient.create(native, lifetime)
+            clientFlow.value = fresh
+            voiceNoteSender = TdVoiceNoteSender(fresh)
+            notificationsController = createNotificationsController(fresh)
+            unsupportedResetTarget = null
+            val previousUpdates = updatesJob
+            updatesJob = startCollectingUpdates(fresh)
+            previousUpdates?.cancel()
+            lifetime.launch {
+                try { fresh.execute(SetLogVerbosityLevel(newVerbosityLevel = 0)) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                try { fresh.send(GetOption(name = "version")) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
         }
     }
 
-    private fun archiveActive(): Boolean {
+    private suspend fun resetUnsupportedAuthorization(client: TdClient) {
+        val shouldReset = authActionLock.withLock {
+            if (client !== td || unsupportedResetTarget === client) false else {
+                unsupportedResetTarget = client
+                true
+            }
+        }
+        if (!shouldReset) return
+        val sent = try {
+            client.send(LogOut)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (!sent && client === td && !shuttingDown) {
+            // LogOut can be rejected in pre-authorization states; closing the client forces a clean Closed restart.
+            withTimeoutOrNull(CLOSE_TIMEOUT_MS) {
+                try { client.close() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            }
+            restartAfterClosed(client)
+        }
+    }
+
+    private fun isUnsupportedAuthorization(state: AuthorizationState): Boolean = when (state) {
+        is AuthorizationStateWaitEmailAddress,
+        is AuthorizationStateWaitEmailCode,
+        is AuthorizationStateWaitRegistration,
+        is AuthorizationStateWaitOtherDeviceConfirmation,
+        is AuthorizationStateWaitPremiumPurchase,
+        -> true
+        else -> false
+    }
+
+    private fun loginStepOf(state: AuthorizationState?): LoginStep = when (state) {
+        null -> LoginStep.Loading
+        is AuthorizationStateWaitTdlibParameters -> LoginStep.AppKeys
+        is AuthorizationStateWaitPhoneNumber -> LoginStep.Phone
+        is AuthorizationStateWaitCode -> LoginStep.Code
+        is AuthorizationStateWaitPassword -> LoginStep.Password
+        is AuthorizationStateReady -> LoginStep.Ready
+        is AuthorizationStateClosing,
+        is AuthorizationStateClosed,
+        is AuthorizationStateLoggingOut,
+        -> LoginStep.Closed
+        else -> LoginStep.Unsupported
+    }
+
+    // Called only under archiveLock.
+    private fun mayArchive(chatId: Long): Boolean {
         val config = ghostController.config
-        return config.preserveDeletedMessages || config.preserveEditedMessages
+        return identityVerified.value && !mediaResetting.value && _authorizationState.value is AuthorizationStateReady &&
+            chatId in archiveAllowedChats &&
+            (config.preserveDeletedMessages || config.preserveEditedMessages)
+    }
+
+    private fun applyArchiveChatFacts(chat: Chat) {
+        if (identityVerified.value && !mediaResetting.value && _authorizationState.value is AuthorizationStateReady && chat.canEnterGhostArchive() &&
+            chat.id !in archiveProtectedChats && chat.id !in archiveAutoDeleteChats
+        ) {
+            archiveAllowedChats.add(chat.id)
+        } else {
+            archiveAllowedChats.remove(chat.id)
+            archive.clear(chat.id)
+        }
+    }
+
+    // Called only under archiveLock.
+    private fun invalidateArchiveChat(chatId: Long) {
+        archiveRevision++
+        archiveAllowedChats.remove(chatId)
+        archive.clear(chatId)
     }
 
     suspend fun restoreDocument(chat: Long, message: Long, document: LocalDocument) {
@@ -291,53 +702,40 @@ class TdGateway internal constructor(
         documents.bind(key, document)
         lifetime.launch {
             login.first { it == LoginStep.Ready }
-            // A failed lookup cannot distinguish an unobservable queued send from a deleted one.
-            // Retain the copy in that case until a definite terminal update.
+            // A definite 404 means the message no longer exists, so the temporary copy can be discarded.
+            // Other lookup failures cannot distinguish an unobservable queued send from a deleted one;
+            // retain the copy in that case until a definite terminal update.
             val restored = try { td.send(GetMessage(chatId = chat, messageId = message)) }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { return@launch }
+                catch (e: Exception) {
+                    if (TdErrorClassification.isNotFound(e)) documents.complete(key)
+                    return@launch
+                }
             if (restored.sendingState !is MessageSendingStatePending) documents.complete(key)
         }
     }
 
-    override val login = td.authorizationState.map { state ->
-        when (state) {
-            null -> LoginStep.Loading
-            is AuthorizationStateWaitTdlibParameters -> LoginStep.AppKeys
-            is AuthorizationStateWaitPhoneNumber -> LoginStep.Phone
-            is AuthorizationStateWaitCode -> LoginStep.Code
-            is AuthorizationStateWaitPassword -> LoginStep.Password
-            is AuthorizationStateReady -> LoginStep.Ready
-            is AuthorizationStateClosing, is AuthorizationStateClosed -> LoginStep.Closed
-            else -> LoginStep.Unsupported
-        }
-    }.distinctUntilChanged()
+    override val login: Flow<LoginStep> = _login.asStateFlow()
 
     override val changedTimelineRows: Flow<TimelineEdited> get() = timelineEdits
 
-    override val removedTimelineRows = td.updates.filterIsInstance<UpdateDeleteMessages>()
-        .filter { !it.fromCache }.map { it.chatId to it.messageIds.toList() }
-
-    override val changedChats = td.updates.mapNotNull {
-        when (it) {
-            is UpdateNewMessage -> it.message.chatId
-            is UpdateMessageSendSucceeded -> it.message.chatId
-            is UpdateMessageSendFailed -> it.message.chatId
-            is UpdateChatLastMessage -> it.chatId
-            is UpdateMessageContent -> it.chatId
-            is UpdateMessageEdited -> it.chatId
-            is UpdateChatReadOutbox -> it.chatId
-            is UpdateChatHasProtectedContent -> it.chatId
-            // TDLib can drop an irrecoverably rejected send instead of emitting SendFailed.
-            is UpdateDeleteMessages -> it.chatId
-            else -> null
-        }
-    }
+    private val changedChatIdsFlow = MutableSharedFlow<Long>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val removedTimelineRowsFlow = MutableSharedFlow<Pair<Long, List<Long>>>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val removedTimelineRows: Flow<Pair<Long, List<Long>>> = removedTimelineRowsFlow
+    override val changedChats: Flow<Long> = changedChatIdsFlow
 
     override suspend fun start(): String {
-        td.execute(SetLogVerbosityLevel(newVerbosityLevel = 0))
-        return (td.send(GetOption(name = "version")) as OptionValueString).value
+        val client = td
+        client.execute(SetLogVerbosityLevel(newVerbosityLevel = 0))
+        return (client.send(GetOption(name = "version")) as OptionValueString).value
     }
+
     override suspend fun configure(apiId: Int, apiHash: String) {
         require(apiId > 0 && apiHash.isNotBlank())
         td.send(SetTdlibParameters(
@@ -352,10 +750,19 @@ class TdGateway internal constructor(
             deviceModel = "BeyGram KMP",
             applicationVersion = "0.1.0",
         ))
-        runCatching {
+        try {
             td.send(SetOption(name = "use_storage_optimizer", value = OptionValueBoolean(value = true)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
+
+    override suspend fun logout() {
+        unsupportedResetTarget = null
+        td.send(LogOut)
+    }
+
     override suspend fun authenticate(step: LoginStep, value: String) {
         require(value.isNotBlank())
         when (step) {
@@ -365,7 +772,10 @@ class TdGateway internal constructor(
             else -> error("This authorization step does not accept text")
         }
     }
+
     override suspend fun chats(): List<ChatRow> {
+        val generation = mediaAccountRevision.value
+        if (!currentMediaAccount(generation)) return emptyList()
         // One TDLib load step for the legacy one-shot contract; a 404 means there are no more chats.
         try { td.send(LoadChats(chatList = ChatListMain, limit = 50)) }
         catch (e: TdException) { if (e.code != 404) throw e }
@@ -375,15 +785,16 @@ class TdGateway internal constructor(
             for (chunk in ids.chunked(8)) {
                 val batch = chunk.map { id ->
                     async {
-                        val chat = checkNotNull(loadMediaChat(id))
-                        ChatRow(id, chat.title, issued(chat.avatarRef()?.copy(revision = effectiveRevision(id, null))))
+                        val chat = loadMediaChat(id, generation) ?: return@async null
+                        ChatRow(id, chat.title, issued(chat.avatarRef()?.copy(revision = effectiveRevision(id, null)), generation))
                     }
                 }.awaitAll()
-                rows += batch
+                rows += batch.filterNotNull()
             }
-            rows
+            if (currentMediaAccount(generation)) rows else emptyList()
         }
     }
+
     /** OpenChat only subscribes TDLib to the chat; it sends no ViewMessages/read receipt on its own. */
     override suspend fun open(chat: Long) { td.send(OpenChat(chatId = chat)) }
     override suspend fun leave(chat: Long) { td.send(CloseChat(chatId = chat)) }
@@ -395,8 +806,17 @@ class TdGateway internal constructor(
         return historyPage(chat,before)
     }
 
+    private fun rawContribution(raw: List<Message?>, cursor: Long): Int {
+        if (raw.isEmpty()) return 0
+        val distinct = if (cursor == 0L) raw.size else raw.count { it == null || it.id != cursor }
+        return distinct.coerceAtLeast(1)
+    }
+
     private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
+        val generation = mediaAccountRevision.value
+        if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
+        val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
         val messages = mutableListOf<Message>()
@@ -407,68 +827,88 @@ class TdGateway internal constructor(
             val remaining = targetLimit - messages.size
             val batchLimit = if (cursor == 0L) remaining else remaining + 1
             val raw = td.send(GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)).messages
+            if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
             if (raw.isEmpty()) break
             val nonNull = raw.filterNotNull()
             val fresh = nonNull.filter { msg ->
                 (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
             }
-            if (fresh.isEmpty()) {
-                if (pagesLeft == MAX_HISTORY_FETCH_PAGES) totalRawCount = raw.size
-                break
-            }
-            totalRawCount += raw.size
+            totalRawCount += rawContribution(raw, cursor)
+            if (fresh.isEmpty()) break
             messages += fresh
             val nextCursor = fresh.minOf { it.id }
             if (cursor != 0L && nextCursor >= cursor) break
             cursor = nextCursor
             pagesLeft--
         }
-        val nativeChat = loadMediaChat(chat)
+        val nativeChat = loadMediaChat(chat, generation)
+        if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
-        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough) }.asReversed()
-        val rows = if (before == 0L) {
-            val config = ghostController.config
-            val snapshots = currentRows.map { it.toGhostSnapshot() }
-            if (config.preserveDeletedMessages || config.preserveEditedMessages) archive.remember(chat, snapshots)
-            val visibleRows = archive.visible(chat, snapshots, config)
-            val currentById = currentRows.associateBy { it.id }
-            visibleRows.map { row ->
-                val current = currentById[row.id]
-                TextRow(
-                    id = row.id,
-                    body = row.body,
-                    outgoing = row.outgoing,
-                    status = row.status.toTextStatus(),
-                    media = if (row.deleted) null else current?.media,
-                    sentAtEpochSeconds = current?.sentAtEpochSeconds ?: 0,
-                    outboxReadThrough = current?.outboxReadThrough,
-                    contentRevision = current?.contentRevision ?: 0,
-                    deleted = row.deleted,
-                    edited = row.edited,
-                    originalBody = row.originalBody,
+        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation) }.asReversed()
+        val snapshots = currentRows.map { it.toGhostSnapshot() }
+        val visibleRows = archiveLock.withLock {
+            if (!currentMediaAccount(generation)) return@withLock emptyList()
+            if (archiveRevision != memoryRequestedAt) {
+                // A concurrent policy/auth/ephemeral change invalidated this response.
+                return@withLock archive.visible(
+                    chat, snapshots.filterNot { isDeletedMessage(chat, it.id) }, GhostModeConfig.Normal,
                 )
             }
-        } else {
-            currentRows
+            if (nativeChat == null || nativeChat.id != chat) {
+                archiveAllowedChats.remove(chat)
+                archive.clear(chat)
+            } else {
+                applyArchiveChatFacts(nativeChat)
+            }
+            val config = ghostController.config
+            if (mayArchive(chat)) {
+                val forbidden = messages.filterNot { it.canEnterGhostArchive() }.map { it.id }.toSet()
+                archive.forget(chat, forbidden)
+                archive.remember(chat, snapshots.filterNot { it.id in forbidden })
+                archive.visible(chat, snapshots, config)
+            } else {
+                archive.visible(chat, snapshots, GhostModeConfig.Normal)
+            }
         }
-        return HistoryPage(rows, messages.map { it.id }, totalRawCount)
+        val currentById = currentRows.associateBy { it.id }
+        val rows = visibleRows.map { row ->
+            val current = currentById[row.id]
+            TextRow(
+                id = row.id,
+                body = row.body,
+                outgoing = row.outgoing,
+                status = row.status.toTextStatus(),
+                media = if (row.deleted) null else current?.media,
+                sentAtEpochSeconds = current?.sentAtEpochSeconds ?: 0,
+                outboxReadThrough = current?.outboxReadThrough,
+                contentRevision = current?.contentRevision ?: 0,
+                deleted = row.deleted,
+                edited = row.edited,
+                originalBody = row.originalBody,
+            )
+        }
+        return if (currentMediaAccount(generation)) HistoryPage(rows, messages.map { it.id }, totalRawCount)
+        else HistoryPage(emptyList())
     }
 
     override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
+        val generation = mediaAccountRevision.value
+        if (!currentMediaAccount(generation)) return null
         val requestedAt = mediaRevision.value
         val message = try { td.send(GetMessage(chatId = chat,messageId = id)) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
-        if (message.id != id || message.chatId != chat || (chat to id) in deletedMedia.value) return null
-        val nativeChat = loadMediaChat(chat)
-        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 })
+        if (message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
+        val nativeChat = loadMediaChat(chat, generation)
+        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation)
     }
 
-    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?): TextRow? {
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long): TextRow? {
+        if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
-        val contentRevision = mediaRevisions.value[key] ?: 0L
-        if (contentRevision > requestedAt || key in deletedMedia.value) return null
+        val contentRevision = messageRevisionOf(chat, message.id)
+        if (contentRevision > requestedAt || isDeletedMessage(chat, message.id)) return null
         val status = when (message.sendingState) {
             is MessageSendingStatePending -> TextStatus.Pending
             is MessageSendingStateFailed -> TextStatus.Failed
@@ -476,11 +916,12 @@ class TdGateway internal constructor(
         }
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
         val revision = effectiveRevision(chat, message.id)
-        val media = message.mediaSummary(allowed && key !in deletedMedia.value && revision <= requestedAt)?.let { summary ->
-            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
+        val media = message.mediaSummary(allowed && !isDeletedMessage(chat, message.id) && revision <= requestedAt)?.let { summary ->
+            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision), generation)
             summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
         }
-        if (key in deletedMedia.value || (mediaRevisions.value[key] ?: 0L) != contentRevision) return null
+        if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
+            messageRevisionOf(chat, message.id) != contentRevision) return null
         return TextRow(message.id, message.chatBody(), message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision)
     }
     override suspend fun send(chat: Long, text: String) {
@@ -491,24 +932,29 @@ class TdGateway internal constructor(
     override suspend fun sendDocument(chat: Long, document: LocalDocument) {
         try { document.markSubmission() }
         catch (_: Exception) { throw DocumentNotQueuedException() }
-        withContext(NonCancellable) {
-            val queued = try {
-                withTimeout(15_000) { td.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
-                    document = InputDocument(document = InputFileLocal(path = document.path),
-                        disableContentTypeDetection = true),
-                ))) }
-            } catch (_: TdException) {
-                runCatching { document.resetSubmission() }
-                throw DocumentNotQueuedException()
-            } catch (_: TimeoutCancellationException) {
-                throw IllegalStateException("The file submission result is unknown")
+        documents.beginSubmission(chat)
+        try {
+            withContext(NonCancellable) {
+                val queued = try {
+                    withTimeout(15_000) { td.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
+                        document = InputDocument(document = InputFileLocal(path = document.path),
+                            disableContentTypeDetection = true),
+                    ))) }
+                } catch (_: TdException) {
+                    try { document.resetSubmission() } catch (_: Exception) {}
+                    throw DocumentNotQueuedException()
+                } catch (_: TimeoutCancellationException) {
+                    throw IllegalStateException("The file submission result is unknown")
+                }
+                if (queued.sendingState is MessageSendingStatePending) {
+                    try { document.recordPending(chat, queued.id) } catch (_: Exception) {}
+                    documents.bind(UploadKey(chat,queued.id),document)
+                } else {
+                    try { document.discardUnsubmittedCopy() } catch (_: Exception) {}
+                }
             }
-            if (queued.sendingState is MessageSendingStatePending) {
-                runCatching { document.recordPending(chat, queued.id) }
-                documents.bind(UploadKey(chat,queued.id),document)
-            } else {
-                runCatching { document.discardUnsubmittedCopy() }
-            }
+        } finally {
+            withContext(NonCancellable) { documents.endSubmission(chat) }
         }
     }
     override val ghost: GhostModeController get() = ghostController
@@ -532,15 +978,15 @@ class TdGateway internal constructor(
     override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
-        searchController.searchGlobalChats(query, limit)
+        searchController(mediaAccountRevision.value).searchGlobalChats(query, limit)
     override suspend fun searchGlobalPublicChats(query: String): Result<GlobalSearchPage<GlobalSearchChatItem>> =
-        searchController.searchGlobalPublicChats(query)
+        searchController(mediaAccountRevision.value).searchGlobalPublicChats(query)
     override suspend fun searchGlobalMessages(
         query: String,
         offset: String,
         filter: GlobalSearchFilter,
         limit: Int,
-    ): Result<GlobalMessageSearchPage> = searchController.searchGlobalMessages(query, offset, filter, limit)
+    ): Result<GlobalMessageSearchPage> = searchController(mediaAccountRevision.value).searchGlobalMessages(query, offset, filter, limit)
 
     override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> =
         stickerAndVideoNoteController.richMediaHistory(chatId, limit)
@@ -551,13 +997,27 @@ class TdGateway internal constructor(
     override suspend fun sendVoiceNote(chatId: Long, voiceNote: RecordedVoiceNote, caption: String) =
         voiceNoteSender.sendVoiceNote(chatId, voiceNote, caption)
 
-    /** Profiles and shared media for the profile screen. */
-    fun profiles(): com.beykus.beygram.kmp.profiles.ProfileGateway = com.beykus.beygram.kmp.profiles.TdProfileGateway(
-        td = td,
-        onChatSeen = ::rememberChat,
-        avatarRef = ::profileAvatarRef,
-        scopeMedia = ::profileMediaSummary,
-    )
+    /** Profiles and shared media for the profile screen. Returns a stable cached instance. */
+    fun profiles(): com.beykus.beygram.kmp.profiles.ProfileGateway {
+        profilesCache.value?.let { return it }
+        val generation = mediaAccountRevision.value
+        val created = com.beykus.beygram.kmp.profiles.TdProfileGateway(
+            tdProvider = { td },
+            onChatSeen = { chat -> if (currentMediaAccount(generation)) rememberChat(chat) },
+            avatarRef = { chatId, file ->
+                if (currentMediaAccount(generation)) profileAvatarRef(chatId, file, generation = generation) else null
+            },
+            scopeMedia = { chatId, message ->
+                if (currentMediaAccount(generation)) profileMediaSummary(chatId, message, generation) else null
+            },
+            selfAvatarRef = { file ->
+                if (currentMediaAccount(generation)) selfAvatarRef(file, generation) else null
+            },
+        )
+        if (!currentMediaAccount(generation)) return created
+        profilesCache.compareAndSet(null, created)
+        return profilesCache.value ?: created
+    }
 
     override suspend fun selfProfile(): SelfProfile? = try {
         profiles().selfProfile()?.let { SelfProfile(it.title, it.username, it.phone, it.avatar) }
@@ -567,25 +1027,37 @@ class TdGateway internal constructor(
         null
     }
 
-    private fun profileAvatarRef(chatId: Long, file: File?): ChatMediaRef? {
-        if (file == null || file.id <= 0) return null
-        val size = maxOf(file.size, file.expectedSize).takeIf { it > 0 }
-        val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
-        val permitted = allowed && canReadChatMediaFiles &&
-            (file.local.canBeDownloaded || file.local.isDownloadingCompleted)
-        return issued(ChatMediaRef(chatId, file.id, ChatMediaKind.Avatar, size, canDownload = permitted, revision = effectiveRevision(chatId, null)))
+    private fun selfAvatarRef(file: File?, generation: Long): ChatMediaRef? {
+        if (file == null || file.id <= 0 || !currentMediaAccount(generation)) return null
+        selfAvatarAllowed.value = true
+        return profileAvatarRef(SELF_AVATAR_CHAT_ID, file, allowSelf = true, generation = generation)
     }
 
-    private fun profileMediaSummary(chatId: Long, message: Message): ChatMediaSummary? {
+    private fun profileAvatarRef(chatId: Long, file: File?, allowSelf: Boolean = false, generation: Long): ChatMediaRef? {
+        if (file == null || file.id <= 0 || !currentMediaAccount(generation)) return null
+        val size = maxOf(file.size, file.expectedSize).takeIf { it > 0 }
+        val allowed = if (allowSelf) {
+            selfAvatarAllowed.value = true
+            true
+        } else {
+            allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
+        }
+        val permitted = allowed && canReadChatMediaFiles &&
+            (file.local.canBeDownloaded || file.local.isDownloadingCompleted)
+        return issued(ChatMediaRef(chatId, file.id, ChatMediaKind.Avatar, size, canDownload = permitted, revision = effectiveRevision(chatId, null)), generation)
+    }
+
+    private fun profileMediaSummary(chatId: Long, message: Message, generation: Long): ChatMediaSummary? {
+        if (!currentMediaAccount(generation)) return null
         val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
         val summary = message.mediaSummary(allowed) ?: return null
         val revision = effectiveRevision(chatId, message.id)
-        fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
+        fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision), generation)
         return summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
     }
 
     val storageAndSessions: StorageAndSessionsGateway by lazy {
-        StorageAndSessionsGateway(databaseDirectory) { fn -> td.send(fn) }
+        StorageAndSessionsGateway(databaseDirectory, { fn -> td.send(fn) }) { clearMediaMemoryCaches() }
     }
 
     override val notificationsState: StateFlow<NotificationsState>
@@ -594,14 +1066,36 @@ class TdGateway internal constructor(
         get() = notificationsController.notificationPresentation
     override fun updatePresentation(presentation: NotificationPresentation) =
         notificationsController.updatePresentation(presentation)
-    override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int) =
-        notificationsController.dismissNotificationGroup(groupId, maxId)
-    override suspend fun replyFromNotification(chatId: Long, text: String, replyToMessageId: Long, topicId: Long) =
-        notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
-    override suspend fun shutdown() { try { td.close() } finally { lifetime.cancel() } }
-    override fun close() { lifetime.cancel() }
+    override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int): Result<Unit> =
+        if (identityVerified.value && _authorizationState.value is AuthorizationStateReady)
+            notificationsController.dismissNotificationGroup(groupId, maxId)
+        else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
+    override suspend fun replyFromNotification(chatId: Long, text: String, replyToMessageId: Long, topicId: Long): Result<Unit> =
+        if (identityVerified.value && _authorizationState.value is AuthorizationStateReady)
+            notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
+        else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
+
+    override suspend fun shutdown() {
+        shuttingDown = true
+        try {
+            runCatchingExceptCancellation { td.close() }
+        } finally {
+            lifetime.cancel()
+            shutdownScope.cancel()
+        }
+    }
+
+    override fun close() {
+        shuttingDown = true
+        val client = td
+        lifetime.cancel()
+        shutdownScope.launch { runCatchingExceptCancellation { client.close() } }
+    }
 
     private companion object {
         const val MAX_HISTORY_FETCH_PAGES = 3
+        const val SELF_AVATAR_CHAT_ID = 0L
+        const val ONLINE_RETRY_DELAY_MS = 250L
+        const val CLOSE_TIMEOUT_MS = 5_000L
     }
 }

@@ -9,16 +9,16 @@ enum class UiProxyKind(val label: String) {
 }
 
 enum class UiProxyMode(val label: String) {
-    Tdlib("TDLib Proxy"),
-    Mihomo("Mihomo Core"),
+    Tdlib("Прокси TDLib"),
+    Mihomo("Ядро Mihomo"),
 }
 
 enum class UiMihomoRunState(val label: String) {
-    Stopped("Stopped"),
-    Starting("Starting…"),
-    Running("Running"),
-    Stopping("Stopping…"),
-    Failed("Failed"),
+    Stopped("Остановлен"),
+    Starting("Запуск…"),
+    Running("Работает"),
+    Stopping("Остановка…"),
+    Failed("Ошибка"),
 }
 
 @Immutable
@@ -78,6 +78,10 @@ data class UiProxyState(
     val busy: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    /** Incremented when a profile import succeeds; lets the UI clear the input only after success. */
+    val importedProfileVersion: Long = 0L,
+    /** Incremented when a saveProxy attempt finishes (successfully or not); drives editor-dialog dismissal. */
+    val proxySaveVersion: Long = 0L,
 )
 
 data class UiProxyActions(

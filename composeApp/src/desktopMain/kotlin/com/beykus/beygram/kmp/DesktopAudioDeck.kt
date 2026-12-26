@@ -11,7 +11,11 @@ import java.io.InputStreamReader
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -30,6 +34,128 @@ private const val BYTES_PER_FRAME = DESKTOP_AUDIO_CHANNELS * BYTES_PER_SAMPLE
 private const val BYTES_PER_SECOND = DESKTOP_AUDIO_SAMPLE_RATE.toLong() * BYTES_PER_FRAME
 private const val CHUNK_BYTES = 8192 // 2048 stereo frames, about 43 ms at 48 kHz.
 private val DURATION_PATTERN = Regex("""Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)""")
+
+/** Inputs for the deterministic FFmpeg argument builder (kept internal so tests can assert it). */
+internal data class DesktopFfmpegInput(
+    val ffmpegPath: String,
+    val input: String,
+    val isStream: Boolean,
+    val headers: Map<String, String> = emptyMap(),
+    val startPositionMs: Long = 0L,
+)
+
+/**
+ * Builds the FFmpeg command line for the bundled desktop decoder. Remote streams get bounded
+ * reconnect behaviour (`-reconnect_max_retries 5` instead of FFmpeg's default infinite retries)
+ * plus retry on transient HTTP status codes.
+ */
+internal fun buildDesktopFfmpegArgs(input: DesktopFfmpegInput): List<String> = buildList {
+    add(input.ffmpegPath)
+    add("-hide_banner")
+    add("-nostdin")
+    add("-nostats")
+    add("-loglevel")
+    add("info")
+    if (input.isStream) {
+        // Remote streams must never be able to read local files through a playlist.
+        add("-protocol_whitelist")
+        add("http,https,tcp,tls,crypto")
+        // Resilient HTTP reconnects prevent ~10s CDN hiccups from causing silent early EOF,
+        // while the retry cap keeps a dead URL from hanging forever.
+        add("-reconnect")
+        add("1")
+        add("-reconnect_streamed")
+        add("1")
+        add("-reconnect_on_network_error")
+        add("1")
+        add("-reconnect_max_retries")
+        add("5")
+        add("-reconnect_on_http_error")
+        add("408,429,500,502,503,504")
+        add("-reconnect_delay_max")
+        add("2")
+        add("-rw_timeout")
+        add("15000000")
+        val userAgent = input.headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        if (userAgent != null) {
+            add("-user_agent")
+            add(userAgent)
+        }
+        val extraHeaders = input.headers.filterNot { it.key.equals("User-Agent", ignoreCase = true) }
+        if (extraHeaders.isNotEmpty()) {
+            add("-headers")
+            add(extraHeaders.entries.joinToString("\r\n") { "${it.key}: ${it.value}" } + "\r\n")
+        }
+    }
+    if (input.startPositionMs > 0L) {
+        // Input-side seek keeps remote streams from decoding everything before the target.
+        add("-ss")
+        add(formatSeconds(input.startPositionMs))
+    }
+    add("-i")
+    add(input.input)
+    add("-vn")
+    add("-sn")
+    add("-dn")
+    add("-f")
+    add("s16le")
+    add("-acodec")
+    add("pcm_s16le")
+    add("-ac")
+    add(DESKTOP_AUDIO_CHANNELS.toString())
+    add("-ar")
+    add(DESKTOP_AUDIO_SAMPLE_RATE.toString())
+    add("pipe:1")
+}
+
+private fun formatSeconds(ms: Long): String {
+    val whole = ms / 1000L
+    val millis = ms % 1000L
+    val seconds = (whole % 60L).toString().padStart(2, '0')
+    val minutes = ((whole / 60L) % 60L).toString().padStart(2, '0')
+    val hours = (whole / 3600L).toString().padStart(2, '0')
+    return "$hours:$minutes:$seconds.${millis.toString().padStart(3, '0')}"
+}
+
+private val URL_PATTERN = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://\S+""")
+private val WINDOWS_PATH_PATTERN = Regex("""[A-Za-z]:\\[^\s"']+""")
+
+/** Removes signed URLs, local paths and control characters before stderr reaches diagnostics. */
+internal fun sanitizeStderrTail(tail: String, maxChars: Int = 200): String {
+    if (tail.isEmpty()) return ""
+    val cleaned = tail
+        .replace(URL_PATTERN, "<url>")
+        .replace(WINDOWS_PATH_PATTERN, "<path>")
+        .map { ch -> if (ch.code < 0x20) ' ' else ch }
+        .joinToString("")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    return cleaned.take(maxChars)
+}
+
+/** Deterministic PCM stall detector: no new decoded bytes for [timeoutNs] while playing. */
+internal class PcmStallWatchdog(private val timeoutNs: Long = 10_000_000_000L) {
+    private var lastDataAtNs = 0L
+    private var armed = false
+
+    fun arm(nowNs: Long) {
+        lastDataAtNs = nowNs
+        armed = true
+    }
+
+    fun onPcm(nowNs: Long) {
+        lastDataAtNs = nowNs
+        armed = true
+    }
+
+    fun reset() {
+        armed = false
+        lastDataAtNs = 0L
+    }
+
+    fun isStalled(nowNs: Long): Boolean = armed && nowNs - lastDataAtNs >= timeoutNs
+}
 
 /** Receives decoded PCM on the decoder worker thread. A tap never replaces the audio output. */
 internal fun interface PcmTap {
@@ -140,6 +266,8 @@ internal class DesktopAudioDeck internal constructor(
     private val tap: PcmTap? = null,
     private val sinkProvider: AudioSinkProvider = AudioSinkProvider { AutoAudioSink() },
     private val prepareTimeoutMs: Long = 20_000L,
+    private val clock: () -> Long = System::nanoTime,
+    private val stallTimeoutNs: Long = 10_000_000_000L,
 ) : MusicDeck {
     override val supportsCatalogStreams: Boolean = true
     override val supportsSeek: Boolean = true
@@ -151,27 +279,74 @@ internal class DesktopAudioDeck internal constructor(
     private var source: PreparedSource? = null
     private var sourceDurationMs: Long = 0L
     private var outputVolume: Float = 1f
+    private var wantPlaying = false
+    private val tempFiles: MutableSet<File> = Collections.synchronizedSet(LinkedHashSet<File>())
+    private val cleanup = ThreadPoolExecutor(
+        1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(),
+        object : ThreadFactory {
+            private var counter = 0
+            override fun newThread(r: Runnable): Thread =
+                Thread(r, "beygram-audio-cleanup-${++counter}").apply { isDaemon = true }
+        },
+    ).apply { allowCoreThreadTimeOut(true) }
     private val ffmpegFile: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { locateBundledFfmpeg() }
+
+    init {
+        openDecks.add(this)
+    }
+
+    /** Stops playback, kills the decoder process, deletes temp files and releases the executor. */
+    internal fun shutdown() {
+        deckGeneration.incrementAndGet()
+        val session: Session?
+        val src: PreparedSource?
+        synchronized(lock) {
+            wantPlaying = false
+            session = current
+            current = null
+            src = source
+            source = null
+        }
+        session?.let { quiet { it.requestStopFast() }; quiet { it.close() } }
+        src?.tempFile?.let { deleteTemp(it) }
+        tempFiles.toList().forEach { deleteTemp(it) }
+        quiet { cleanup.shutdownNow() }
+        openDecks.remove(this)
+    }
+
+    private fun trackTemp(file: File): File {
+        tempFiles.add(file)
+        return file
+    }
+
+    private fun deleteTemp(file: File) {
+        tempFiles.remove(file)
+        quiet { file.delete() }
+    }
 
     override suspend fun load(media: MusicMedia) {
         val gen = deckGeneration.incrementAndGet()
+        synchronized(lock) { wantPlaying = false }
         detachAndCloseAsync()
         var pendingSource: PreparedSource? = null
         var pendingSession: Session? = null
         try {
             val src = withContext(Dispatchers.IO) { prepareSource(media) }
             if (deckGeneration.get() != gen) {
-                src.tempFile?.let { quiet { it.delete() } }
+                src.tempFile?.let { deleteTemp(it) }
                 return
             }
             pendingSource = src
             val executable = withContext(Dispatchers.IO) { ffmpegFile }
             if (deckGeneration.get() != gen) {
-                src.tempFile?.let { quiet { it.delete() } }
+                src.tempFile?.let { deleteTemp(it) }
                 return
             }
             val created = withContext(Dispatchers.IO) {
-                Session(executable, src, tap, sinkProvider, initialVolume = synchronized(lock) { outputVolume })
+                Session(
+                    executable, src, tap, sinkProvider, initialVolume = synchronized(lock) { outputVolume },
+                    clock = clock, stallTimeoutNs = stallTimeoutNs,
+                )
             }
             pendingSession = created
             val adopted = synchronized(lock) {
@@ -212,10 +387,17 @@ internal class DesktopAudioDeck internal constructor(
         var previous: Session? = null
         val target: Session
         synchronized(lock) {
+            wantPlaying = true
             val existing = current ?: return
             if (existing.isEnded()) {
                 val src = source ?: return
-                val fresh = Session(ffmpegFile, src, tap, sinkProvider, initialVolume = outputVolume)
+                // A manual replay after the end is a new playback generation; the retired
+                // decoder is closed asynchronously so EDT is never blocked on process teardown.
+                deckGeneration.incrementAndGet()
+                val fresh = Session(
+                    ffmpegFile, src, tap, sinkProvider, initialVolume = outputVolume,
+                    clock = clock, stallTimeoutNs = stallTimeoutNs,
+                )
                 previous = existing
                 current = fresh
                 target = fresh
@@ -223,7 +405,7 @@ internal class DesktopAudioDeck internal constructor(
                 target = existing
             }
         }
-        previous?.close()
+        if (previous != null) closeSessionAsync(previous, null)
         target.resume()
     }
 
@@ -255,6 +437,8 @@ internal class DesktopAudioDeck internal constructor(
                     startPositionMs = target,
                     knownDurationMs = duration,
                     initialVolume = volume,
+                    clock = clock,
+                    stallTimeoutNs = stallTimeoutNs,
                 )
             }
             try {
@@ -267,7 +451,9 @@ internal class DesktopAudioDeck internal constructor(
             }
             created
         } catch (t: Throwable) {
-            synchronized(lock) { if (current === old && deckGeneration.get() == gen && wasPlaying) old.resume() }
+            synchronized(lock) {
+                if (current === old && deckGeneration.get() == gen && wantPlaying) old.resume()
+            }
             throw t
         }
         val adopted = synchronized(lock) {
@@ -283,7 +469,9 @@ internal class DesktopAudioDeck internal constructor(
             return false
         }
         closeSessionAsync(old, null)
-        if (wasPlaying) fresh.resume()
+        // A pause() that arrived while the seek was preparing must win over the stale wasPlaying.
+        val shouldPlay = synchronized(lock) { wantPlaying }
+        if (shouldPlay) fresh.resume()
         return true
     }
 
@@ -296,7 +484,10 @@ internal class DesktopAudioDeck internal constructor(
     }
 
     override fun pause() {
-        val session = synchronized(lock) { current } ?: return
+        val session = synchronized(lock) {
+            wantPlaying = false
+            current
+        } ?: return
         session.pause()
     }
 
@@ -307,6 +498,7 @@ internal class DesktopAudioDeck internal constructor(
 
     override fun clear() {
         deckGeneration.incrementAndGet()
+        synchronized(lock) { wantPlaying = false }
         detachAndCloseAsync()
     }
 
@@ -327,37 +519,44 @@ internal class DesktopAudioDeck internal constructor(
         if (session == null && src?.tempFile == null) return
         // Immediately silence output without blocking the UI/EDT thread, then join process/threads off-EDT.
         session?.requestStopFast()
-        thread(start = true, isDaemon = true, name = "beygram-audio-cleanup") {
+        val task = Runnable {
             quiet { session?.close() }
-            src?.tempFile?.let { quiet { it.delete() } }
+            src?.tempFile?.let { deleteTemp(it) }
+        }
+        try {
+            cleanup.execute(task)
+        } catch (_: Exception) {
+            task.run()
         }
     }
 
     private fun prepareSource(media: MusicMedia): PreparedSource = when (media) {
         MusicMedia.Demo -> {
-            val file = File.createTempFile("beygram-afterglow-", ".wav")
+            val file = trackTemp(File.createTempFile("beygram-afterglow-", ".wav"))
             try {
                 file.writeBytes(afterglowWav())
             } catch (t: Throwable) {
-                quiet { file.delete() }
+                deleteTemp(file)
                 throw t
             }
             PreparedSource(file.absolutePath, file, isStream = false, trackId = "demo:afterglow", urlHost = "local")
         }
         is MusicMedia.Local -> {
             val file = File(media.ref).absoluteFile
-            require(file.isFile) { "Audio file is not available" }
-            PreparedSource(file.path, null, isStream = false, trackId = "local:${file.name}", urlHost = "local")
+            require(file.isFile) { "Аудиофайл недоступен" }
+            // Never expose the local file name in diagnostics: a neutral path-derived id only.
+            val neutral = "local:" + (file.path.hashCode().toUInt().toString(16))
+            PreparedSource(file.path, null, isStream = false, trackId = neutral, urlHost = "local")
         }
         is MusicMedia.Stream -> {
             val uri = runCatching { URI(media.url) }.getOrNull()
             val scheme = uri?.scheme?.lowercase()
-            require(scheme == "http" || scheme == "https") { "Unsupported audio stream" }
+            require(scheme == "http" || scheme == "https") { "Неподдерживаемый аудиопоток" }
             val headers = media.headers.mapKeys { (name, _) ->
-                require(name.matches(Regex("[A-Za-z0-9-]+"))) { "Unsupported audio stream header" }
+                require(name.matches(Regex("[A-Za-z0-9-]+"))) { "Неподдерживаемый заголовок аудиопотока" }
                 name
             }.mapValues { (_, value) ->
-                require(value.none { it == '\r' || it == '\n' || it.code < 0x20 }) { "Unsupported audio stream header" }
+                require(value.none { it == '\r' || it == '\n' || it.code < 0x20 }) { "Неподдерживаемый заголовок аудиопотока" }
                 value
             }
             val safeHost = uri?.host.orEmpty().ifBlank { "unknown" }
@@ -368,6 +567,7 @@ internal class DesktopAudioDeck internal constructor(
                 headers = headers,
                 trackId = media.trackId.ifBlank { "stream" },
                 urlHost = safeHost,
+                previewOnly = media.previewOnly,
             )
         }
     }
@@ -379,6 +579,7 @@ internal class DesktopAudioDeck internal constructor(
         val headers: Map<String, String> = emptyMap(),
         val trackId: String = "",
         val urlHost: String = "",
+        val previewOnly: Boolean = false,
     )
 
     private class Session(
@@ -389,10 +590,13 @@ internal class DesktopAudioDeck internal constructor(
         private val startPositionMs: Long = 0L,
         private val knownDurationMs: Long = 0L,
         initialVolume: Float = 1f,
+        private val clock: () -> Long = System::nanoTime,
+        stallTimeoutNs: Long = 10_000_000_000L,
     ) {
         private val stateLock = ReentrantLock()
         private val stateChanged = stateLock.newCondition()
         private val gate = PlaybackGate()
+        private val watchdog = PcmStallWatchdog(stallTimeoutNs)
         private val preparedLatch = CountDownLatch(1)
         private val sink: AudioSink = sinkProvider.create()
         private val process: Process
@@ -419,60 +623,15 @@ internal class DesktopAudioDeck internal constructor(
         private val stderrTail = ArrayDeque<String>(14)
 
         init {
-            val command = buildList {
-                add(ffmpeg.absolutePath)
-                add("-hide_banner")
-                add("-nostdin")
-                add("-nostats")
-                add("-loglevel")
-                add("info")
-                if (source.isStream) {
-                    // Remote streams must never be able to read local files through a playlist.
-                    add("-protocol_whitelist")
-                    add("http,https,tcp,tls,crypto")
-                    // Resilient HTTP reconnects prevent ~10s CDN hiccups from causing silent early EOF.
-                    add("-reconnect")
-                    add("1")
-                    add("-reconnect_streamed")
-                    add("1")
-                    add("-reconnect_on_network_error")
-                    add("1")
-                    add("-reconnect_delay_max")
-                    add("2")
-                    add("-rw_timeout")
-                    add("15000000")
-                    val userAgent = source.headers.entries
-                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                    if (userAgent != null) {
-                        add("-user_agent")
-                        add(userAgent)
-                    }
-                    val extraHeaders = source.headers.filterNot { it.key.equals("User-Agent", ignoreCase = true) }
-                    if (extraHeaders.isNotEmpty()) {
-                        add("-headers")
-                        add(extraHeaders.entries.joinToString("\r\n") { "${it.key}: ${it.value}" } + "\r\n")
-                    }
-                }
-                if (startPositionMs > 0L) {
-                    // Input-side seek keeps remote streams from decoding everything before the target.
-                    add("-ss")
-                    add(formatSeconds(startPositionMs))
-                }
-                add("-i")
-                add(source.input)
-                add("-vn")
-                add("-sn")
-                add("-dn")
-                add("-f")
-                add("s16le")
-                add("-acodec")
-                add("pcm_s16le")
-                add("-ac")
-                add(DESKTOP_AUDIO_CHANNELS.toString())
-                add("-ar")
-                add(DESKTOP_AUDIO_SAMPLE_RATE.toString())
-                add("pipe:1")
-            }
+            val command = buildDesktopFfmpegArgs(
+                DesktopFfmpegInput(
+                    ffmpegPath = ffmpeg.absolutePath,
+                    input = source.input,
+                    isStream = source.isStream,
+                    headers = source.headers,
+                    startPositionMs = startPositionMs,
+                ),
+            )
             val startedProcess = ProcessBuilder(command).redirectErrorStream(false).start()
             process = startedProcess
             quiet { startedProcess.outputStream.close() }
@@ -483,7 +642,7 @@ internal class DesktopAudioDeck internal constructor(
 
         fun awaitPrepared(timeoutMs: Long) {
             val signalled = preparedLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            if (!signalled) throw IllegalStateException("Audio decoder did not start in time")
+            if (!signalled) throw IllegalStateException("Декодер аудио не запустился вовремя")
             stateLock.withLock {
                 // The input probe header (duration) is written before PCM; let the stderr thread
                 // catch up so the first snapshot after resume reports the real duration.
@@ -492,7 +651,7 @@ internal class DesktopAudioDeck internal constructor(
                     remaining = stateChanged.awaitNanos(remaining)
                 }
                 error?.let { throw IllegalStateException(it) }
-                check(prepared && !closed) { "Audio decoder did not start" }
+                check(prepared && !closed) { "Декодер аудио не запустился" }
             }
         }
 
@@ -512,14 +671,16 @@ internal class DesktopAudioDeck internal constructor(
                     failed = true
                 }
                 if (failed) {
-                    error = "Audio output failed"
+                    error = "Сбой аудиовыхода"
                     wantPlay = false
                     started = false
                     gate.reset()
+                    watchdog.reset()
                 } else {
                     wantPlay = true
                     started = false
                     gate.start()
+                    watchdog.arm(clock())
                 }
                 stateChanged.signalAll()
             }
@@ -531,6 +692,7 @@ internal class DesktopAudioDeck internal constructor(
                 wantPlay = false
                 started = false
                 gate.reset()
+                watchdog.reset()
                 quiet { sink.pause() }
                 stateChanged.signalAll()
             }
@@ -543,6 +705,7 @@ internal class DesktopAudioDeck internal constructor(
         fun snapshot(): DeckState = stateLock.withLock {
             if (closed) return DeckState(0, 0, false)
             error?.let { throw IllegalStateException(it) }
+            checkStall()
             val duration = durationMs
             val rawPosition = (startPositionMs + sink.positionMs()).coerceAtLeast(0L)
             val position = if (duration > 0) rawPosition.coerceAtMost(duration) else rawPosition
@@ -574,6 +737,21 @@ internal class DesktopAudioDeck internal constructor(
             }
         }
 
+        /** Mid-track stall: no new PCM for the watchdog window while playing → explicit early EOF. */
+        private fun checkStall() {
+            if (closed || ended || earlyEof || error != null) return
+            if (!wantPlay || !started) return
+            if (!watchdog.isStalled(clock())) return
+            earlyEof = true
+            wantPlay = false
+            started = false
+            gate.reset()
+            watchdog.reset()
+            endReason = "stall_watchdog"
+            stateChanged.signalAll()
+            quiet { process.destroy() }
+        }
+
         fun requestStopFast() {
             stateLock.withLock {
                 if (closed) return
@@ -581,6 +759,7 @@ internal class DesktopAudioDeck internal constructor(
                 wantPlay = false
                 started = false
                 gate.reset()
+                watchdog.reset()
                 stateChanged.signalAll()
             }
             preparedLatch.countDown()
@@ -624,7 +803,8 @@ internal class DesktopAudioDeck internal constructor(
                         val line = input.readLine() ?: break
                         stateLock.withLock {
                             if (stderrTail.size >= 12) stderrTail.removeFirst()
-                            stderrTail.addLast(line.take(200))
+                            // Never keep signed URLs or local paths in the diagnostic tail.
+                            stderrTail.addLast(sanitizeStderrTail(line, 200))
                         }
                         val match = DURATION_PATTERN.find(line)
                         if (match != null) {
@@ -637,7 +817,9 @@ internal class DesktopAudioDeck internal constructor(
                             stateLock.withLock {
                                 if (!closed) {
                                     probed = true
-                                    if (ms > 0 && durationMs <= 0L) durationMs = ms
+                                    // The decoder's own duration wins over catalog metadata (VBR MP3,
+                                    // 30s SNIP previews and HLS playlists report the real length here).
+                                    if (ms > 0) durationMs = ms
                                     stateChanged.signalAll()
                                 }
                             }
@@ -668,7 +850,7 @@ internal class DesktopAudioDeck internal constructor(
                 val first = reader.readChunk()
                 if (first == null) {
                     val code = waitForExit()
-                    if (!closed) fail(if (code == 0) "Audio decoder produced no audio" else "Audio decoder failed (exit $code)")
+                    if (!closed) fail(if (code == 0) "Декодер аудио не выдал звук" else "Декодер аудио завершился с ошибкой (код $code)")
                     return
                 }
                 stateLock.withLock {
@@ -701,6 +883,7 @@ internal class DesktopAudioDeck internal constructor(
                         if (error != null) return
                         bytesRead += chunk.size
                         started = true
+                        watchdog.onPcm(clock())
                     }
                     deliverTap(chunk)
                     val output = applyGain(chunk, volume)
@@ -708,7 +891,7 @@ internal class DesktopAudioDeck internal constructor(
                 }
             } catch (t: Throwable) {
                 if (t is InterruptedException) Thread.currentThread().interrupt()
-                if (!closed) fail("Audio decoder failed")
+                if (!closed) fail("Сбой декодера аудио")
             }
         }
 
@@ -726,7 +909,7 @@ internal class DesktopAudioDeck internal constructor(
                 tail = stderrTail.joinToString(" | ")
             }
             if (code == 0) {
-                val isEarly = isEarlyStreamEof(actualPosMs, snapDuration)
+                val isEarly = isEarlyStreamEof(actualPosMs, snapDuration, previewOnly = sourceMeta.previewOnly)
                 val reason = if (isEarly) "early_eof" else "natural_eof"
                 logStreamEvent(reason, code, actualPosMs, snapDuration, snapBytes, tail)
                 stateLock.withLock {
@@ -743,7 +926,7 @@ internal class DesktopAudioDeck internal constructor(
                 }
             } else {
                 logStreamEvent("exit_error", code, actualPosMs, snapDuration, snapBytes, tail)
-                fail("Audio decoder failed (exit $code)")
+                fail("Декодер аудио завершился с ошибкой (код $code)")
             }
         }
 
@@ -755,10 +938,12 @@ internal class DesktopAudioDeck internal constructor(
             bytes: Long,
             tail: String,
         ) {
+            // Only sanitized diagnostics: no raw stderr (which may contain signed URLs or paths).
+            val safeTail = sanitizeStderrTail(tail)
             System.err.println(
                 "[BeyGramAudio] stream_event trackId=${sourceMeta.trackId} host=${sourceMeta.urlHost} " +
                     "bytesRead=$bytes exitCode=${exitCode ?: "n/a"} positionMs=$positionMs " +
-                    "durationMs=$durationMs reason=$reason stderrTail=\"${tail.replace('\n', ' ').take(400)}\"",
+                    "durationMs=$durationMs reason=$reason stderrTail=\"$safeTail\"",
             )
         }
 
@@ -875,20 +1060,33 @@ internal class DesktopAudioDeck internal constructor(
             var position = offset
             var remaining = length
             while (remaining > 0) {
+                var target: SourceDataLine? = null
+                var count = 0
                 lock.withLock {
                     while ((paused || line == null) && !closed) changed.await()
                     if (closed) return
                     val current = line ?: return
                     val available = current.available()
                     if (available <= 0) {
-                        changed.await(3, TimeUnit.MILLISECONDS)
-                        return@withLock
+                        // Short idle wait so the lock is released often and tick()/pause() stay responsive.
+                        changed.await(15, TimeUnit.MILLISECONDS)
+                    } else {
+                        target = current
+                        count = minOf(remaining, available)
                     }
-                    val count = minOf(remaining, available)
-                    current.write(bytes, position, count)
-                    position += count
-                    remaining -= count
                 }
+                val current = target
+                if (current == null || count <= 0) continue
+                // Blocking driver write happens outside the lock: a stalled audio driver can never
+                // freeze tick()/positionMs()/pause() on the UI thread.
+                try {
+                    current.write(bytes, position, count)
+                } catch (t: Throwable) {
+                    if (lock.withLock { closed }) return
+                    throw t
+                }
+                position += count
+                remaining -= count
             }
         }
 
@@ -964,13 +1162,18 @@ internal class DesktopAudioDeck internal constructor(
     }
 
     companion object {
-        private fun formatSeconds(ms: Long): String {
-            val whole = ms / 1000L
-            val millis = ms % 1000L
-            val seconds = (whole % 60L).toString().padStart(2, '0')
-            val minutes = ((whole / 60L) % 60L).toString().padStart(2, '0')
-            val hours = (whole / 3600L).toString().padStart(2, '0')
-            return "$hours:$minutes:$seconds.${millis.toString().padStart(3, '0')}"
+        private val openDecks: MutableSet<DesktopAudioDeck> =
+            Collections.synchronizedSet(LinkedHashSet<DesktopAudioDeck>())
+
+        init {
+            // JVM shutdown hook: kill any live decoder processes and remove temp WAV files.
+            runCatching {
+                Runtime.getRuntime().addShutdownHook(
+                    Thread({
+                        openDecks.toList().forEach { deck -> runCatching { deck.shutdown() } }
+                    }, "beygram-audio-shutdown"),
+                )
+            }
         }
 
         /** Applies the deck output gain to signed 16-bit little-endian stereo PCM without touching the tap. */

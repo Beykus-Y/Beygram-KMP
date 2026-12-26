@@ -29,7 +29,7 @@ fun StorageSettingsWorkspaceScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     scopeId: String = "default",
-    labels: UiStorageLabels = UiStorageLabels.English,
+    labels: UiStorageLabels = UiStorageLabels.Russian,
 ) {
     val scope = rememberCoroutineScope()
     val store = rememberPlatformStorageSettingsStore(scopeId)

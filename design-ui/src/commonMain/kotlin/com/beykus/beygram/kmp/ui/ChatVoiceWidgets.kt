@@ -33,17 +33,17 @@ internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
     val controls = LocalChatVoiceControls.current ?: return false
     if (ref?.allowed != true || ref.message == null) return false
     if (duration != null && duration > 120) {
-        Text("This build plays voice notes up to 2 minutes.", style = MaterialTheme.typography.bodySmall)
+        Text("Эта сборка воспроизводит голосовые сообщения до 2 минут.", style = MaterialTheme.typography.bodySmall)
         return true
     }
     val p = workspacePalette.current
     val state = controls.state.takeIf { ref == controls.active } ?: UiVoiceState()
     val actionLabel = when {
-        state.loading -> "Cancel voice loading"
-        state.playing -> "Pause voice note"
-        state.error -> "Retry voice note"
-        state.positionMs > 0L && state.positionMs < state.durationMs -> "Resume voice note"
-        else -> "Play voice note"
+        state.loading -> "Отменить загрузку голосового"
+        state.playing -> "Пауза голосового сообщения"
+        state.error -> "Повторить голосовое сообщение"
+        state.positionMs > 0L && state.positionMs < state.durationMs -> "Продолжить голосовое сообщение"
+        else -> "Воспроизвести голосовое сообщение"
     }
     val totalMs = when {
         state.durationMs > 0L -> state.durationMs
@@ -110,7 +110,7 @@ internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
         }
         if (state.error) {
             Text(
-                "Could not play this voice note.",
+                "Не удалось воспроизвести это голосовое сообщение.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
             )

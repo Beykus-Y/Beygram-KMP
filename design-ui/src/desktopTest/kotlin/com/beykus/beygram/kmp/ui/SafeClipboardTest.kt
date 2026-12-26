@@ -27,6 +27,23 @@ class SafeClipboardTest {
     }
 
     @Test
+    fun singleAttemptModeNeverSleepsAndReportsFailure() {
+        var attempts = 0
+        val ok = writeClipboardWithRetry(
+            maxAttempts = 1,
+            baseDelayMs = 45L,
+            sleep = { error("single-attempt clipboard write must not sleep") },
+            isRetryable = { it is IllegalStateException },
+            isSuppressed = { it is IllegalStateException || it is HeadlessException || it is SecurityException },
+        ) {
+            attempts++
+            throw IllegalStateException("cannot open system clipboard")
+        }
+        assertFalse(ok)
+        assertEquals(1, attempts)
+    }
+
+    @Test
     fun returnsFalseWithoutThrowingWhenAllRetriesFail() {
         var attempts = 0
         val delays = mutableListOf<Long>()

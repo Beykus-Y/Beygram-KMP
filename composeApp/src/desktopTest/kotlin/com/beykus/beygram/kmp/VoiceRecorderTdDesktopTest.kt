@@ -4,6 +4,7 @@ import com.beykus.beygram.kmp.voicerecorder.RecordedVoiceNote
 import com.beykus.beygram.kmp.voicerecorder.encodePcmToVoiceFile
 import com.beykus.beygram.kmp.voicerecorder.packTdLibWaveform
 import com.beykus.beygram.kmp.voicerecorder.peakAmplitude16Bit
+import com.beykus.beygram.kmp.voicerecorder.resolveVoiceFfmpegExecutable
 import com.beykus.beygram.kmp.voicerecorder.unpackTdLibWaveform
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.TdLibUnavailableException
@@ -21,12 +22,15 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
 import java.nio.file.Files
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 
@@ -115,6 +119,30 @@ class VoiceRecorderTdDesktopTest {
             val encoded = assertNotNull(encodePcmToVoiceFile(pcm, sampleRate, dir))
             assertTrue(encoded.file.isFile && encoded.file.length() > 0L)
             assertTrue(encoded.mimeType == "audio/ogg" || encoded.mimeType == "audio/wav")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopEncoderUsesBundledJaveFfmpegAndCleansTemporaryWav() {
+        val ffmpeg = assertNotNull(resolveVoiceFfmpegExecutable(), "Bundled JAVE FFmpeg executable must be available")
+        assertTrue(ffmpeg.isFile && ffmpeg.length() > 0L)
+
+        val sampleRate = 48_000
+        val pcm = ByteArray(sampleRate) // 0.5 s of silence is enough for the container check
+        val dir = Files.createTempDirectory("voice-encode-bundled").toFile()
+        try {
+            val encoded = assertNotNull(encodePcmToVoiceFile(pcm, sampleRate, dir))
+            assertEquals("audio/ogg", encoded.mimeType)
+            assertEquals("voice-note.ogg", encoded.file.name)
+            val sessionDirs = dir.listFiles()?.filter { it.isDirectory }.orEmpty()
+            assertEquals(1, sessionDirs.size)
+            assertEquals(listOf("voice-note.ogg"), sessionDirs.single().listFiles()?.map { it.name })
+            assertFalse(File(sessionDirs.single(), "voice-note.wav").exists())
+
+            assertNull(encodePcmToVoiceFile(ByteArray(0), sampleRate, dir))
+            assertEquals(1, dir.listFiles()?.count { it.isDirectory })
         } finally {
             dir.deleteRecursively()
         }

@@ -83,7 +83,7 @@ interface VoiceRecorderGateway {
         chatId: Long,
         voiceNote: RecordedVoiceNote,
         caption: String = "",
-    ): Result<Unit> = Result.failure(UnsupportedOperationException("Voice notes unavailable"))
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Голосовые сообщения недоступны"))
 }
 
 expect class PlatformAudioNoteRecorder {

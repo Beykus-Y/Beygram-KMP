@@ -19,7 +19,10 @@ class ChatMediaAppAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun opensPhotoAndRequestsVoiceOnlyAfterExplicitDownload(): Unit = with(compose) {
-        val gateway = AndroidMediaWorkspaceFixture()
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val tone = File(target.filesDir, "original-voice.ogg").readBytes()
+        check(tone.size > 100 && tone.copyOfRange(0, 4).contentEquals("OggS".encodeToByteArray()))
+        val gateway = AndroidMediaWorkspaceFixture(tone)
         setContent { App(gateway) }
         fun capture(name:String) {
             val instrument = InstrumentationRegistry.getInstrumentation()
@@ -31,23 +34,52 @@ class ChatMediaAppAndroidTest {
             } finally { screenshot.recycle() }
         }
         onNodeWithText("Fixture Media").performClick()
-        onNodeWithContentDescription("Photo preview").assertIsDisplayed()
-        onNodeWithText("Not available here").assertIsDisplayed()
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("chatTimeline").fetchSemanticsNodes().isNotEmpty()
+        }
+        // The real reverse-layout timeline can clip the earliest photo on a small
+        // display. Scroll using the stable message key, not guessed screen coordinates.
+        onNodeWithTag("chatTimeline").performScrollToKey(100L)
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("photoPreviewImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoPreviewImage", useUnmergedTree = true)
+            .assertIsDisplayed().assert(hasContentDescription("Фото"))
+        onNodeWithTag("chatTimeline").performScrollToKey(102L)
+        onNodeWithText("Недоступно здесь").assertIsDisplayed()
         runOnIdle { check(gateway.requests.containsAll(setOf(1,3))); check(2 !in gateway.requests && 4 !in gateway.requests && 5 !in gateway.requests) }
-        onNodeWithContentDescription("Photo preview").performClick()
-        onNodeWithContentDescription("Full photo").assertIsDisplayed()
+        onNodeWithTag("chatTimeline").performScrollToKey(100L)
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("photoPreviewImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoPreviewImage", useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("photoViewerImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoViewerImage", useUnmergedTree = true)
+            .assertIsDisplayed().assert(hasContentDescription("Фото"))
         runOnIdle { check(2 in gateway.requests) }
         capture("chat-media-viewer")
-        onNodeWithText("Close photo").performClick()
-        onNodeWithText("Download").performClick()
-        onNodeWithText("Downloading: 35%").assertIsDisplayed()
+        onNodeWithText("Закрыть фото").performClick()
+        onNodeWithTag("chatTimeline").performScrollToKey(101L)
+        onNodeWithText("Скачать").performClick()
+        onNodeWithText("Загрузка: 35%").assertIsDisplayed()
         capture("chat-media-progress")
-        runOnIdle { gateway.completeVoice() }
-        onNodeWithText("Downloaded to the app cache").assertIsDisplayed()
+        runOnIdle {
+            gateway.completeVoice()
+            check(gateway.cachedVoiceBytes()?.contentEquals(tone) == true)
+        }
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithText("Загружено в кэш приложения").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("chatTimeline").performScrollToKey(101L)
+        onNodeWithText("Загружено в кэш приложения").assertIsDisplayed()
+        onNodeWithText("Не удалось загрузить медиа.").assertDoesNotExist()
         runOnIdle { check(4 in gateway.requests && 5 !in gateway.requests) }
+        capture("chat-media-cached")
     }
 }
-private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
+private class AndroidMediaWorkspaceFixture(private val tone: ByteArray) : Telegram, ChatMediaGateway {
     private val picture:ByteArray = ByteArrayOutputStream().also { out ->
         val bitmap=Bitmap.createBitmap(80,60,Bitmap.Config.ARGB_8888)
         try { bitmap.eraseColor(android.graphics.Color.rgb(40,72,155)); bitmap.compress(Bitmap.CompressFormat.PNG,100,out) }
@@ -57,10 +89,12 @@ private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
     private val avatar = ref(1,ChatMediaKind.Avatar)
     private val full = ref(2,ChatMediaKind.Photo)
     private val thumbnail = ref(3,ChatMediaKind.Thumbnail)
-    private val voice = ref(4,ChatMediaKind.Voice)
+    private val voice = ChatMediaRef(42,4,ChatMediaKind.Voice,tone.size.toLong(),canDownload=true)
     private val protected = ref(5,ChatMediaKind.Document,false)
     val requests = mutableSetOf<Int>()
-    private val voiceState = MutableStateFlow<ChatMediaTransfer>(ChatMediaTransfer.Downloading(35,100))
+    private val voiceState = MutableStateFlow<ChatMediaTransfer>(
+        ChatMediaTransfer.Downloading((tone.size.toLong() * 35 + 99) / 100, tone.size.toLong())
+    )
 
     override val login = MutableStateFlow(LoginStep.Ready)
     override val changedChats = emptyFlow<Long>()
@@ -87,5 +121,6 @@ private class AndroidMediaWorkspaceFixture : Telegram, ChatMediaGateway {
             else -> flowOf(ChatMediaTransfer.Cached(picture))
         }
     }
-    fun completeVoice() { voiceState.value = ChatMediaTransfer.Cached(null) }
+    fun completeVoice() { voiceState.value = ChatMediaTransfer.Cached(null, tone.copyOf()) }
+    fun cachedVoiceBytes(): ByteArray? = (voiceState.value as? ChatMediaTransfer.Cached)?.voiceBytes
 }

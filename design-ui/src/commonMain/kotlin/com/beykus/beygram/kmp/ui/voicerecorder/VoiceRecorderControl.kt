@@ -78,7 +78,7 @@ fun VoiceRecorderBar(
     actions: UiVoiceRecorderActions,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.English,
+    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.Russian,
 ) {
     val p = workspacePalette.current
     Column(modifier = modifier.fillMaxWidth()) {
@@ -140,7 +140,7 @@ fun VoiceRecorderBar(
 @Composable
 fun VoiceRecordingDock(
     state: UiVoiceRecorderState,
-    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.English,
+    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.Russian,
     onDiscard: () -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
@@ -380,7 +380,7 @@ fun VoiceRecordingControlButton(
     active: Boolean,
     canceling: Boolean,
     enabled: Boolean,
-    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.English,
+    labels: UiVoiceRecorderLabels = UiVoiceRecorderLabels.Russian,
     onStart: () -> Unit,
     onAccessibleStart: () -> Unit,
     onCanceling: (Boolean) -> Unit,

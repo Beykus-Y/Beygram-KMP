@@ -50,14 +50,14 @@ class VoiceRecorderUiTest {
         // Accessible click starts and locks recording
         onNodeWithTag("voice_recording_control_button").performClick()
         onNodeWithText("0:05").assertIsDisplayed()
-        onNodeWithText("Send").assertIsDisplayed()
-        onNodeWithText("Cancel").assertIsDisplayed()
+        onNodeWithText("Отправить").assertIsDisplayed()
+        onNodeWithText("Отмена").assertIsDisplayed()
 
-        onNodeWithText("Send").performClick()
+        onNodeWithText("Отправить").performClick()
         runOnIdle { assertEquals(1, lockedSendCount) }
 
         onNodeWithTag("voice_recording_control_button").performClick()
-        onNodeWithText("Cancel").performClick()
+        onNodeWithText("Отмена").performClick()
         runOnIdle { assertEquals(1, lockedCancelCount) }
     }
 }

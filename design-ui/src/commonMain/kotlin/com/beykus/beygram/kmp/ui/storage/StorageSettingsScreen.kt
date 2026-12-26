@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.workspaceBar
+import com.beykus.beygram.kmp.ui.workspaceGeometry
+import com.beykus.beygram.kmp.ui.workspaceSurface
 import com.beykus.beygram.kmp.ui.workspacePalette
 
 private enum class ClearScope { Selected, All }
@@ -56,7 +58,7 @@ fun StorageSettingsScreen(
     state: UiStorageState,
     actions: UiStorageActions,
     modifier: Modifier = Modifier,
-    labels: UiStorageLabels = UiStorageLabels.English,
+    labels: UiStorageLabels = UiStorageLabels.Russian,
 ) {
     val p = workspacePalette.current
     var pendingClear by remember { mutableStateOf<ClearScope?>(null) }
@@ -338,7 +340,8 @@ private fun StorageClearCard(
 ) {
     val p = workspacePalette.current
     val selectedText = usage?.formattedSelected ?: "0 B"
-    val selectedHasData = (usage?.bytesByCategory?.values?.sum() ?: 0L) > 0L && selectedText != "0 B"
+    // Compare real byte counts, never the localized "0 B"/"0 Б" string.
+    val selectedHasData = (usage?.bytesByCategory?.values?.sum() ?: 0L) > 0L
     val filesBytes = usage?.filesBytes ?: 0L
 
     StorageCard {
@@ -395,11 +398,11 @@ private fun StorageChoiceRow(title: String, selected: Boolean, enabled: Boolean,
 @Composable
 private fun StorageCard(content: @Composable () -> Unit) {
     val p = workspacePalette.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = p.surface,
-        border = BorderStroke(1.dp, p.line),
+    Box(
+        modifier = Modifier.fillMaxWidth().workspaceSurface(
+            RoundedCornerShape(workspaceGeometry().cardRadius), p.surface,
+            outline = workspaceGeometry().classic, elevated = false,
+        ),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),

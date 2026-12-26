@@ -11,10 +11,12 @@ import io.xbot.tdlib.api.TdObject
 class StorageAndSessionsGateway internal constructor(
     databaseDirectory: String,
     send: suspend (TdFunction<out TdObject>) -> TdObject,
+    onStorageCleared: suspend () -> Unit = {},
 ) {
     val storage: StorageRepository = TdStorageRepository(
         transport = ClientStorageTransport(send),
         measureUploadBytes = { computeLocalUploadBytes(databaseDirectory) },
+        onStorageCleared = onStorageCleared,
     )
 
     val sessions: SessionsRepository = TdSessionsRepository(send)

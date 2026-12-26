@@ -15,10 +15,12 @@ import com.beykus.beygram.kmp.ui.sessions.ActiveSessionsScreen
 import com.beykus.beygram.kmp.ui.sessions.UiDeviceSession
 import com.beykus.beygram.kmp.ui.sessions.UiSessionDeviceKind
 import com.beykus.beygram.kmp.ui.sessions.UiSessionsActions
+import com.beykus.beygram.kmp.ui.sessions.UiSessionsLabels
 import com.beykus.beygram.kmp.ui.sessions.UiSessionsState
 import com.beykus.beygram.kmp.ui.storage.StorageSettingsScreen
 import com.beykus.beygram.kmp.ui.storage.UiStorageActions
 import com.beykus.beygram.kmp.ui.storage.UiStorageCategory
+import com.beykus.beygram.kmp.ui.storage.UiStorageLabels
 import com.beykus.beygram.kmp.ui.storage.UiStorageRetention
 import com.beykus.beygram.kmp.ui.storage.UiStorageSizeLimit
 import com.beykus.beygram.kmp.ui.storage.UiStorageState
@@ -56,8 +58,9 @@ class StorageAndSessionsUiTest {
             )
         )
 
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            BeyGramTheme {
+            BeyGramTheme(style = style) {
                 StorageSettingsScreen(
                     state = state,
                     actions = UiStorageActions(
@@ -67,11 +70,15 @@ class StorageAndSessionsUiTest {
                             state = state.copy(sizeLimit = it)
                         },
                     ),
+                    labels = UiStorageLabels.English,
                 )
             }
         }
 
-        onNodeWithText("3.3 MB").assertIsDisplayed()
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithText("3.3 MB").assertIsDisplayed()
+        }
         onNodeWithText("Photos").assertIsDisplayed()
         onNodeWithText("Stickers").assertIsDisplayed()
 
@@ -121,8 +128,9 @@ class StorageAndSessionsUiTest {
         var pickedTtl: Int? = null
         var confirmedDeviceId: Long? = null
 
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            BeyGramTheme {
+            BeyGramTheme(style = style) {
                 ActiveSessionsScreen(
                     state = state,
                     actions = UiSessionsActions(
@@ -146,11 +154,15 @@ class StorageAndSessionsUiTest {
                         },
                         onDismissTerminate = { state = state.copy(targetSession = null) },
                     ),
+                    labels = UiSessionsLabels.English,
                 )
             }
         }
 
-        onNodeWithText("ThinkPad X1").assertIsDisplayed()
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithText("ThinkPad X1").assertIsDisplayed()
+        }
         onNodeWithText("Pixel 9").performClick()
         onNodeWithText("198.51.100.12").assertIsDisplayed()
         onNodeWithText("Yes, it's me").performClick()

@@ -22,21 +22,28 @@ class LyricsRepository(
     private val mutex = Mutex()
     private val inFlight = mutableMapOf<String, CompletableDeferred<LyricsLoadState>>()
 
-    suspend fun load(track: LyricsTrack, forceRefresh: Boolean = false): LyricsLoadState {
-        val key = track.cacheKey
+    suspend fun load(track: LyricsTrack, forceRefresh: Boolean = false, allowExternalFallback: Boolean = false): LyricsLoadState {
+        // Never reuse an earlier external result or in-flight request after opt-in is absent.
+        // Version the key so older unrestricted cache entries cannot bypass the policy.
+        val externalAllowed = allowExternalFallback && track.externalLookupPublic
+        val key = policyKey(track, externalAllowed)
         if (!forceRefresh) {
             cache.get(key, now())?.let { return it.toLoadState() }
         }
-        return loadShared(key) { fetchAndCache(track, key) }
+        return loadShared(key) { fetchAndCache(track, key, externalAllowed) }
     }
 
     /** Removes a cached entry and lets the next call fetch it again. */
     fun invalidate(track: LyricsTrack) {
         cache.remove(track.cacheKey)
+        cache.remove(policyKey(track, false))
+        cache.remove(policyKey(track, true))
     }
 
-    private suspend fun fetchAndCache(track: LyricsTrack, key: String): LyricsLoadState {
-        val result = fetchWithFallback(track)
+    private fun policyKey(track: LyricsTrack, allowed: Boolean) = "lyrics-policy-v2:${if (allowed) "external" else "primary"}:${track.cacheKey}"
+
+    private suspend fun fetchAndCache(track: LyricsTrack, key: String, allowExternalFallback: Boolean): LyricsLoadState {
+        val result = fetchWithFallback(track, allowExternalFallback)
         when (result) {
             is LyricsFetchResult.Found -> {
                 cache.put(key, result, now())
@@ -50,11 +57,11 @@ class LyricsRepository(
         }
     }
 
-    private suspend fun fetchWithFallback(track: LyricsTrack): LyricsFetchResult {
+    private suspend fun fetchWithFallback(track: LyricsTrack, allowExternalFallback: Boolean): LyricsFetchResult {
         val primaryResult = primary?.let { provider ->
             runProvider(provider, track, primaryTimeoutMs)
         } ?: LyricsFetchResult.NotFound
-        if (primaryResult is LyricsFetchResult.Found) return primaryResult
+        if (primaryResult is LyricsFetchResult.Found || !allowExternalFallback) return primaryResult
 
         val fallbackResult = fallback?.let { provider ->
             runProvider(provider, track, fallbackTimeoutMs)

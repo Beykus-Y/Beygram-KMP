@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,9 @@ data class UiStickerLabels(
     }
 }
 
+/** False while the chat is hidden under the Music screen: stickers pause instead of animating off-screen. */
+val LocalChatPlaybackActiveUi = staticCompositionLocalOf { true }
+
 /**
  * Isolated Composable for rendering sticker messages without a bubble background:
  * - `.webp`: static or animated WebP
@@ -74,11 +78,12 @@ fun StickerMessageBubble(
     maxSize: Dp = 160.dp,
     playing: Boolean = true,
     predecoded: DecodedSticker? = null,
-    labels: UiStickerLabels = UiStickerLabels.English,
+    labels: UiStickerLabels = UiStickerLabels.Russian,
     onClick: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
+    val chatPlaybackActive = LocalChatPlaybackActiveUi.current
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
     val boxSize = remember(sticker.width, sticker.height, maxSize) {
@@ -154,13 +159,13 @@ fun StickerMessageBubble(
         when (val resolved = resolvedDecoded) {
             is DecodedSticker.LottieTgs -> TgsLottieCanvas(
                 animation = resolved.animation,
-                playing = playing,
+                playing = playing && chatPlaybackActive,
                 modifier = Modifier.fillMaxSize(),
             )
             is DecodedSticker.AnimatedFrames -> AnimatedWebpFrames(
                 frames = resolved.frames,
                 durationsMs = resolved.durationsMs,
-                playing = playing,
+                playing = playing && chatPlaybackActive,
                 modifier = Modifier.fillMaxSize(),
             )
             is DecodedSticker.StaticImage -> Image(
@@ -239,17 +244,15 @@ private fun TgsLottieCanvas(
     var currentFrame by remember(animation) { mutableStateOf(animation.inPoint) }
 
     LaunchedEffect(animation, playing) {
-        if (!playing) {
-            currentFrame = animation.inPoint
-            return@LaunchedEffect
-        }
+        if (!playing) return@LaunchedEffect
         var startNanos = -1L
         val total = animation.totalFrames
         val durationNanos = (animation.durationMs * 1_000_000L).coerceAtLeast(16_000_000L)
+        val resumeOffset = ((currentFrame - animation.inPoint) / total * durationNanos).toLong()
         while (true) {
             withFrameNanos { frameNanos ->
                 if (startNanos < 0L) startNanos = frameNanos
-                val elapsed = (frameNanos - startNanos) % durationNanos
+                val elapsed = (frameNanos - startNanos + resumeOffset) % durationNanos
                 val progress = elapsed.toFloat() / durationNanos.toFloat()
                 currentFrame = animation.inPoint + progress * total
             }
@@ -271,10 +274,7 @@ private fun AnimatedWebpFrames(
     if (frames.isEmpty()) return
     var index by remember(frames) { mutableIntStateOf(0) }
     LaunchedEffect(frames, playing) {
-        if (!playing || frames.size <= 1) {
-            index = 0
-            return@LaunchedEffect
-        }
+        if (!playing || frames.size <= 1) return@LaunchedEffect
         while (true) {
             val wait = durationsMs.getOrElse(index) { 40 }.coerceIn(16, 1000).toLong()
             delay(wait)

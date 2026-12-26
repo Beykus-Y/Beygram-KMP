@@ -2,24 +2,39 @@ package com.beykus.beygram.kmp.proxy.mihomo
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.beykus.beygram.kmp.proxy.IosProfileFiles
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import platform.Foundation.NSApplicationSupportDirectory
-import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDefaults
-import platform.Foundation.NSURL
+import kotlin.random.Random
 
-@Suppress("unused")
-private const val IOS_APP_SUPPORT = NSApplicationSupportDirectory
+private fun iosRandomToken(): String {
+    val alphabet = "0123456789abcdef"
+    return buildString(32) {
+        repeat(32) { append(alphabet[Random.nextInt(alphabet.length)]) }
+    }
+}
 
 /**
- * iOS has no mihomo core. This safe stub keeps the KMP framework buildable;
- * it stores the profile text and reports that the core is unavailable.
+ * iOS has no mihomo core. This safe stub keeps the KMP framework buildable.
+ * The profile lives in Application Support (excluded from backup, file-protected), never in NSUserDefaults;
+ * start/ping/select honestly report that the core is unavailable.
+ * Needs an iOS compile check on macOS.
  */
 private class IosMihomoCore : MihomoCoreController {
     private val prefs get() = NSUserDefaults.standardUserDefaults
-    override val endpoint = LocalSocksEndpoint()
+    private val profilePath: String by lazy {
+        val dir = IosProfileFiles.directoryPath()
+        "$dir/profile.yaml"
+    }
+    private val localEndpoint = LocalSocksEndpoint(
+        "127.0.0.1",
+        MIHOMO_DEFAULT_SOCKS_PORT,
+        iosRandomToken(),
+        iosRandomToken(),
+    )
+    override val endpoint = localEndpoint
     private val _state = MutableStateFlow(MihomoRuntimeState(socksPort = MIHOMO_DEFAULT_SOCKS_PORT))
     override val state: StateFlow<MihomoRuntimeState> = _state.asStateFlow()
     private val _logs = MutableStateFlow<List<String>>(emptyList())
@@ -29,19 +44,36 @@ private class IosMihomoCore : MihomoCoreController {
     private val _selectedNode = MutableStateFlow<String?>(prefs.stringForKey(KEY_SELECTED)?.takeIf { it.isNotBlank() })
     override val selectedNode: StateFlow<String?> = _selectedNode.asStateFlow()
 
-    override suspend fun loadProfile(): String? = prefs.stringForKey(KEY_PROFILE)?.takeIf { it.isNotBlank() }
+    init {
+        // Migrate a profile left in NSUserDefaults by older builds into the protected file.
+        val legacy = runCatching { prefs.stringForKey(KEY_LEGACY_PROFILE) }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (legacy != null) {
+            runCatching { IosProfileFiles.writeText(profilePath, legacy) }
+            prefs.removeObjectForKey(KEY_LEGACY_PROFILE)
+        }
+        val profile = runCatching { IosProfileFiles.readText(profilePath) }.getOrNull()
+        if (profile != null) {
+            _nodes.value = parseProfileNodes(profile, _selectedNode.value)
+        }
+    }
+
+    override suspend fun loadProfile(): String? =
+        runCatching { IosProfileFiles.readText(profilePath) }.getOrNull()?.takeIf { it.isNotBlank() }
 
     override suspend fun saveProfile(yaml: String): Result<Unit> = runCatching {
         val normalized = MihomoProfileNormalizer(endpoint).normalize(yaml).yaml
-        prefs.setObject(normalized, forKey = KEY_PROFILE)
+        if (!IosProfileFiles.writeText(profilePath, normalized)) {
+            error("Не удалось сохранить профиль mihomo")
+        }
         val selected = _selectedNode.value?.takeIf { name -> parseProfileNodes(normalized, name).any { it.name == name } }
         _selectedNode.value = selected
+        if (selected != null) prefs.setObject(selected, forKey = KEY_SELECTED) else prefs.removeObjectForKey(KEY_SELECTED)
         _nodes.value = parseProfileNodes(normalized, selected)
         Unit
     }
 
     override suspend fun start(): Result<Unit> {
-        val error = IllegalStateException("Mihomo core is not available on iOS")
+        val error = IllegalStateException("Ядро mihomo недоступно на iOS")
         _state.value = MihomoRuntimeState(MihomoStatus.Failed, error.message, MIHOMO_DEFAULT_SOCKS_PORT)
         return Result.failure(error)
     }
@@ -52,20 +84,18 @@ private class IosMihomoCore : MihomoCoreController {
     }
 
     override suspend fun selectNode(name: String): Result<Unit> {
-        _selectedNode.value = name
-        prefs.setObject(name, forKey = KEY_SELECTED)
-        _nodes.value = _nodes.value.map { it.copy(selected = it.name == name) }
-        return Result.success(Unit)
+        // The stub has no running core, so selecting a node cannot succeed.
+        return Result.failure(IllegalStateException("Ядро mihomo недоступно на iOS"))
     }
 
     override suspend fun pingNode(name: String): Result<Long> =
-        Result.failure(IllegalStateException("Mihomo core is not available on iOS"))
+        Result.failure(IllegalStateException("Ядро mihomo недоступно на iOS"))
 
     override fun close() = Unit
 
     private companion object {
-        const val KEY_PROFILE = "beygram.kmp.mihomo.profile"
         const val KEY_SELECTED = "beygram.kmp.mihomo.selected"
+        const val KEY_LEGACY_PROFILE = "beygram.kmp.mihomo.profile"
     }
 }
 
@@ -91,16 +121,3 @@ private object IosMihomoRuntime {
 
 @Composable
 actual fun rememberMihomoController(): MihomoController = remember { MihomoController() }
-
-@Suppress("unused")
-private fun applicationSupportDirectory(): String {
-    val manager = NSFileManager.defaultManager
-    val url: NSURL? = manager.URLForDirectory(
-        NSApplicationSupportDirectory,
-        domain = platform.Foundation.NSUserDomainMask,
-        appropriateForURL = null,
-        create = true,
-        error = null,
-    )
-    return url?.path.orEmpty()
-}

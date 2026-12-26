@@ -15,9 +15,9 @@ import kotlinx.coroutines.launch
 class SessionsController(
     private val repository: SessionsRepository,
     private val scope: CoroutineScope,
-    private val unknownDeviceLabel: String = "Unknown device",
-    private val timeoutActionLabel: String = "Request timed out. Refreshing sessions…",
-    private val timeoutLoadLabel: String = "Could not load sessions in time",
+    private val unknownDeviceLabel: String = "Неизвестное устройство",
+    private val timeoutActionLabel: String = "Запрос не отвечает. Обновляем сеансы…",
+    private val timeoutLoadLabel: String = "Не удалось загрузить сеансы вовремя",
 ) {
     var sessions by mutableStateOf<List<DeviceSession>>(emptyList())
         private set
@@ -169,7 +169,7 @@ class SessionsController(
                         reconcileDialogs()
                     },
                     onFailure = { err ->
-                        error = err.message?.takeIf { it.isNotBlank() } ?: "Could not load sessions"
+                        error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось загрузить сеансы"
                     },
                 )
 
@@ -178,7 +178,7 @@ class SessionsController(
         } catch (c: CancellationException) {
             throw c
         } catch (err: Throwable) {
-            error = err.message?.takeIf { it.isNotBlank() } ?: "Could not load sessions"
+            error = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось загрузить сеансы"
         } finally {
             loading = false
         }
@@ -198,7 +198,7 @@ class SessionsController(
                     is SessionAwait.Completed -> request.result.fold(
                         onSuccess = { onDone() },
                         onFailure = { err ->
-                            onError(err.message?.takeIf { it.isNotBlank() } ?: "Action failed")
+                            onError(err.message?.takeIf { it.isNotBlank() } ?: "Не удалось выполнить действие")
                         },
                     )
 
@@ -207,7 +207,7 @@ class SessionsController(
             } catch (c: CancellationException) {
                 throw c
             } catch (err: Throwable) {
-                onError(err.message?.takeIf { it.isNotBlank() } ?: "Action failed")
+                onError(err.message?.takeIf { it.isNotBlank() } ?: "Не удалось выполнить действие")
             } finally {
                 busy = false
             }

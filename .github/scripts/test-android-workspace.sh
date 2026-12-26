@@ -18,6 +18,9 @@ grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 
+# Stage the original synthetic Ogg Opus bytes once, for both the media cache
+# fixture and the real Android App/MediaPlayer playback route.
+base64 -d composeApp/src/desktopTest/resources/chat-voice.ogg.b64 | adb shell -T run-as com.beykus.beygram.kmp.sandbox sh -c '"cat > files/original-voice.ogg"'
 test_class=com.beykus.beygram.kmp.android.ChatMediaAppAndroidTest
 test_method=opensPhotoAndRequestsVoiceOnlyAfterExplicitDownload
 adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
@@ -26,13 +29,11 @@ grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 mkdir -p build/chat-media-proof
-for frame in chat-media-viewer chat-media-progress; do
+for frame in chat-media-viewer chat-media-progress chat-media-cached; do
     adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
     test -s "build/chat-media-proof/$frame.png"
 done
 
-# Feed the same original, synthetic Ogg Opus bytes to the real Android App/MediaPlayer route.
-base64 -d composeApp/src/desktopTest/resources/chat-voice.ogg.b64 | adb shell -T run-as com.beykus.beygram.kmp.sandbox sh -c '"cat > files/original-voice.ogg"'
 test_class=com.beykus.beygram.kmp.android.ChatVoiceNativeAndroidTest
 test_method=playRealOggVoicePauseResumeAndLeaveChat
 adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
@@ -42,3 +43,14 @@ grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 adb exec-out run-as com.beykus.beygram.kmp.sandbox cat files/chat-media-voice.png > build/chat-media-proof/chat-media-voice.png
 test -s build/chat-media-proof/chat-media-voice.png
+
+# Test the real Android notification manager under a synthetic identity hold.
+# This grant is scoped to the disposable sandbox package only.
+adb shell pm grant com.beykus.beygram.kmp.sandbox android.permission.POST_NOTIFICATIONS
+test_class=com.beykus.beygram.kmp.android.NotificationIdentityHoldAndroidTest
+test_method=withdrawsNativeNotificationWithoutResettingSameIdentityAlertHistory
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"

@@ -19,11 +19,11 @@ fun main(args: Array<String>) {
     require(token == null || (smoke && report != null && token.matches(Regex("[0-9a-f]{32}"))))
     val dir = if (smoke) Files.createTempDirectory("beygram-kmp-smoke") else
         try { WindowsSession.resolveDefault() } catch (e: Exception) {
-            javax.swing.JOptionPane.showMessageDialog(null, e.message ?: "Cannot safely open the TDLib folder.", "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
+            javax.swing.JOptionPane.showMessageDialog(null, e.message ?: "Не удалось безопасно открыть папку TDLib.", "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
             return
         }
     val lease = if (smoke) null else try { WindowsSession.lock(dir) } catch (e: Exception) {
-        javax.swing.JOptionPane.showMessageDialog(null, "The session is in use or inaccessible. No data was changed.", "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
+        javax.swing.JOptionPane.showMessageDialog(null, "Сессия уже используется или недоступна. Данные не изменены.", "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
         return
     }
     try { runBeyGramWindow(dir,smoke,report,token) }
@@ -38,11 +38,15 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
         application(exitProcessOnExit = false) {
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
                 val shellScope = rememberCoroutineScope()
+                var lightChrome by remember { mutableStateOf(false) }
+                val documents = remember { DesktopDocuments { window } }
+                LaunchedEffect(lightChrome, window) { WindowsShell.decorate(window, lightChrome) }
                 CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides !smoke) {
                     App(
                         gateway = gateway,
-                        documentChooser = if (smoke) null else DesktopDocuments,
+                        documentChooser = if (smoke) null else documents,
                         appearanceStore = appearance,
+                        onLightChrome = { light, _ -> lightChrome = light },
                         enableNotifications = !smoke,
                         onOpenWindow = {
                             window.isVisible = true
@@ -61,14 +65,15 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
                     println("BeyGram window visible; native TDLib version=" + version)
                     exitApplication()
                 }
-                DisposableEffect(window) {
-                    WindowsShell.decorate(window)
-                    onDispose {}
-                }
             }
         }
     } finally {
-        runBlocking { withTimeout(15_000) { gateway.shutdown() } }
+        // Shutdown must never throw TimeoutCancellationException out of finally.
+        runCatching {
+            runBlocking { withTimeout(15_000) { gateway.shutdown() } }
+        }
+        // The desktop mihomo process must not outlive the window, even if TDLib shutdown times out.
+        runCatching { com.beykus.beygram.kmp.proxy.mihomo.DesktopMihomoRuntime.shutdown() }
     }
     if (report != null) {
         Files.writeString(Path.of(report), "window-visible; TDLib=" + checkNotNull(verifiedVersion))

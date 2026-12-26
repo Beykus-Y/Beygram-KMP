@@ -113,7 +113,7 @@ class ProxyFeatureTest {
         assertEquals("VMess Node", list[3]["name"])
 
         val base64 = com.beykus.beygram.kmp.proxy.mihomo.MihomoBase64.encode(listOf(ss, trojan).joinToString("\n"))
-        val normalized = MihomoProfileNormalizer(LocalSocksEndpoint()).normalize(base64)
+        val normalized = MihomoProfileNormalizer(LocalSocksEndpoint("127.0.0.1", 17891, "user", "pass")).normalize(base64)
         assertEquals(2, normalized.proxyCount)
         assertTrue(normalized.yaml.contains("socks-port: 17891"))
         val parsed = MiniYaml.parse(normalized.yaml) as Map<*, *>

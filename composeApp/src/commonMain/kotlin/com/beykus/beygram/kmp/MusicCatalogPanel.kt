@@ -40,7 +40,8 @@ private fun MusicProviderTab(
     onClick: () -> Unit,
 ) {
     val p = workspaceColors()
-    val shape = RoundedCornerShape(16.dp)
+    val geometry = com.beykus.beygram.kmp.ui.workspaceGeometry()
+    val shape = RoundedCornerShape(if (geometry.classic) 8.dp else geometry.buttonRadius)
     val background = if (selected) accent else p.soft
     val content = if (selected) selectedContent else p.text
     Box(

@@ -90,11 +90,11 @@ class TdProxyGateway internal constructor(
 
     private fun ProxyServer.toTdProxy(): Proxy {
         val host = server.trim()
-        require(host.isNotEmpty()) { "Proxy server is empty" }
-        require(port in 1..65_535) { "Proxy port is out of range" }
+        require(host.isNotEmpty()) { "Сервер прокси не указан" }
+        require(port in 1..65_535) { "Порт прокси вне допустимого диапазона" }
         val type: ProxyType = when (kind) {
             ProxyKind.Mtproto -> {
-                require(secret.isNotBlank()) { "MTProto secret is empty" }
+                require(secret.isNotBlank()) { "Секрет MTProto не указан" }
                 ProxyTypeMtproto(secret.trim())
             }
             ProxyKind.Socks5 -> ProxyTypeSocks5(username.trim(), password)

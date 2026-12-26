@@ -118,6 +118,22 @@ internal class ChatListProjection {
         return changes
     }
 
+    /** Primitive binary search with common Kotlin operations (Native has no JVM array overload). */
+    private fun LongArray.containsSortedId(id: Long): Boolean {
+        var low = 0
+        var high = lastIndex
+        while (low <= high) {
+            val mid = low + (high - low) / 2
+            val candidate = this[mid]
+            when {
+                candidate < id -> low = mid + 1
+                candidate > id -> high = mid - 1
+                else -> return true
+            }
+        }
+        return false
+    }
+
     private fun spliceRows(
         previous: List<FolderChatItem>,
         changedIds: LongArray,
@@ -128,7 +144,7 @@ internal class ChatListProjection {
         val merged = ArrayList<FolderChatItem>(previous.size + incoming.size)
         var next = 0
         for (row in previous) {
-            if (changedIds.binarySearch(row.id) >= 0) continue
+            if (changedIds.containsSortedId(row.id)) continue
             while (next < incoming.size && order.compare(incoming[next], row) < 0) merged.add(incoming[next++])
             merged.add(row)
         }

@@ -22,7 +22,6 @@ import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
-import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
@@ -55,6 +54,7 @@ import com.beykus.beygram.kmp.music.SoundCloudClient
 import com.beykus.beygram.kmp.music.SoundCloudPlaylist
 import com.beykus.beygram.kmp.music.SoundCloudTrack
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -66,6 +66,50 @@ private fun Lookup<*>.soundCloudDescription(): String = when (this) {
     is Lookup.Retry -> "SoundCloud временно недоступен. Попробуйте позже."
     is Lookup.Invalid -> "SoundCloud вернул неподдерживаемый ответ."
     is Lookup.Found -> ""
+}
+
+/**
+ * Builds the SoundCloud play queue. Every row (including the current one) keeps a non-null
+ * [QueueTrack.resolve] so reconnect (`forceFresh = true`) fetches a fresh signed CDN URL and the
+ * stream carries the SoundCloud track id (never the generic "stream").
+ */
+internal fun buildSoundCloudQueue(
+    source: List<SoundCloudTrack>,
+    currentTrackId: String,
+    start: Int,
+    stream: com.beykus.beygram.kmp.music.PlaybackStream,
+    resolve: suspend (String) -> com.beykus.beygram.kmp.music.PlaybackStream?,
+): List<QueueTrack> = source.mapIndexed { index, item ->
+    val isCurrent = item.id == currentTrackId && index == start
+    val baseArtist = item.artist.ifBlank { "SoundCloud" }
+    QueueTrack(
+        key = "soundcloud:${item.id}:$index",
+        catalogProvider = com.beykus.beygram.kmp.music.Provider.SOUNDCLOUD,
+        catalogVisibility = item.visibility,
+        title = item.title,
+        artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
+        media = if (isCurrent) {
+            MusicMedia.Stream(
+                stream.url, stream.isHls, stream.headers,
+                trackId = item.id, previewOnly = stream.previewOnly,
+            )
+        } else null,
+        artworkUrl = item.artworkUrl,
+        durationMs = item.durationMs,
+        bgMixEligible = false,
+        previewOnly = isCurrent && stream.previewOnly,
+        resolve = {
+            val next = resolve(item.id)
+            if (next != null) {
+                MusicMedia.Stream(
+                    next.url, next.isHls, next.headers,
+                    trackId = item.id, previewOnly = next.previewOnly,
+                )
+            } else {
+                null
+            }
+        },
+    )
 }
 
 private fun soundCloudDuration(ms: Long?): String {
@@ -82,9 +126,13 @@ private fun soundCloudDuration(ms: Long?): String {
 }
 
 @Composable
-internal fun SoundCloudPanel(session: MusicSession) {
-    val transport = remember { newMusicHttpEngine()?.let(::MusicTransport) }
-    DisposableEffect(transport) { onDispose { transport?.close() } }
+internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTransport? = null) {
+    val runtimeTransport = LocalMusicRuntime.current?.transport
+    val ownedTransport = remember(transportOverride, runtimeTransport) {
+        if (transportOverride == null && runtimeTransport == null) newMusicHttpEngine()?.let(::MusicTransport) else null
+    }
+    val transport = transportOverride ?: runtimeTransport ?: ownedTransport
+    DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
     if (transport == null) {
         Text("SoundCloud недоступен на этой платформе: нет HTTP-движка.")
         return
@@ -115,28 +163,9 @@ internal fun SoundCloudPanel(session: MusicSession) {
                         val stream = result.value
                         val source = queueSource.ifEmpty { listOf(track) }
                         val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                        val queue = source.mapIndexed { index, item ->
-                            val isCurrent = item.id == track.id && index == start
-                            val baseArtist = item.artist.ifBlank { "SoundCloud" }
-                            QueueTrack(
-                                key = "soundcloud:${item.id}:$index",
-                                title = item.title,
-                                artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
-                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, stream.headers) else null,
-                                artworkUrl = item.artworkUrl,
-                                durationMs = item.durationMs,
-                                bgMixEligible = false,
-                                resolve = if (isCurrent) null else {
-                                    {
-                                        val next = withTimeout(30_000) { client.resolveStream(item.id) }
-                                        if (next is Lookup.Found) {
-                                            MusicMedia.Stream(next.value.url, next.value.isHls, next.value.headers)
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                },
-                            )
+                        val queue = buildSoundCloudQueue(source, track.id, start, stream) { id ->
+                            val next = withTimeout(30_000) { client.resolveStream(id) }
+                            if (next is Lookup.Found) next.value else null
                         }
                         session.playQueue(queue, start)
                     }
@@ -214,7 +243,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        ProviderWorkspaceCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -247,12 +276,8 @@ internal fun SoundCloudPanel(session: MusicSession) {
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -268,7 +293,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { if (!busy && resolvingId == null && query.isNotBlank()) doSearch() }),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("soundCloudQuery")
@@ -302,12 +327,8 @@ internal fun SoundCloudPanel(session: MusicSession) {
 
         val playlist = openedPlaylist
         if (playlist != null) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
@@ -369,12 +390,8 @@ internal fun SoundCloudPanel(session: MusicSession) {
                     letterSpacing = 0.8.sp,
                     modifier = Modifier.padding(horizontal = 6.dp),
                 )
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colors.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+                ProviderWorkspaceCard(
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(vertical = 4.dp)) {
                         playlists.forEachIndexed { index, item ->
@@ -412,7 +429,7 @@ internal fun SoundCloudPanel(session: MusicSession) {
                                             listOfNotNull(
                                                 item.artist.takeIf { it.isNotBlank() },
                                                 "${item.trackCount} треков",
-                                                if (item.isAlbum) "album" else null,
+                                                if (item.isAlbum) "альбом" else null,
                                             ).joinToString(" · "),
                                             style = MaterialTheme.typography.caption,
                                             color = p.text.copy(alpha = 0.7f),
@@ -465,12 +482,8 @@ private fun SoundCloudTrackCard(
             letterSpacing = 0.8.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             if (tracks.isEmpty()) {
                 Text(
@@ -548,16 +561,16 @@ private fun SoundCloudTrackRow(
             )
             val duration = soundCloudDuration(track.durationMs)
             if (duration.isNotBlank()) {
-                Text(duration, style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.55f))
+                Text(duration, style = MaterialTheme.typography.caption, color = p.muted)
             }
         }
         if (canPlay) {
             if (track.playable) {
                 TextButton(enabled = !busy && !resolving, onClick = onPlay) {
-                    Text(if (resolving) "Загрузка…" else "Play", color = p.accentInk, fontWeight = FontWeight.SemiBold)
+                    Text(if (resolving) "Загрузка…" else "Слушать", color = p.accentInk, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                Text("Недоступно", style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.55f))
+                Text("Недоступно", style = MaterialTheme.typography.caption, color = p.muted)
             }
         }
     }

@@ -25,6 +25,8 @@ class YandexLyricsProvider(
     private val token: suspend () -> String?,
     private val signKey: () -> String,
     private val clock: () -> Long = { platformTimeMillis() },
+    /** Optional token refresh hook: returns a new access token or null when refresh failed. */
+    private val refreshToken: (suspend () -> String?)? = null,
 ) : LyricsProvider {
     override suspend fun fetch(track: LyricsTrack): LyricsFetchResult {
         if (track.provider != Provider.YANDEX) return LyricsFetchResult.NotFound
@@ -35,15 +37,37 @@ class YandexLyricsProvider(
         }
         val key = signKey()
         if (key.isBlank()) return LyricsFetchResult.NotFound
-        val auth = token()?.takeIf { it.isNotBlank() } ?: return LyricsFetchResult.NotFound
-
-        val synced = fetchFormat(trackId, auth, key, FORMAT_LRC, track)
-        if (!synced.fallback) return synced.result
-        val text = fetchFormat(trackId, auth, key, FORMAT_TEXT, track)
-        return if (text.result is LyricsFetchResult.NotFound) synced.result else text.result
+        var auth = token()?.takeIf { it.isNotBlank() } ?: return LyricsFetchResult.NotFound
+        var refreshed = false
+        while (true) {
+            val result = fetchBoth(trackId, auth, key, track)
+            if (result.unauthorized && !refreshed && refreshToken != null) {
+                refreshed = true
+                val fresh = refreshToken?.invoke()?.takeIf { it.isNotBlank() }
+                if (fresh != null) {
+                    auth = fresh
+                    continue
+                }
+            }
+            return result.result
+        }
     }
 
-    private data class Attempt(val result: LyricsFetchResult, val fallback: Boolean)
+    private data class Attempt(
+        val result: LyricsFetchResult,
+        val fallback: Boolean,
+        val unauthorized: Boolean = false,
+    )
+    private data class Fetched(val result: LyricsFetchResult, val unauthorized: Boolean = false)
+
+    private suspend fun fetchBoth(trackId: String, auth: String, key: String, track: LyricsTrack): Fetched {
+        val synced = fetchFormat(trackId, auth, key, FORMAT_LRC, track)
+        if (synced.unauthorized) return Fetched(LyricsFetchResult.Error(retryable = false), unauthorized = true)
+        if (!synced.fallback) return Fetched(synced.result)
+        val text = fetchFormat(trackId, auth, key, FORMAT_TEXT, track)
+        if (text.unauthorized) return Fetched(LyricsFetchResult.Error(retryable = false), unauthorized = true)
+        return Fetched(if (text.result is LyricsFetchResult.NotFound) synced.result else text.result)
+    }
 
     private suspend fun fetchFormat(
         trackId: String,
@@ -63,14 +87,16 @@ class YandexLyricsProvider(
             maxBytes = MAX_BYTES,
         )
         val response = when (outcome) {
-            MusicHttpOutcome.NetworkError, MusicHttpOutcome.RejectedToken ->
+            MusicHttpOutcome.NetworkError ->
                 return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
+            MusicHttpOutcome.RejectedToken ->
+                return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false, unauthorized = true)
             is MusicHttpOutcome.Response -> outcome
         }
         if (response.truncated) return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
         when (response.status) {
             404 -> return Attempt(LyricsFetchResult.NotFound, fallback = format == FORMAT_LRC)
-            401, 403 -> return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
+            401, 403 -> return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false, unauthorized = true)
             408, 429 -> return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
             in 500..599 -> return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
             !in 200..299 -> return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
@@ -81,35 +107,51 @@ class YandexLyricsProvider(
         if (link == null) {
             return Attempt(LyricsFetchResult.NotFound, fallback = format == FORMAT_LRC)
         }
-        if (!link.startsWith("https://", ignoreCase = true) ||
-            link.any { it.isWhitespace() || it.code < 0x20 }
-        ) {
+        if (!YandexSigning.isYandexHttps(link)) {
             return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
         }
         val holder = info.objOrNull("major")?.textOrNull("name")
-        val fileOutcome = transport.request(
-            method = HttpMethod.Get,
-            url = link,
-            token = null,
-            headers = YANDEX_API_HEADERS,
-            maxBytes = MAX_BYTES,
-        )
-        val file = when (fileOutcome) {
-            MusicHttpOutcome.NetworkError, MusicHttpOutcome.RejectedToken ->
-                return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
-            is MusicHttpOutcome.Response -> fileOutcome
+        var fileUrl: String = link
+        var file: MusicHttpOutcome.Response? = null
+        var redirects = 0
+        while (true) {
+            val fileOutcome = transport.request(
+                method = HttpMethod.Get,
+                url = fileUrl,
+                token = null,
+                headers = YANDEX_API_HEADERS,
+                maxBytes = MAX_BYTES,
+            )
+            val current = when (fileOutcome) {
+                MusicHttpOutcome.NetworkError, MusicHttpOutcome.RejectedToken ->
+                    return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
+                is MusicHttpOutcome.Response -> fileOutcome
+            }
+            if (current.status in 301..308) {
+                val next = current.location?.trim()
+                if (next == null || redirects >= 3 || !YandexSigning.isYandexHttps(next)) {
+                    return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
+                }
+                fileUrl = next
+                redirects++
+                continue
+            }
+            file = current
+            break
         }
-        if (file.truncated) return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
-        when (file.status) {
+        val resolved = file ?: return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
+        if (resolved.truncated) return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
+        when (resolved.status) {
             404 -> return Attempt(LyricsFetchResult.NotFound, fallback = format == FORMAT_LRC)
             401, 403 -> return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
             408, 429 -> return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
             in 500..599 -> return Attempt(LyricsFetchResult.Error(retryable = true), fallback = false)
             !in 200..299 -> return Attempt(LyricsFetchResult.Error(retryable = false), fallback = false)
         }
+        val fileBody = resolved.body
 
         if (format == FORMAT_LRC) {
-            val parsed = LrcParser.parse(file.body)
+            val parsed = LrcParser.parse(fileBody)
             if (parsed.mode == LyricsMode.Synced && parsed.lines.isNotEmpty()) {
                 return Attempt(
                     LyricsFetchResult.Found(
@@ -128,7 +170,7 @@ class YandexLyricsProvider(
             return Attempt(LyricsFetchResult.NotFound, fallback = true)
         }
 
-        val plain = LyricsQueryNormalizer.plainText(file.body)
+        val plain = LyricsQueryNormalizer.plainText(fileBody)
             ?: return Attempt(LyricsFetchResult.NotFound, fallback = false)
         val lines = plain.lineSequence()
             .map { it.trim() }

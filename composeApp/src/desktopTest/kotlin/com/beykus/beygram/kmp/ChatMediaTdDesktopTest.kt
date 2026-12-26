@@ -1,10 +1,12 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.stickers.RawMediaTransfer
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.TdLibUnavailableException
 import io.xbot.tdlib.TdLogMessageHandler
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.serialization.json.*
@@ -13,6 +15,146 @@ import kotlin.test.*
 import kotlin.time.Duration
 
 class ChatMediaTdDesktopTest {
+    @Test fun readyIdentityChangeRejectsOldMediaAndAcceptsFreshBytesWithSameNativeId() = runBlocking {
+        val root = Files.createTempDirectory("media-account-boundary")
+        val previousBytes = byteArrayOf(1, 2, 3, 4)
+        val currentBytes = byteArrayOf(8, 7, 6, 5)
+        val previousFile = Files.write(root.resolve("previous.jpg"), previousBytes)
+        val currentFile = Files.write(root.resolve("current.jpg"), currentBytes)
+        val fixture = EngineTdFixture()
+        val gateway = TdGateway(root.toString(), fixture)
+        try {
+            withTimeout(20_000) {
+                loginEngineGatewayToReady(gateway)
+                fixture.awaitRequest("getMe")
+                // Let the initial identity probe complete before the Ready-to-Ready event.
+                delay(150)
+                fixture.chatHistories[42] = mutableListOf(tdPhotoMessageJson(8, 42, 27, 4))
+                val oldRef = assertNotNull(gateway.history(42).single().media?.file)
+                val oldTransfer = async {
+                    gateway.transferMedia(oldRef).mapNotNull { (it as? ChatMediaTransfer.Cached)?.imageBytes }.first()
+                }
+                fixture.awaitRequest("downloadFile")
+                fixture.emitCompleteFile(27, previousFile.toString(), previousBytes.size)
+                assertContentEquals(previousBytes, oldTransfer.await())
+                fixture.chatHistories[43] = mutableListOf(tdMessageBase(9, 43, buildJsonObject {
+                    put("@type", "messageSticker")
+                    put("sticker", buildJsonObject {
+                        put("@type", "sticker")
+                        put("id", 1001L)
+                        put("set_id", 55L)
+                        put("width", 512)
+                        put("height", 512)
+                        put("emoji", "fixture")
+                        put("format", buildJsonObject { put("@type", "stickerFormatTgs") })
+                        put("full_type", buildJsonObject { put("@type", "stickerFullTypeRegular") })
+                        put("sticker", tdFileJson(301, size = 4))
+                    })
+                }))
+                val rawRef = assertNotNull(gateway.richMediaHistory(43, 20).single().sticker?.file)
+                val oldRawTransfer = async {
+                    gateway.transferRawMedia(rawRef).mapNotNull { (it as? RawMediaTransfer.Ready)?.bytes }.first()
+                }
+                fixture.awaitRequest("downloadFile", { it["file_id"]?.jsonPrimitive?.int == 301 })
+                fixture.emitCompleteFile(301, previousFile.toString(), previousBytes.size)
+                assertContentEquals(previousBytes, oldRawTransfer.await())
+                val staleObserver = CompletableDeferred<Unit>()
+                val observer = launch(start = CoroutineStart.UNDISPATCHED) {
+                    gateway.transferMedia(oldRef).collect {
+                        if (it == ChatMediaTransfer.Unavailable) staleObserver.complete(Unit)
+                    }
+                }
+                // A repeated Ready for the same identity temporarily suspends
+                // access while GetMe is unanswered; it must not discard valid cache.
+                fixture.deferNextGetMe = true
+                fixture.emitAuth("authorizationStateReady")
+                while (fixture.deferredGetMe == null) delay(10)
+                staleObserver.await()
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldRef).first())
+                assertTrue(gateway.history(42).isEmpty())
+                assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(rawRef).first())
+                assertTrue(gateway.richMediaHistory(43, 20).isEmpty())
+                val sends = fixture.requestsOf("sendMessage").size
+                val dismissals = fixture.requestsOf("removeNotificationGroup").size
+                assertTrue(gateway.replyFromNotification(42, "fixture", 0, 0).isFailure)
+                assertTrue(gateway.dismissNotificationGroup(42, 1).isFailure)
+                assertEquals(sends, fixture.requestsOf("sendMessage").size)
+                assertEquals(dismissals, fixture.requestsOf("removeNotificationGroup").size)
+                fixture.answerDeferredGetMe()
+                var restored: ByteArray? = null
+                while (restored == null) {
+                    restored = (gateway.transferMedia(oldRef).first { it is ChatMediaTransfer.Cached || it == ChatMediaTransfer.Unavailable } as? ChatMediaTransfer.Cached)?.imageBytes
+                    if (restored == null) delay(10)
+                }
+                assertContentEquals(previousBytes, restored)
+                assertEquals(0L, gateway.authEpoch.value)
+                assertContentEquals(previousBytes,
+                    gateway.transferRawMedia(rawRef).mapNotNull { (it as? RawMediaTransfer.Ready)?.bytes }.first())
+
+                // A failed probe must not reopen the gate. A later successful
+                // probe can recover it, without discarding a verified same-id cache.
+                fixture.deferNextGetMe = true
+                fixture.emitAuth("authorizationStateReady")
+                while (fixture.deferredGetMe == null) delay(10)
+                fixture.answerDeferredGetMe(fail = true)
+                delay(50)
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldRef).first())
+                fixture.deferNextGetMe = true
+                fixture.emitAuth("authorizationStateReady")
+                while (fixture.deferredGetMe == null) delay(10)
+                fixture.answerDeferredGetMe()
+                while (gateway.transferMedia(oldRef).first { it is ChatMediaTransfer.Cached || it == ChatMediaTransfer.Unavailable } !is ChatMediaTransfer.Cached) delay(10)
+
+                fixture.deferredGetChatIds += 42L
+                val staleHistory = async { gateway.history(42) }
+                fixture.awaitDeferredGetChat(42)
+                fixture.selfUserId = 555L
+                fixture.deferNextGetMe = true
+                fixture.emitAuth("authorizationStateReady")
+                while (fixture.deferredGetMe == null) delay(10)
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldRef).first())
+                assertTrue(gateway.history(42).isEmpty())
+                assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(rawRef).first())
+                assertTrue(gateway.richMediaHistory(43, 20).isEmpty())
+                fixture.answerDeferredGetMe()
+                gateway.authEpoch.first { it == 1L }
+                gateway.notificationIdentityVerified.first { it }
+                staleObserver.await()
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldRef).first())
+                assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(rawRef).first())
+                fixture.answerDeferredGetChat(42)
+                assertTrue(staleHistory.await().isEmpty())
+                val freshRef = assertNotNull(gateway.history(42).single().media?.file)
+                assertEquals(oldRef.fileId, freshRef.fileId)
+                assertTrue(freshRef.revision > oldRef.revision)
+                val previousRequests = fixture.requestsOf("downloadFile").size
+                val fresh = async {
+                    gateway.transferMedia(freshRef).mapNotNull { (it as? ChatMediaTransfer.Cached)?.imageBytes }.first()
+                }
+                while (fixture.requestsOf("downloadFile").size <= previousRequests) delay(10)
+                fixture.emitCompleteFile(27, currentFile.toString(), currentBytes.size)
+                assertContentEquals(currentBytes, fresh.await())
+                val freshRaw = assertNotNull(gateway.richMediaHistory(43, 20).single().sticker?.file)
+                assertEquals(rawRef.fileId, freshRaw.fileId)
+                assertTrue(freshRaw.revision > rawRef.revision)
+                val previousRawRequests = fixture.requestsOf("downloadFile").count { it["file_id"]?.jsonPrimitive?.int == 301 }
+                val raw = async {
+                    gateway.transferRawMedia(freshRaw).mapNotNull { (it as? RawMediaTransfer.Ready)?.bytes }.first()
+                }
+                while (fixture.requestsOf("downloadFile").count { it["file_id"]?.jsonPrimitive?.int == 301 } <= previousRawRequests) delay(10)
+                fixture.emitCompleteFile(301, currentFile.toString(), currentBytes.size)
+                assertContentEquals(currentBytes, raw.await())
+                assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(rawRef).first())
+                assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldRef).first())
+                observer.cancelAndJoin()
+            }
+        } finally {
+            withTimeout(4_000) { gateway.shutdown() }
+            fixture.finish()
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun onlyIssuedVoiceCapabilityCanYieldBoundedPrivateVoiceBytes() = runBlocking {
         val root = Files.createTempDirectory("voice-td-test")
         val media = root.resolve("original-tone.ogg")

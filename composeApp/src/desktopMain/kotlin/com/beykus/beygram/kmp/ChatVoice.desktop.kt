@@ -19,6 +19,7 @@ import kotlin.time.TimeSource
 internal class DesktopChatVoice: ChatVoicePlayer {
     private var clip: Clip? = null
     private var requested: TimeMark? = null
+    private var ended = false
 
     override suspend fun load(bytes: ByteArray) {
         clear()
@@ -35,7 +36,10 @@ internal class DesktopChatVoice: ChatVoicePlayer {
     }
     override fun resume(): Boolean {
         val line = clip ?: return false
-        if (line.framePosition >= line.frameLength) line.framePosition = 0
+        if (ended || line.framePosition >= line.frameLength) {
+            line.framePosition = 0
+            ended = false
+        }
         requested = TimeSource.Monotonic.markNow()
         line.start()
         return true
@@ -46,11 +50,19 @@ internal class DesktopChatVoice: ChatVoicePlayer {
         val position = line.microsecondPosition / 1000L
         val duration = line.microsecondLength / 1000L
         val running = line.isRunning
-        if (running || position >= duration) requested = null
+        val frameEnded = line.framePosition >= line.frameLength && duration > 0L
+        if (frameEnded) ended = true
+        if (running || ended || frameEnded) requested = null
         check(requested?.elapsedNow()?.inWholeMilliseconds?.let { it < 4000 } != false) { "Audio mixer did not start" }
-        return VoiceSnapshot(position,duration,running,requested != null)
+        return VoiceSnapshot(
+            if (ended) duration else position,
+            duration,
+            running,
+            requested != null,
+            ended = ended,
+        )
     }
-    override fun clear() { requested = null; clip?.close(); clip = null }
+    override fun clear() { requested = null; ended = false; clip?.close(); clip = null }
 }
 
 internal data class VoicePcm(val channels: Int, val pcm: ByteArray)

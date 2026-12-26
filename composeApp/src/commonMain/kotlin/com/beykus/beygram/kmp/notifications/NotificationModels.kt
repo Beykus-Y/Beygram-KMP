@@ -34,6 +34,8 @@ data class NotificationNoticeItem(
     val previewAllowed: Boolean,
     val messageId: Long = 0L,
     val topicId: Long = 0L,
+    /** TDLib user id of the message sender, when the sender is a user. Used to resolve names per notice. */
+    val senderUserId: Long? = null,
 )
 
 data class NotificationPayload(
@@ -119,11 +121,36 @@ data class NotificationOpenTarget(
     val accountId: String = "legacy",
 )
 
+/** Cache bytes only for a currently valid grant in this specific account generation. */
+internal data class NotificationAvatarKey(val authEpoch: Long, val ref: ChatMediaRef)
+
+internal fun notificationAvatarKey(
+    group: NotificationPayload,
+    authorized: Boolean,
+    authEpoch: Long,
+): NotificationAvatarKey? {
+    if (!authorized || !group.metadataReady || group.isSecret || group.hasProtectedContent) return null
+    val ref = group.avatar?.takeIf {
+        it.canDownload && it.chatId == group.chatId && it.kind == com.beykus.beygram.kmp.ChatMediaKind.Avatar
+    } ?: return null
+    return NotificationAvatarKey(authEpoch, ref)
+}
+
+internal fun notificationWithAvatar(
+    group: NotificationPayload,
+    authorized: Boolean,
+    authEpoch: Long,
+    cache: Map<NotificationAvatarKey, ByteArray>,
+): NotificationPayload = group.copy(avatarBytes = notificationAvatarKey(group, authorized, authEpoch)?.let(cache::get))
+
 /**
  * Isolated gateway contract for TDLib notifications, presentation state, and reply/dismiss actions.
  * Implemented by [com.beykus.beygram.kmp.TdGateway].
  */
 interface NotificationsController {
+    /** Temporary identity quarantine is not logout: do not discard alert history. */
+    val notificationIdentityVerified: StateFlow<Boolean>? get() = null
+
     val notificationsState: StateFlow<NotificationsState>
         get() = MutableStateFlow(NotificationsState())
     val notificationPresentation: StateFlow<NotificationPresentation>
@@ -132,12 +159,12 @@ interface NotificationsController {
     fun updatePresentation(presentation: NotificationPresentation) {}
 
     suspend fun dismissNotificationGroup(groupId: Int, maxId: Int): Result<Unit> =
-        Result.failure(UnsupportedOperationException("Notifications unavailable"))
+        Result.failure(UnsupportedOperationException("Уведомления недоступны"))
 
     suspend fun replyFromNotification(
         chatId: Long,
         text: String,
         replyToMessageId: Long = 0L,
         topicId: Long = 0L,
-    ): Result<Unit> = Result.failure(UnsupportedOperationException("Notifications unavailable"))
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Уведомления недоступны"))
 }

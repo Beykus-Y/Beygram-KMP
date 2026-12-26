@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import com.beykus.beygram.kmp.ui.search.UiGlobalSearchLabels
 import com.beykus.beygram.kmp.ui.folders.FolderTabsBar
 import com.beykus.beygram.kmp.ui.folders.UiChatFolderTab
 import com.beykus.beygram.kmp.ui.folders.UiFolderTabLabels
@@ -49,7 +50,7 @@ class FoldersAndSearchUiTest {
                     tabs = tabs,
                     selectedFolderId = selected,
                     onSelectFolder = { selected = it },
-                    labels = UiFolderTabLabels.English,
+                    labels = UiFolderTabLabels.Russian,
                 )
             }
         }
@@ -77,8 +78,9 @@ class FoldersAndSearchUiTest {
         var openedMessage: Pair<Long, Long>? = null
         var loadedMoreMessages = 0
 
+        var style by mutableStateOf(BeyGramStyle.Material)
         setContent {
-            BeyGramTheme {
+            BeyGramTheme(style = style) {
                 GlobalSearchPane(
                     state = state,
                     actions = UiGlobalSearchActions(
@@ -107,11 +109,15 @@ class FoldersAndSearchUiTest {
                         onOpenMessage = { cid, mid -> openedMessage = cid to mid },
                         onLoadMoreMessages = { loadedMoreMessages++ },
                     ),
+                    labels = UiGlobalSearchLabels.English,
                 )
             }
         }
 
-        onNodeWithText("Recent Studio").assertIsDisplayed()
+        for (candidate in BeyGramStyle.entries) {
+            runOnIdle { style = candidate }
+            onNodeWithText("Recent Studio").assertIsDisplayed()
+        }
         onNode(hasSetTextAction()).performTextInput("design")
         onAllNodesWithText("Design Team")[0].assertIsDisplayed()
         onNodeWithText("BeyGram Channel").assertIsDisplayed()

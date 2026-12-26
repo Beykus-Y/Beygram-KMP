@@ -17,7 +17,7 @@ internal fun writeClipboardWithRetry(
     baseDelayMs: Long = 45L,
     sleep: (Long) -> Unit = {},
     isRetryable: (Throwable) -> Boolean = { it is IllegalStateException },
-    isSuppressed: (Throwable) -> Boolean = { it is IllegalStateException || it is SecurityException },
+    isSuppressed: (Throwable) -> Boolean = { it is IllegalStateException },
     writer: () -> Unit,
 ): Boolean {
     val attempts = maxAttempts.coerceAtLeast(1)

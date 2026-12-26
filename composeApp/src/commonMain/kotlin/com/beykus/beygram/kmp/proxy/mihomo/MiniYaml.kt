@@ -3,13 +3,24 @@ package com.beykus.beygram.kmp.proxy.mihomo
 /**
  * Compact block-style YAML subset parser and dumper for mihomo profiles.
  * Supports mappings, sequences, flow collections and quoted scalars; enough for mihomo configs.
+ * Unsupported YAML features (anchors, aliases, multiline flow collections) fail fast instead of
+ * silently truncating a subscription.
  */
 internal object MiniYaml {
+    private const val MAX_DEPTH = 64
+    private val NUMERIC_SCALAR = Regex(
+        """^[+-]?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][+-]?[0-9_]+)?|\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?)$""",
+    )
+    private val TIMESTAMP_SCALAR = Regex("""^\d{4}-\d{2}-\d{2}(?:[Tt ].*)?$""")
+    private val SPECIAL_SCALARS = setOf(
+        "true", "false", "null", "~", "yes", "no", "on", "off", "y", "n",
+        ".inf", "+.inf", "-.inf", ".nan",
+    )
+
     fun parse(source: String): Any? {
         val lines = preprocess(source)
         if (lines.isEmpty()) return null
-        val parser = BlockParser(lines)
-        return parser.parseBlock(0, lines[0].indent)
+        return BlockParser(lines).parseDocument()
     }
 
     fun dump(value: Any?): String {
@@ -19,20 +30,22 @@ internal object MiniYaml {
         return sb.toString()
     }
 
-    private data class Line(val indent: Int, val text: String)
+    private data class Line(val indent: Int, val text: String, val number: Int)
 
     private fun preprocess(source: String): List<Line> {
         val out = mutableListOf<Line>()
-        for (raw in source.replace("\r\n", "\n").replace('\r', '\n').split('\n')) {
+        val rawLines = source.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        rawLines.forEachIndexed { lineIndex, raw ->
             val stripped = stripComment(raw)
-            if (stripped.isBlank()) continue
-            if (stripped.trim() == "---" || stripped.trim() == "...") continue
+            if (stripped.isBlank()) return@forEachIndexed
+            val marker = stripped.trim()
+            if (marker == "---" || marker == "...") return@forEachIndexed
             var indent = 0
             while (indent < stripped.length && stripped[indent] == ' ') indent++
             if (indent < stripped.length && stripped[indent] == '\t') error("Tabs are not supported in YAML")
             val text = stripped.substring(indent).trimEnd()
-            if (text.isEmpty()) continue
-            out += Line(indent, text)
+            if (text.isEmpty()) return@forEachIndexed
+            out += Line(indent, text, lineIndex + 1)
         }
         return out
     }
@@ -60,39 +73,50 @@ internal object MiniYaml {
     private class BlockParser(private val lines: List<Line>) {
         private var index = 0
 
-        fun parseBlock(start: Int, indent: Int): Any? {
-            index = start
+        fun parseDocument(): Any? {
+            if (lines.isEmpty()) return null
+            val value = parseBlock(lines[0].indent, 0)
+            if (index < lines.size) {
+                val line = lines[index]
+                error("Unsupported YAML structure at line ${line.number}")
+            }
+            return value
+        }
+
+        private fun parseBlock(indent: Int, depth: Int): Any? {
+            if (depth > MAX_DEPTH) error("YAML nesting is too deep")
             if (index >= lines.size) return null
             val line = lines[index]
-            return if (isSequenceItem(line.text)) parseSequence(indent) else {
-                val map = parseMapping(indent)
+            return if (isSequenceItem(line.text)) parseSequence(indent, depth) else {
+                val map = parseMapping(indent, depth)
                 map.takeIf { it.isNotEmpty() }
             }
         }
 
         private fun isSequenceItem(text: String): Boolean = text == "-" || text.startsWith("- ")
 
-        private fun parseSequence(indent: Int): List<Any?> {
+        private fun parseSequence(indent: Int, depth: Int): List<Any?> {
             val result = mutableListOf<Any?>()
             while (index < lines.size) {
                 val line = lines[index]
-                if (line.indent < indent) break
-                if (line.indent > indent) break
+                if (line.indent != indent) break
                 if (!isSequenceItem(line.text)) break
                 val content = line.text.drop(1).trimStart()
                 index++
                 when {
                     content.isEmpty() -> {
                         if (index < lines.size && lines[index].indent > indent) {
-                            result += parseBlock(index, lines[index].indent)
+                            result += parseBlock(lines[index].indent, depth + 1)
                         } else result += null
                     }
                     content.startsWith("{") || content.startsWith("[") -> result += FlowParser(content).parseValue()
+                    content.startsWith("&") || content.startsWith("*") ->
+                        error("YAML anchors and aliases are not supported (line ${line.number})")
                     looksLikeMappingEntry(content) -> {
                         val itemIndent = indent + 2
                         val map = linkedMapOf<String, Any?>()
-                        parseMappingEntry(content, itemIndent, map)
-                        parseMappingContinuation(itemIndent, map)
+                        parseMappingEntry(content, itemIndent, map, depth + 1)
+                        parseMappingContinuation(itemIndent, map, depth + 1)
                         result += map
                     }
                     else -> result += parseScalar(content)
@@ -101,43 +125,51 @@ internal object MiniYaml {
             return result
         }
 
-        private fun parseMapping(indent: Int): Map<String, Any?> {
+        private fun parseMapping(indent: Int, depth: Int): Map<String, Any?> {
             val map = linkedMapOf<String, Any?>()
             while (index < lines.size) {
                 val line = lines[index]
-                if (line.indent < indent) break
-                if (line.indent > indent) break
+                if (line.indent != indent) break
                 if (isSequenceItem(line.text)) break
                 if (!looksLikeMappingEntry(line.text)) break
                 index++
-                parseMappingEntry(line.text, indent, map)
+                parseMappingEntry(line.text, indent, map, depth)
             }
             return map
         }
 
-        private fun parseMappingContinuation(indent: Int, map: MutableMap<String, Any?>) {
+        private fun parseMappingContinuation(indent: Int, map: MutableMap<String, Any?>, depth: Int) {
             while (index < lines.size) {
                 val line = lines[index]
-                if (line.indent < indent) break
-                if (line.indent > indent) break
+                if (line.indent != indent) break
                 if (isSequenceItem(line.text)) break
                 if (!looksLikeMappingEntry(line.text)) break
                 index++
-                parseMappingEntry(line.text, indent, map)
+                parseMappingEntry(line.text, indent, map, depth)
             }
         }
 
-        private fun parseMappingEntry(text: String, indent: Int, map: MutableMap<String, Any?>) {
-            val split = splitKeyValue(text) ?: return
-            val key = unquoteKey(split.first.trim())
+        private fun parseMappingEntry(text: String, indent: Int, map: MutableMap<String, Any?>, depth: Int) {
+            if (depth > MAX_DEPTH) error("YAML nesting is too deep")
+            val split = splitKeyValue(text) ?: error("Unsupported YAML mapping entry: $text")
+            val rawKey = split.first.trim()
+            if (rawKey.startsWith("&") || rawKey.startsWith("*") || rawKey.startsWith("<<")) {
+                error("YAML anchors, aliases and merge keys are not supported")
+            }
+            val key = unquoteKey(rawKey)
             val rawValue = split.second.trim()
+            if (rawValue.startsWith("&") || rawValue.startsWith("*")) {
+                error("YAML anchors and aliases are not supported")
+            }
             val value: Any? = when {
                 rawValue.isEmpty() -> {
-                    if (index < lines.size && lines[index].indent > indent) {
-                        parseBlock(index, lines[index].indent)
+                    val next = lines.getOrNull(index)
+                    if (next != null && (next.indent > indent || (next.indent == indent && isSequenceItem(next.text)))) {
+                        parseBlock(next.indent, depth + 1)
                     } else null
                 }
-                rawValue == "|" || rawValue == ">" || rawValue == "|-" || rawValue == ">-" -> {
+                rawValue == "|" || rawValue == ">" || rawValue == "|-" || rawValue == ">-" ||
+                    rawValue == "|+" || rawValue == ">+" -> {
                     val collected = mutableListOf<String>()
                     while (index < lines.size && lines[index].indent > indent) {
                         collected += lines[index].text
@@ -162,6 +194,7 @@ internal object MiniYaml {
             val c = text[i]
             if (quote != null) {
                 if (quote == '"' && c == '\\') { i += 2; continue }
+                if (quote == '\'' && c == '\'' && i + 1 < text.length && text[i + 1] == '\'') { i += 2; continue }
                 if (c == quote) quote = null
             } else {
                 when (c) {
@@ -186,18 +219,19 @@ internal object MiniYaml {
     private fun parseScalar(raw: String): Any? {
         val text = raw.trim()
         if (text.isEmpty()) return null
-        if (text.startsWith("\"") || text.startsWith("'")) return unquote(text)
-        return when (text.lowercase()) {
-            "null", "~" -> null
-            "true" -> true
-            "false" -> false
-            else -> {
-                val intValue = text.toLongOrNull()
-                if (intValue != null) {
-                    if (intValue in Int.MIN_VALUE..Int.MAX_VALUE) intValue.toInt() else intValue
-                } else text
-            }
+        if (text.startsWith("&") || text.startsWith("*")) error("YAML anchors and aliases are not supported")
+        if (text.startsWith("\"") || text.startsWith("'")) {
+            if (text.length < 2 || text.last() != text.first()) error("Unterminated YAML quoted scalar")
+            return unquote(text)
         }
+        return parsePlainScalar(text)
+    }
+
+    private fun parsePlainScalar(text: String): Any? = when (text.lowercase()) {
+        "null", "~" -> null
+        "true" -> true
+        "false" -> false
+        else -> text.toLongOrNull()?.let { if (it in Int.MIN_VALUE..Int.MAX_VALUE) it.toInt() else it } ?: text
     }
 
     private fun unquote(text: String): String {
@@ -205,119 +239,164 @@ internal object MiniYaml {
             return text.substring(1, text.length - 1).replace("''", "'")
         }
         if (text.length >= 2 && text.first() == '"' && text.last() == '"') {
-            val inner = text.substring(1, text.length - 1)
-            val out = StringBuilder()
-            var i = 0
-            while (i < inner.length) {
-                val c = inner[i++]
-                if (c == '\\' && i < inner.length) {
-                    when (val e = inner[i++]) {
-                        'n' -> out.append('\n')
-                        't' -> out.append('\t')
-                        'r' -> out.append('\r')
-                        '"' -> out.append('"')
-                        '\\' -> out.append('\\')
-                        'u' -> {
-                            if (i + 4 <= inner.length) {
-                                val code = inner.substring(i, i + 4).toIntOrNull(16)
-                                if (code != null) { out.append(code.toChar()); i += 4 } else out.append("\\u")
-                            } else out.append("\\u")
-                        }
-                        else -> out.append(e)
-                    }
-                } else out.append(c)
-            }
-            return out.toString()
+            return decodeDoubleQuoted(text.substring(1, text.length - 1))
         }
         return text
+    }
+
+    private fun decodeDoubleQuoted(inner: String): String {
+        val out = StringBuilder(inner.length)
+        var i = 0
+        while (i < inner.length) {
+            val c = inner[i++]
+            if (c != '\\') {
+                out.append(c)
+                continue
+            }
+            if (i >= inner.length) error("Unterminated YAML escape")
+            when (val e = inner[i++]) {
+                'n' -> out.append('\n')
+                't' -> out.append('\t')
+                'r' -> out.append('\r')
+                '"' -> out.append('"')
+                '\\' -> out.append('\\')
+                '/' -> out.append('/')
+                '0' -> out.append('\u0000')
+                'b' -> out.append('\b')
+                'f' -> out.append('\u000C')
+                'u' -> {
+                    if (i + 4 > inner.length) error("Bad unicode escape in YAML")
+                    var code = 0
+                    for (j in 0 until 4) {
+                        val digit = inner[i + j].digitToIntOrNull(16) ?: error("Bad unicode escape in YAML")
+                        code = (code shl 4) or digit
+                    }
+                    out.append(code.toChar())
+                    i += 4
+                }
+                else -> error("Unsupported YAML escape \\$e")
+            }
+        }
+        return out.toString()
     }
 
     private class FlowParser(private val s: String) {
         private var pos = 0
 
         fun parseValue(): Any? {
+            val value = parseValueAt(0)
             skip()
-            if (pos >= s.length) return null
+            if (pos < s.length) error("Unsupported trailing content in YAML flow collection")
+            return value
+        }
+
+        private fun parseValueAt(depth: Int): Any? {
+            if (depth > MAX_DEPTH) error("YAML nesting is too deep")
+            skip()
+            if (pos >= s.length) error("Unexpected end of YAML flow collection")
             return when (val c = s[pos]) {
-                '{' -> parseMap()
-                '[' -> parseList()
+                '{' -> parseMap(depth)
+                '[' -> parseList(depth)
                 '"', '\'' -> parseQuoted()
-                else -> parseBareScalar(terminators = ",]}")
+                else -> parseBareScalar(",]}")
             }
         }
 
-        private fun parseMap(): Map<String, Any?> {
+        private fun parseMap(depth: Int): Map<String, Any?> {
             pos++
             val map = linkedMapOf<String, Any?>()
             skip()
             if (peek() == '}') { pos++; return map }
             while (pos < s.length) {
                 skip()
+                if (pos >= s.length) error("Multiline YAML flow collections are not supported")
                 val key = when (peek()) {
                     '"', '\'' -> parseQuoted()
                     else -> {
                         val start = pos
-                        while (pos < s.length && s[pos] != ':' && s[pos] != '}' && s[pos] != ',') pos++
+                        while (pos < s.length && s[pos] != ':' && s[pos] != '}' && s[pos] != ',' && s[pos] != ']') pos++
+                        if (pos >= s.length) error("Unsupported trailing content in YAML flow collection")
                         s.substring(start, pos).trim()
                     }
                 }
                 skip()
-                if (peek() == ':') pos++
+                if (peek() != ':') error("Expected ':' in YAML flow mapping")
+                pos++
                 skip()
-                val value = if (peek() == ',' || peek() == '}') null else parseValue()
+                val value = if (peek() == ',' || peek() == '}') null else parseValueAt(depth + 1)
+                if (key.startsWith("&") || key.startsWith("*") || key.startsWith("<<") || key.startsWith('*')) {
+                    error("YAML anchors, aliases and merge keys are not supported")
+                }
                 map[key] = value
                 skip()
                 when (peek()) {
-                    ',' -> { pos++; continue }
-                    '}' -> { pos++; break }
-                    else -> break
+                    ',' -> {
+                        pos++
+                        skip()
+                        if (peek() == '}') { pos++; return map }
+                        continue
+                    }
+                    '}' -> { pos++; return map }
+                    null -> error("Multiline YAML flow collections are not supported")
+                    else -> error("Unexpected character '${peek()}' in YAML flow mapping")
                 }
             }
-            return map
+            error("Multiline YAML flow collections are not supported")
         }
 
-        private fun parseList(): List<Any?> {
+        private fun parseList(depth: Int): List<Any?> {
             pos++
             val list = mutableListOf<Any?>()
             skip()
             if (peek() == ']') { pos++; return list }
             while (pos < s.length) {
-                list += parseValue()
+                list += parseValueAt(depth + 1)
                 skip()
                 when (peek()) {
-                    ',' -> { pos++; continue }
-                    ']' -> { pos++; break }
-                    else -> break
+                    ',' -> {
+                        pos++
+                        skip()
+                        if (peek() == ']') { pos++; return list }
+                        continue
+                    }
+                    ']' -> { pos++; return list }
+                    null -> error("Multiline YAML flow collections are not supported")
+                    else -> error("Unexpected character '${peek()}' in YAML flow sequence")
                 }
             }
-            return list
+            error("Multiline YAML flow collections are not supported")
         }
 
         private fun parseQuoted(): String {
             val quote = s[pos++]
-            val start = pos
-            val out = StringBuilder()
-            while (pos < s.length) {
-                val c = s[pos++]
-                if (quote == '"' && c == '\\' && pos < s.length) {
-                    val e = s[pos++]
-                    when (e) {
-                        'n' -> out.append('\n')
-                        't' -> out.append('\t')
-                        'r' -> out.append('\r')
-                        '"' -> out.append('"')
-                        '\\' -> out.append('\\')
-                        else -> { out.append('\\'); out.append(e) }
+            if (quote == '\'') {
+                val out = StringBuilder()
+                while (pos < s.length) {
+                    val c = s[pos++]
+                    if (c == '\'') {
+                        if (pos < s.length && s[pos] == '\'') { out.append('\''); pos++; continue }
+                        return out.toString()
                     }
+                    out.append(c)
+                }
+                error("Unterminated YAML string")
+            }
+            val start = pos
+            while (pos < s.length) {
+                val c = s[pos]
+                if (c == '\\') {
+                    if (pos + 1 >= s.length) error("Unterminated YAML string")
+                    pos += 2
                     continue
                 }
-                if (c == quote) {
-                    if (quote == '\'' && pos < s.length && s[pos] == '\'') { out.append('\''); pos++; continue }
-                    return out.toString()
+                if (c == '"') {
+                    val inner = s.substring(start, pos)
+                    pos++
+                    return decodeDoubleQuoted(inner)
                 }
-                out.append(c)
+                pos++
             }
-            return s.substring(start)
+            error("Unterminated YAML string")
         }
 
         private fun parseBareScalar(terminators: String): Any? {
@@ -329,18 +408,14 @@ internal object MiniYaml {
                 if (c == '{' || c == '[') depth++
                 if (c == '}' || c == ']') {
                     if (depth == 0 && c in terminators) break
-                    depth--
+                    if (depth > 0) depth--
                 }
                 if (c == ',' && depth == 0 && ',' in terminators) break
                 pos++
             }
             val raw = s.substring(start, pos).trim()
-            return when (raw.lowercase()) {
-                "null", "~", "" -> null
-                "true" -> true
-                "false" -> false
-                else -> raw.toLongOrNull()?.let { if (it in Int.MIN_VALUE..Int.MAX_VALUE) it.toInt() else it } ?: raw
-            }
+            if (raw.startsWith("&") || raw.startsWith("*")) error("YAML anchors and aliases are not supported")
+            return parsePlainScalar(raw)
         }
 
         private fun skip() {
@@ -499,18 +574,31 @@ internal object MiniYaml {
         is String -> if (needsQuotes(value, isKey = false)) quote(value) else value
         is Boolean -> value.toString()
         is Int, is Long, is Short, is Byte -> value.toString()
-        is Double -> if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
-        is Float -> value.toString()
+        is Double -> when {
+            value.isNaN() -> ".nan"
+            value == Double.POSITIVE_INFINITY -> ".inf"
+            value == Double.NEGATIVE_INFINITY -> "-.inf"
+            value == value.toLong().toDouble() -> value.toLong().toString()
+            else -> value.toString()
+        }
+        is Float -> when {
+            value.isNaN() -> ".nan"
+            value == Float.POSITIVE_INFINITY -> ".inf"
+            value == Float.NEGATIVE_INFINITY -> "-.inf"
+            else -> value.toString()
+        }
         else -> quote(value.toString())
     }
 
     private fun needsQuotes(text: String, isKey: Boolean): Boolean {
         if (text.isEmpty()) return true
         if (text != text.trim()) return true
-        if (text.lowercase() in setOf("true", "false", "null", "~", "yes", "no", "on", "off")) return true
+        if (text.lowercase() in SPECIAL_SCALARS) return true
         if (text.toLongOrNull() != null || text.toDoubleOrNull() != null) return true
+        if (NUMERIC_SCALAR.matches(text)) return true
+        if (TIMESTAMP_SCALAR.matches(text)) return true
         if (text.first() in "-?:,[]{}#&*!|>'\"%@`") return true
-        if (text.any { it == '\n' || it == '\r' || it == '\t' }) return true
+        if (text.any { it.code < 0x20 || it.code == 0x7F || it == '\u0085' || it == '\u2028' || it == '\u2029' || it == '\uFEFF' }) return true
         if (text.contains(": ") || text.endsWith(":") || text.contains(" #")) return true
         if (!isKey && text.contains(':')) return true
         if (isKey && (text.contains(':') || text.contains('#') || text.contains('{') || text.contains('}'))) return true
@@ -527,7 +615,16 @@ internal object MiniYaml {
                 '\n' -> out.append("\\n")
                 '\r' -> out.append("\\r")
                 '\t' -> out.append("\\t")
-                else -> out.append(c)
+                '\u0000' -> out.append("\\0")
+                '\b' -> out.append("\\b")
+                '\u000C' -> out.append("\\f")
+                else -> {
+                    if (c.code < 0x20 || c.code == 0x7F || c == '\u0085' || c == '\u2028' || c == '\u2029' || c == '\uFEFF') {
+                        out.append("\\u").append(c.code.toString(16).padStart(4, '0'))
+                    } else {
+                        out.append(c)
+                    }
+                }
             }
         }
         out.append('"')

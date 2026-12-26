@@ -13,18 +13,22 @@ import com.beykus.beygram.kmp.ui.AppearanceStore
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class MainActivity : ComponentActivity() {
     private var systemBarAppearance: Pair<Boolean, Int>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val appContext = applicationContext
         val client = synchronized(MainActivity::class.java) {
-            gateway ?: TdGateway(File(noBackupFilesDir, "tdlib-kmp").absolutePath).also { created ->
+            gateway ?: TdGateway(File(appContext.noBackupFilesDir, "tdlib-kmp").absolutePath).also { created ->
                 gateway = created
-                val context = applicationContext
-                CoroutineScope(Dispatchers.IO).launch { runCatching { restoreOwnedDocuments(context,created) } }
+                val scope = appScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { appScope = it }
+                scope.launch { runCatching { restoreOwnedDocuments(appContext, created) } }
             }
         }
         val preferences = getSharedPreferences("beygram_kmp_appearance", MODE_PRIVATE)
@@ -36,7 +40,28 @@ class MainActivity : ComponentActivity() {
             systemBarAppearance = light to surface
             setLightSystemBars(light, surface)
         }
-        setContent { App(client, rememberDocuments(this@MainActivity), appearance, systemBars) }
+        setContent { App(client, rememberDocuments(appContext), appearance, systemBars) }
+    }
+    override fun onDestroy() {
+        super.onDestroy()
+        if (!isFinishing || isChangingConfigurations) return
+        val (client, scope) = synchronized(MainActivity::class.java) {
+            val current = gateway
+            gateway = null
+            val currentScope = appScope
+            appScope = null
+            current to currentScope
+        }
+        if (client != null) {
+            val ownerScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            ownerScope.launch {
+                runCatching { withTimeout(15_000) { client.shutdown() } }
+                runCatching { client.close() }
+                ownerScope.cancel()
+            }
+        } else {
+            scope?.cancel()
+        }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -65,5 +90,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    companion object { private var gateway: TdGateway? = null }
+    companion object {
+        private var gateway: TdGateway? = null
+        private var appScope: CoroutineScope? = null
+    }
 }

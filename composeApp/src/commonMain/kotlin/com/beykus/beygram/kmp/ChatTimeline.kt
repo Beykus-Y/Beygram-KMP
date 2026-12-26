@@ -10,6 +10,9 @@ internal class ChatTimeline {
     private val pendingEdits = mutableSetOf<Long>()
     private var nativeOlderCursor: Long? = null
     private var windowCapped = false
+    /** True when a refresh snapshot jumped over unloaded ids and the old tail had to be dropped. */
+    var hasGap = false
+        private set
     var rows: List<TextRow> = emptyList()
         private set
     var outboxReadThrough: Long? = null
@@ -18,21 +21,35 @@ internal class ChatTimeline {
         private set
 
     private fun visible(row: TextRow): Boolean =
-        row.id !in removed && row.contentRevision >= (edited[row.id] ?: 0L)
+        row.id !in removed && (row.id in pendingEdits || row.contentRevision >= (edited[row.id] ?: 0L))
 
     private fun assign(next: List<TextRow>) {
+        val existingById = rows.associateBy { it.id }
         val merged = next.groupBy(TextRow::id).values.mapNotNull { versions ->
-            versions.filter(::visible).maxByOrNull(TextRow::contentRevision)
+            val id = versions.first().id
+            val kept = if (id in pendingEdits) {
+                // Keep the row currently on screen until completeEdit delivers the authoritative revision.
+                existingById[id]?.takeIf { it.id !in removed }
+            } else null
+            kept ?: versions.filter(::visible).maxByOrNull(TextRow::contentRevision)
         }.sortedBy(TextRow::id)
-        if (merged.size >= HISTORY_WINDOW_LIMIT) windowCapped = true
+        if (merged.size > HISTORY_WINDOW_LIMIT) windowCapped = true
         rows = merged.takeLast(HISTORY_WINDOW_LIMIT)
     }
+
     fun remove(ids: List<Long>) {
         removed.addAll(ids)
         while (removed.size > HISTORY_WINDOW_LIMIT * 4) removed.remove(removed.first())
         ids.forEach { pendingEdits.remove(it); edited.remove(it) }
         rows = rows.filter(::visible)
+        if (windowCapped && rows.size < HISTORY_WINDOW_LIMIT) {
+            // The clipped window is below the cap again: reopen paging from the earliest visible row so the
+            // previously clipped rows can be fetched instead of silently skipping them.
+            windowCapped = false
+            nativeOlderCursor = rows.firstOrNull()?.id
+        }
     }
+
     /**
      * Retires a temporary local message ID when TDLib confirms it with a server ID
      * (`UpdateMessageSendSucceeded`), preventing duplicate pending + sent bubbles.
@@ -46,6 +63,7 @@ internal class ChatTimeline {
         }
         applyLiveMessage(replacement)
     }
+
     /**
      * Splices a single live message arrival (e.g. `UpdateNewMessage`) into the timeline
      * while preserving older loaded history, deduplicating by ID, and respecting edits/deletions.
@@ -60,6 +78,7 @@ internal class ChatTimeline {
         if (existing != null && existing.contentRevision > row.contentRevision) return
         assign(rows + row)
     }
+
     /** Remember edits even for not-yet-loaded rows before any in-flight snapshot can supply them. */
     fun beginEdit(id: Long, revision: Long): Long? {
         if (id in removed || (edited[id] ?: 0L) >= revision) return null
@@ -71,26 +90,53 @@ internal class ChatTimeline {
                 ?: break
             edited.remove(evicted)
         }
-        rows = rows.filter(::visible)
         if (known) pendingEdits.add(id)
         return revision.takeIf { known }
     }
+
     fun completeEdit(id: Long,revision: Long,row: TextRow?) {
         if (edited[id] != revision || id in removed) return
         pendingEdits.remove(id)
         if (row?.id == id && visible(row)) assign(rows + row)
+        else assign(rows)
         // Unavailable/denied leaves stale snapshots below this content revision hidden.
     }
+
     fun refresh(latest: List<TextRow>) {
-        latest.mapNotNull { it.outboxReadThrough }.maxOrNull()?.let { outboxReadThrough = it }
-        val floor = latest.minOfOrNull(TextRow::id)
+        latest.mapNotNull { it.outboxReadThrough }.maxOrNull()?.let { read ->
+            val prev = outboxReadThrough
+            if (prev == null || read > prev) outboxReadThrough = read
+        }
+        if (latest.isEmpty()) {
+            // The latest page is authoritative: never keep stale rows for an empty history.
+            hasGap = false
+            assign(emptyList())
+            return
+        }
+        val floor = latest.minOf(TextRow::id)
         val snapshot = latest.associateBy(TextRow::id)
+        val older = rows.filter { it.id < floor }
+        val olderMax = older.maxOfOrNull { it.id }
+        val missingBetween = if (olderMax == null) 0L else floor - olderMax - 1L
+        // Deleted/removed ids explain holes; only unknown missing ids are a real gap.
+        val gap = missingBetween > 0L && (
+            missingBetween > removed.size ||
+                (olderMax!! + 1 until floor).any { it !in removed }
+            )
+        if (gap) {
+            // A refresh jumped past unloaded ids: drop the disjoint tail and expose the gap for paging.
+            hasGap = true
+            nativeOlderCursor = null
+            assign(latest)
+            return
+        }
         val retained = rows.filter {
-            floor == null || it.id < floor || (it.contentRevision > 0 &&
+            it.id < floor || (it.contentRevision > 0 &&
                 (snapshot[it.id]?.contentRevision ?: -1L) < it.contentRevision)
         }
         assign(latest + retained)
     }
+
     fun olderAnchor(): Long? {
         if (reachedStart || windowCapped) return null
         return listOfNotNull(nativeOlderCursor,rows.firstOrNull()?.id).minOrNull()
@@ -102,6 +148,7 @@ internal class ChatTimeline {
         if (page.nativeRowCount == 0) { reachedStart = true; return true }
         val next = page.nativeIds.filter { it < before }.minOrNull() ?: return false
         nativeOlderCursor = next
+        hasGap = false
         // Existing content wins ties over a page response of the same revision.
         assign(rows + page.rows.filter { it.id < before })
         return true

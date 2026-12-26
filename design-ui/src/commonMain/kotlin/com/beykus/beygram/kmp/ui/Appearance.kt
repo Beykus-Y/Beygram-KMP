@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -70,7 +71,8 @@ fun AppearanceHost(
         val background = workspacePalette.current.background
         val dark = background.luminance() < 0.5f
         LaunchedEffect(background, onLightChrome) {
-            onLightChrome?.invoke(dark, background.toArgb())
+            // First argument is "light chrome" (true for light themes), matching Android/DWM APIs.
+            onLightChrome?.invoke(!dark, background.toArgb())
         }
         CompositionLocalProvider(
             LocalAppearanceNightToggle provides {
@@ -130,19 +132,19 @@ private fun AppearanceSettings(
                 ) {
                     Text("Цветовая тема", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
                     Column(Modifier.selectableGroup()) {
-                        Choice("Как в системе", value.mode == BeyGramThemeMode.System) { change(value.copy(mode = BeyGramThemeMode.System)) }
-                        Choice("Светлая", value.mode == BeyGramThemeMode.Light) { change(value.copy(mode = BeyGramThemeMode.Light)) }
-                        Choice("Тёмная", value.mode == BeyGramThemeMode.Dark) { change(value.copy(mode = BeyGramThemeMode.Dark)) }
-                        Choice("AMOLED", value.mode == BeyGramThemeMode.Amoled) { change(value.copy(mode = BeyGramThemeMode.Amoled)) }
+                        Choice("Как в системе", value.mode == BeyGramThemeMode.System, "appearanceChoiceSystem") { change(value.copy(mode = BeyGramThemeMode.System)) }
+                        Choice("Светлая", value.mode == BeyGramThemeMode.Light, "appearanceChoiceLight") { change(value.copy(mode = BeyGramThemeMode.Light)) }
+                        Choice("Тёмная", value.mode == BeyGramThemeMode.Dark, "appearanceChoiceDark") { change(value.copy(mode = BeyGramThemeMode.Dark)) }
+                        Choice("AMOLED", value.mode == BeyGramThemeMode.Amoled, "appearanceChoiceAmoled") { change(value.copy(mode = BeyGramThemeMode.Amoled)) }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (!geometry.dividers) HorizontalDivider(color = p.line.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 8.dp))
                     Spacer(Modifier.height(8.dp))
                     Text("Стиль", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
                     Column(Modifier.selectableGroup()) {
-                        Choice("Classic", value.style == BeyGramStyle.MaterialClassic) { change(value.copy(style = BeyGramStyle.MaterialClassic)) }
-                        Choice("Material 3", value.style == BeyGramStyle.Material) { change(value.copy(style = BeyGramStyle.Material)) }
-                        Choice("Liquid Glass", value.style == BeyGramStyle.LiquidGlass) { change(value.copy(style = BeyGramStyle.LiquidGlass)) }
+                        Choice("Classic", value.style == BeyGramStyle.MaterialClassic, "appearanceStyleClassic") { change(value.copy(style = BeyGramStyle.MaterialClassic)) }
+                        Choice("Material 3", value.style == BeyGramStyle.Material, "appearanceStyleMaterial") { change(value.copy(style = BeyGramStyle.Material)) }
+                        Choice("Liquid Glass", value.style == BeyGramStyle.LiquidGlass, "appearanceStyleLiquidGlass") { change(value.copy(style = BeyGramStyle.LiquidGlass)) }
                     }
                     if (notSaved) {
                         Text(
@@ -155,7 +157,7 @@ private fun AppearanceSettings(
                 }
                 if (geometry.dividers) HorizontalDivider(color = p.line)
                 Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                    TextButton(onClick = dismiss) { Text("Готово", color = p.accent) }
+                    TextButton(onClick = dismiss, modifier = Modifier.testTag("appearanceDone")) { Text("Готово", color = p.accent) }
                 }
             }
         }
@@ -163,7 +165,7 @@ private fun AppearanceSettings(
 }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, change: () -> Unit) {
+private fun Choice(label: String, selected: Boolean, tag: String, change: () -> Unit) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
     val shape = RoundedCornerShape(if (geometry.classic) 4.dp else geometry.rowRadius.coerceAtMost(16.dp))
@@ -176,6 +178,7 @@ private fun Choice(label: String, selected: Boolean, change: () -> Unit) {
             .background(if (selected) p.selection else androidx.compose.ui.graphics.Color.Transparent, shape)
             .then(if (geometry.glass && selected) Modifier.border(1.dp, p.accent.copy(alpha = 0.45f), shape) else Modifier)
             .selectable(selected = selected, onClick = change, role = Role.RadioButton)
+            .testTag(tag)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

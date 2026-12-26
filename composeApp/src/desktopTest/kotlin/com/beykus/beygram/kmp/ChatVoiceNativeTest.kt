@@ -1,6 +1,14 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
+import com.beykus.beygram.kmp.ui.UiMediaKind
+import com.beykus.beygram.kmp.ui.UiMediaRef
+import com.beykus.beygram.kmp.ui.videonotes.VideoNotePlaybackCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import kotlinx.coroutines.flow.*
@@ -13,6 +21,87 @@ private fun voiceFixture(): ByteArray = ChatVoiceNativeTest::class.java.getResou
 
 @OptIn(ExperimentalTestApi::class)
 class ChatVoiceNativeTest {
+    @Test fun routeLifetimeCancelsPendingOwnersOnTrueExitButNotDirectChatSwitch() = runDesktopComposeUiTest(640, 480) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val chat = mutableStateOf<Long?>(22L)
+        val visible = mutableStateOf(true)
+        val live = MutableStateFlow<ChatMediaTransfer>(ChatMediaTransfer.Downloading(0, 4))
+        val ref = ChatMediaRef(22, 9, ChatMediaKind.Voice, 4, canDownload = true, messageId = 102)
+        val ui = UiMediaRef(22, 9, UiMediaKind.Voice, 4, 0, 0, true, 102)
+        var playing = false
+        var resumes = 0
+        val player = object : ChatVoicePlayer {
+            override suspend fun load(bytes: ByteArray) = Unit
+            override fun resume(): Boolean { playing = true; resumes++; return true }
+            override fun pause() { playing = false }
+            override fun snapshot() = VoiceSnapshot(0, 5000, playing)
+            override fun clear() { playing = false }
+        }
+        val gateway = object : ChatMediaGateway {
+            override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = live
+            override fun voiceStillAllowed(ref: ChatMediaRef) = true
+            override suspend fun validateVoice(ref: ChatMediaRef) = true
+        }
+        var released = 0
+        var cancelledVideo = 0
+        val session = VoiceSession(player, scope, gateway, onReleaseFocus = { released++ })
+        val video = VideoNotePlaybackCoordinator(
+            acquireAudio = session::stopForMusic, releaseAudio = { released++ },
+        )
+        val videoOwner = Any()
+        val videoRef = UiMediaRef(22, 19, UiMediaKind.Document, 4, 0, 0, true, 103)
+        try {
+            setContent { ChatPlaybackRouteLifetime(session, video, chat.value, visible.value) }
+            runOnIdle {
+                session.toggle(ui, ref) {}
+                assertTrue(session.state.loading)
+                assertTrue(video.request(videoOwner, videoRef) { cancelledVideo++ })
+                chat.value = 23L
+            }
+            runOnIdle {
+                assertTrue(session.state.loading)
+                assertEquals(0, cancelledVideo)
+                chat.value = null
+            }
+            runOnIdle {
+                assertNull(session.active)
+                assertFalse(session.state.loading)
+                assertEquals(1, cancelledVideo)
+                assertFalse(video.start(videoOwner, videoRef, 5000, {}, {}))
+                live.value = ChatMediaTransfer.Cached(null, byteArrayOf(1, 2, 3, 4))
+            }
+            runOnIdle {
+                assertFalse(playing)
+                assertEquals(0, resumes)
+                assertNull(video.active)
+                chat.value = 22L
+            }
+            runOnIdle {
+                session.toggle(ui, ref) {}
+                assertTrue(playing)
+                assertEquals(1, resumes)
+                chat.value = 23L
+            }
+            runOnIdle {
+                assertTrue(playing)
+                assertEquals(ui, session.active)
+                visible.value = false
+            }
+            runOnIdle {
+                assertFalse(playing)
+                assertNull(session.active)
+                assertEquals(2, released)
+                visible.value = true
+            }
+            runOnIdle {
+                assertFalse(playing)
+                assertEquals(1, resumes)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun packetDecodeProducesOriginalToneAndExactTrimmedLength(): Unit = runBlocking {
         val audio = decodeOggVoice(voiceFixture())
         assertEquals(1,audio.channels)
@@ -36,34 +125,40 @@ class ChatVoiceNativeTest {
             fun time() = onNodeWithTag("chatVoiceClock",useUnmergedTree = true)
                 .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
             setContent { App(fixture) }
-            onNodeWithText("Voice fixture").performClick()
-            onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+            onNodeWithTag("chatListRow-22").performClick()
+            onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
             runOnIdle { assertEquals(0,fixture.requests) }
-            onNodeWithContentDescription("Play voice note").performClick()
+            onNodeWithContentDescription("Воспроизвести голосовое сообщение").performClick()
             waitUntil(timeoutMillis = 12_000) {
-                onAllNodesWithText("0:01 / 0:05").fetchSemanticsNodes().isNotEmpty() ||
-                    onAllNodesWithText("Could not play this voice note.").fetchSemanticsNodes().isNotEmpty()
+                onAllNodes(hasTestTag("chatVoiceClock") and hasText("0:01 / 0:05"), useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty() ||
+                    onAllNodesWithText("Не удалось воспроизвести это голосовое сообщение.").fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithText("Could not play this voice note.").assertDoesNotExist()
+            onNodeWithText("Не удалось воспроизвести это голосовое сообщение.").assertDoesNotExist()
             assertTrue(time() != "0:00 / 0:05")
-            onNodeWithContentDescription("Pause voice note").performClick()
+            onNodeWithContentDescription("Пауза голосового сообщения").performClick()
+            waitForIdle()
+            // The pause control switches to Resume and the clock freezes (no real-time sleep needed).
+            onNodeWithContentDescription("Продолжить голосовое сообщение").assertIsDisplayed()
             val paused = time()
-            Thread.sleep(1100)
+            mainClock.advanceTimeBy(1_100)
+            waitForIdle()
             assertEquals(paused,time())
-            onNodeWithContentDescription("Resume voice note").performClick()
+            onNodeWithContentDescription("Продолжить голосовое сообщение").performClick()
             waitUntil(timeoutMillis = 10_000) { time() != paused }
-            onNodeWithContentDescription("Музыка").performClick()
-            onNodeWithContentDescription("Назад к BeyGram").performClick()
-            onNodeWithContentDescription("Play voice note").assertIsDisplayed()
+            onNodeWithTag("musicNavButton").performClick()
+            onNodeWithTag("musicBackToChats").performClick()
+            onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
             runOnIdle { assertEquals(1,fixture.requests); assertEquals(1,fixture.listened) }
             onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
+            onNodeWithTag("slimChatMediaBar", useUnmergedTree = true).assertDoesNotExist()
         }
     }
 
     @Test fun paginationAndRealReadMarkerDriveWorkspace() = runDesktopComposeUiTest(1120,720) {
         val fixture = VoiceFixtureTelegram()
         setContent { App(fixture) }
-        onNodeWithText("Voice fixture").performClick()
+        onNodeWithTag("chatListRow-22").performClick()
         onNodeWithContentDescription("Прочитано").assertIsDisplayed()
         onNodeWithContentDescription("Отправлено").assertIsDisplayed()
         onNodeWithText("Загрузить старые сообщения").performClick()

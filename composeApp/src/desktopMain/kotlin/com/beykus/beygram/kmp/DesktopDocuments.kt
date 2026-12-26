@@ -8,11 +8,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal object DesktopDocuments : DocumentChooser {
+/** Native file dialog owned by the app window so it never opens behind the main frame. */
+internal class DesktopDocuments(private val owner: () -> Frame? = { null }) : DocumentChooser {
     override suspend fun choose(): LocalDocument? = suspendCancellableCoroutine { continuation ->
         EventQueue.invokeLater {
             if (!continuation.isActive) return@invokeLater
-            val dialog = FileDialog(null as Frame?, "Choose a file to attach", FileDialog.LOAD)
+            val parent = runCatching { owner() }.getOrNull()
+            val dialog = FileDialog(parent, "Выберите файл для вложения", FileDialog.LOAD)
             try {
                 dialog.isMultipleMode = false
                 dialog.isVisible = true

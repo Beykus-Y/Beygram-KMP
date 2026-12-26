@@ -77,6 +77,8 @@ data class LyricsTrack(
     val durationMs: Long? = null,
     val provider: Provider? = null,
     val providerId: String? = null,
+    /** True only when the caller can prove public, non-private metadata. Defaults to deny. */
+    val externalLookupPublic: Boolean = false,
 ) {
     val cacheKey: String
         get() {

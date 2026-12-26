@@ -180,6 +180,9 @@ class TgsLottieAnimation internal constructor(
     internal val layers: List<LottieLayer>,
     internal val precomps: Map<String, List<LottieLayer>>,
 ) {
+    // Parent relationships do not change between frames; prepare them once per parsed document.
+    internal val drawLayers = prepareLayers(layers)
+    internal val drawPrecomps = precomps.mapValues { (_, children) -> prepareLayers(children) }
     val totalFrames: Float get() = (outPoint - inPoint).coerceAtLeast(1f)
     val durationMs: Long get() = ((totalFrames / frameRate.coerceAtLeast(1f)) * 1000f).toLong().coerceAtLeast(16L)
 }
@@ -618,21 +621,31 @@ fun DrawScope.drawTgsFrame(animation: TgsLottieAnimation, frame: Float) {
         translate(dx, dy)
         scale(scale, scale, Offset.Zero)
     }) {
-        drawLayers(animation.layers, animation.precomps, frame, 1f)
+        drawLayers(animation.drawLayers, animation.drawPrecomps, frame, 1f, 0)
     }
 }
 
+internal data class DrawLayer(val layer: LottieLayer, val parentChain: List<LottieLayer>)
+
+private fun prepareLayers(layers: List<LottieLayer>): List<DrawLayer> {
+    val byIndex = layers.associateBy { it.index }
+    return layers.map { layer -> DrawLayer(layer, collectParentChain(layer, byIndex)) }
+}
+
 private fun DrawScope.drawLayers(
-    layers: List<LottieLayer>,
-    precomps: Map<String, List<LottieLayer>>,
+    layers: List<DrawLayer>,
+    precomps: Map<String, List<DrawLayer>>,
     frame: Float,
     parentAlpha: Float,
+    depth: Int,
 ) {
-    val byIndex = layers.associateBy { it.index }
+    // Untrusted precomp graphs may reference themselves. Bound traversal even for malformed TGS.
+    if (depth >= 32) return
     for (i in layers.lastIndex downTo 0) {
-        val layer = layers[i]
+        val prepared = layers[i]
+        val layer = prepared.layer
         if (layer.hidden || frame < layer.inPoint || frame >= layer.outPoint) continue
-        val chain = collectParentChain(layer, byIndex)
+        val chain = prepared.parentChain
         var alphaAcc = parentAlpha
         val matrix = Matrix()
         for (node in chain) {
@@ -654,7 +667,7 @@ private fun DrawScope.drawLayers(
                 is LottieLayer.PrecompLayer -> {
                     val subLayers = precomps[layer.refId].orEmpty()
                     val localFrame = (frame - layer.startTime) / layer.timeStretch
-                    drawLayers(subLayers, precomps, localFrame, alphaAcc)
+                    drawLayers(subLayers, precomps, localFrame, alphaAcc, depth + 1)
                 }
                 is LottieLayer.ShapeLayer -> drawShapeItems(layer.shapes, frame, alphaAcc)
             }
@@ -666,9 +679,11 @@ private fun collectParentChain(layer: LottieLayer, byIndex: Map<Int, LottieLayer
     val result = ArrayList<LottieLayer>(4)
     var cur: LottieLayer? = layer
     var guard = 0
-    while (cur != null && guard++ < 32) {
-        result.add(cur)
-        cur = cur.parent?.let(byIndex::get)
+    while (guard++ < 32) {
+        val current = cur ?: break
+        if (result.any { it === current }) break
+        result.add(current)
+        cur = current.parent?.let(byIndex::get)
     }
     result.reverse()
     return result

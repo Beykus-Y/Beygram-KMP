@@ -3,20 +3,60 @@ package com.beykus.beygram.kmp.profiles
 import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.ChatMediaSummary
 import com.beykus.beygram.kmp.chatBody
+import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 /**
  * TDLib adapter for profiles and shared media.
  * Uses GetUserFullInfo / GetBasicGroupFullInfo / GetSupergroupFullInfo and SearchChatMessages.
+ * [tdProvider] resolves the current TdClient so the cached gateway instance survives `AuthorizationStateClosed`
+ * client recreation.
  */
 internal class TdProfileGateway(
-    private val td: TdClient,
+    private val tdProvider: () -> TdClient,
     private val onChatSeen: (Chat) -> Unit = {},
     private val avatarRef: (Long, File?) -> ChatMediaRef? = { _, _ -> null },
     private val scopeMedia: (Long, Message) -> ChatMediaSummary? = { _, _ -> null },
+    private val selfAvatarRef: (File?) -> ChatMediaRef? = { null },
 ) : ProfileGateway {
+    constructor(
+        td: TdClient,
+        onChatSeen: (Chat) -> Unit = {},
+        avatarRef: (Long, File?) -> ChatMediaRef? = { _, _ -> null },
+        scopeMedia: (Long, Message) -> ChatMediaSummary? = { _, _ -> null },
+        selfAvatarRef: (File?) -> ChatMediaRef? = { null },
+    ) : this({ td }, onChatSeen, avatarRef, scopeMedia, selfAvatarRef)
+
+    private val td: TdClient get() = tdProvider()
+
+    override suspend fun setMuted(chatId: Long, muted: Boolean): Result<Unit> = runCatchingExceptCancellation {
+        val settings = ChatNotificationSettings(
+            useDefaultMuteFor = false,
+            muteFor = if (muted) MUTE_FOREVER_SECONDS else 0,
+            useDefaultSound = true,
+            soundId = 0L,
+            useDefaultShowPreview = true,
+            showPreview = false,
+            useDefaultMuteStories = true,
+            muteStories = false,
+            useDefaultStorySound = true,
+            storySoundId = 0L,
+            useDefaultShowStoryPoster = true,
+            showStoryPoster = false,
+            useDefaultDisablePinnedMessageNotifications = true,
+            disablePinnedMessageNotifications = false,
+            useDefaultDisableMentionNotifications = true,
+            disableMentionNotifications = false,
+        )
+        td.send(SetChatNotificationSettings(chatId = chatId, notificationSettings = settings))
+        Unit
+    }
+
     override suspend fun selfProfile(): ProfileInfo? {
         val user = try {
             td.send(GetMe)
@@ -38,7 +78,7 @@ internal class TdProfileGateway(
             chatId = 0L,
             title = name.ifBlank { "BeyGram" },
             kind = ProfileKind.Person,
-            avatar = avatarRef(0L, user.profilePhoto?.small),
+            avatar = selfAvatarRef(user.profilePhoto?.small),
             firstName = user.firstName,
             lastName = user.lastName,
             username = usernames.firstOrNull().orEmpty(),
@@ -181,8 +221,14 @@ internal class TdProfileGateway(
         return resolveMembers(chatId, page.members.orEmpty())
     }
 
-    private suspend fun resolveMembers(chatId: Long, members: List<ChatMember>): List<ProfileMember> =
-        members.mapNotNull { member -> resolveMember(chatId, member) }
+    private suspend fun resolveMembers(chatId: Long, members: List<ChatMember>): List<ProfileMember> = coroutineScope {
+        val resolved = mutableListOf<ProfileMember>()
+        for (chunk in members.chunked(MEMBER_RESOLVE_CONCURRENCY)) {
+            val batch = chunk.map { member -> async { resolveMember(chatId, member) } }.awaitAll()
+            batch.filterNotNullTo(resolved)
+        }
+        resolved
+    }
 
     private suspend fun resolveMember(chatId: Long, member: ChatMember): ProfileMember? {
         val sender = member.memberId as? MessageSenderUser ?: return null
@@ -200,8 +246,8 @@ internal class TdProfileGateway(
             else -> ProfileMemberRole.Member
         }
         val name = when {
-            user.type is UserTypeDeleted -> "Deleted account"
-            else -> listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "User ${user.id}" }
+            user.type is UserTypeDeleted -> "Удалённый аккаунт"
+            else -> listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Пользователь ${user.id}" }
         }
         return ProfileMember(
             userId = user.id,
@@ -214,12 +260,18 @@ internal class TdProfileGateway(
         )
     }
 
-    override suspend fun sharedMediaCounts(chatId: Long): SharedMediaCounts = SharedMediaCounts(
-        photoVideo = count(chatId, SearchMessagesFilterPhotoAndVideo),
-        files = count(chatId, SearchMessagesFilterDocument),
-        music = count(chatId, SearchMessagesFilterAudio),
-        links = count(chatId, SearchMessagesFilterUrl),
-    )
+    override suspend fun sharedMediaCounts(chatId: Long): SharedMediaCounts = coroutineScope {
+        val photoVideo = async { count(chatId, SearchMessagesFilterPhotoAndVideo) }
+        val files = async { count(chatId, SearchMessagesFilterDocument) }
+        val music = async { count(chatId, SearchMessagesFilterAudio) }
+        val links = async { count(chatId, SearchMessagesFilterUrl) }
+        SharedMediaCounts(
+            photoVideo = photoVideo.await(),
+            files = files.await(),
+            music = music.await(),
+            links = links.await(),
+        )
+    }
 
     private suspend fun count(chatId: Long, filter: SearchMessagesFilter): Int? = try {
         td.send(
@@ -278,9 +330,9 @@ internal class TdProfileGateway(
         return when (kind) {
             SharedMediaKind.PhotoVideo -> {
                 val label = when (message.content) {
-                    is MessagePhoto -> "Photo"
-                    is MessageVideo -> "Video"
-                    else -> "Media"
+                    is MessagePhoto -> "Фото"
+                    is MessageVideo -> "Видео"
+                    else -> "Медиа"
                 }
                 SharedMediaItem(
                     messageId = message.id,
@@ -297,7 +349,7 @@ internal class TdProfileGateway(
                 SharedMediaItem(
                     messageId = message.id,
                     kind = kind,
-                    title = document?.fileName.orEmpty().ifBlank { "File" },
+                    title = document?.fileName.orEmpty().ifBlank { "Файл" },
                     text = message.chatBody(),
                     subtitle = document?.document?.let { formatBytes(maxOf(it.size, it.expectedSize)) }.orEmpty(),
                     dateSeconds = message.date,
@@ -311,7 +363,7 @@ internal class TdProfileGateway(
                 SharedMediaItem(
                     messageId = message.id,
                     kind = kind,
-                    title = audio?.title.orEmpty().ifBlank { audio?.fileName.orEmpty().ifBlank { "Audio" } },
+                    title = audio?.title.orEmpty().ifBlank { audio?.fileName.orEmpty().ifBlank { "Аудио" } },
                     text = message.chatBody(),
                     subtitle = listOf(performer, duration).filter { it.isNotBlank() }.joinToString(" · "),
                     dateSeconds = message.date,
@@ -325,7 +377,7 @@ internal class TdProfileGateway(
                     kind = kind,
                     title = url ?: message.chatBody().take(80),
                     text = message.chatBody(),
-                    subtitle = "Link",
+                    subtitle = "Ссылка",
                     dateSeconds = message.date,
                     url = url,
                 )
@@ -372,20 +424,27 @@ internal class TdProfileGateway(
 
     private fun ChatPhoto?.largestFile(): File? = this?.sizes.orEmpty()
         .filter { it.photo.id > 0 }
+        .filter { size ->
+            val bytes = maxOf(size.photo.size, size.photo.expectedSize).toLong()
+            bytes <= 0L || bytes <= AVATAR_MAX_BYTES
+        }
         .maxByOrNull { it.width.toLong() * it.height }
         ?.photo
 
     private fun formatBytes(bytes: Long): String = when {
         bytes <= 0L -> ""
-        bytes >= 1024L * 1024L -> "${bytes / (1024L * 1024L)} MB"
-        bytes >= 1024L -> "${bytes / 1024L} KB"
-        else -> "$bytes B"
+        bytes >= 1024L * 1024L -> "${bytes / (1024L * 1024L)} МБ"
+        bytes >= 1024L -> "${bytes / 1024L} КБ"
+        else -> "$bytes Б"
     }
 
     private fun formatDuration(seconds: Int): String = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 
     private companion object {
         const val PREVIEW_MEMBERS = 10
+        const val MEMBER_RESOLVE_CONCURRENCY = 8
+        const val AVATAR_MAX_BYTES = 2L * 1024L * 1024L
+        const val MUTE_FOREVER_SECONDS = Int.MAX_VALUE
         val URL_PATTERN = Regex("https?://[^\\s]+")
     }
 }

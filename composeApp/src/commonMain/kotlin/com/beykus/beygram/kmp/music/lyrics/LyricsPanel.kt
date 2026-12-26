@@ -66,6 +66,11 @@ fun LyricsPanel(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
+    /**
+     * Optional live position source read inside [derivedStateOf]. Passing this instead of a new
+     * [positionMs] value every 180 ms keeps the lyrics panel and its parent from recomposing.
+     */
+    positionMsProvider: (() -> Long)? = null,
 ) {
     val p = workspaceColors()
     val geometry = workspaceGeometry()
@@ -129,7 +134,7 @@ fun LyricsPanel(
         copyError?.let { msg ->
             Text(
                 msg,
-                color = p.muted,
+                color = androidx.compose.material3.MaterialTheme.colorScheme.error,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("lyricsCopyError"),
             )
@@ -163,6 +168,7 @@ fun LyricsPanel(
                         document.isSynced -> SyncedLyricsView(
                             document = document,
                             positionMs = positionMs,
+                            positionMsProvider = positionMsProvider,
                             onSeekTo = onSeekTo,
                         )
                         else -> PlainLyricsView(document)
@@ -241,12 +247,18 @@ private fun MessageState(
 private fun SyncedLyricsView(
     document: LyricsDocument,
     positionMs: Long,
+    positionMsProvider: (() -> Long)?,
     onSeekTo: (Long) -> Unit,
 ) {
     val p = workspaceColors()
     val listState = rememberLazyListState()
-    val activeIndex by remember(document, positionMs) {
-        derivedStateOf { document.activeLineIndex(positionMs) }
+    val latestPosition by androidx.compose.runtime.rememberUpdatedState(positionMs)
+    // Keyed only on the document: the clock is read inside derivedStateOf (via the provider),
+    // so 180ms position ticks never rebuild the derived state or recompose this view.
+    val activeIndex by remember(document, positionMsProvider) {
+        derivedStateOf {
+            document.activeLineIndex(positionMsProvider?.invoke() ?: latestPosition)
+        }
     }
     var userDetached by remember(document) { mutableStateOf(false) }
     var autoScrolling by remember { mutableStateOf(false) }
@@ -261,7 +273,13 @@ private fun SyncedLyricsView(
         }
     }
     LaunchedEffect(document) {
-        listState.scrollToItem(0)
+        autoScrolling = true
+        try {
+            listState.scrollToItem(0)
+        } finally {
+            autoScrolling = false
+        }
+        userDetached = false
     }
     LaunchedEffect(activeIndex, userDetached, document) {
         if (!userDetached && activeIndex >= 0) {
@@ -287,6 +305,7 @@ private fun SyncedLyricsView(
             itemsIndexed(
                 items = document.lines,
                 key = { index, line -> "$index:${line.timestampMs ?: -1L}" },
+                contentType = { _, _ -> "lyric" },
             ) { index, line ->
                 val phase = when {
                     index == activeIndex -> LinePhase.Active
@@ -337,8 +356,9 @@ private fun LyricLineRow(
     val p = workspaceColors()
     val color = when (phase) {
         LinePhase.Active -> p.text
-        LinePhase.Past -> p.text.copy(alpha = 0.42f)
-        LinePhase.Upcoming -> p.muted.copy(alpha = 0.78f)
+        // WCAG AA: past lines used alpha 0.42 (~2.6:1 in Light); muted token stays >= 4.5:1.
+        LinePhase.Past -> p.muted
+        LinePhase.Upcoming -> p.muted
     }
     val fontSize = if (phase == LinePhase.Active) 22.sp else 19.sp
     val lineHeight = if (phase == LinePhase.Active) 29.sp else 26.sp
@@ -378,7 +398,7 @@ private fun PlainLyricsView(document: LyricsDocument) {
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        itemsIndexed(paragraphs) { index, block ->
+        itemsIndexed(paragraphs, key = { index, _ -> "p-$index" }, contentType = { _, _ -> "paragraph" }) { index, block ->
             Text(
                 text = block,
                 color = p.text,

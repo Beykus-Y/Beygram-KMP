@@ -31,7 +31,24 @@ class LyricsCache(
 
     private val memory = LinkedHashMap<String, Entry>()
 
-    fun get(cacheKey: String, nowMs: Long = now()): LyricsFetchResult? {
+    fun get(cacheKey: String, nowMs: Long = now()): LyricsFetchResult? =
+        lyricsSynchronized(memory) { getLocked(cacheKey, nowMs) }
+
+    fun put(cacheKey: String, result: LyricsFetchResult, nowMs: Long = now()) =
+        lyricsSynchronized(memory) { putLocked(cacheKey, result, nowMs) }
+
+    fun remove(cacheKey: String) = lyricsSynchronized(memory) { removeLocked(cacheKey) }
+
+    fun clear() = lyricsSynchronized(memory) {
+        // Also drop persisted entries so cleared memory cannot be resurrected from disk.
+        val storage = disk
+        if (storage != null) {
+            memory.keys.toList().forEach { key -> runCatching { storage.remove(hashKey(key)) } }
+        }
+        memory.clear()
+    }
+
+    private fun getLocked(cacheKey: String, nowMs: Long): LyricsFetchResult? {
         memory[cacheKey]?.let { entry ->
             if (isFresh(entry, nowMs)) {
                 memory.remove(cacheKey)
@@ -54,7 +71,7 @@ class LyricsCache(
         return entry.result
     }
 
-    fun put(cacheKey: String, result: LyricsFetchResult, nowMs: Long = now()) {
+    private fun putLocked(cacheKey: String, result: LyricsFetchResult, nowMs: Long) {
         val ttl = when (result) {
             is LyricsFetchResult.Found -> foundTtlMs
             LyricsFetchResult.NotFound -> notFoundTtlMs
@@ -67,13 +84,9 @@ class LyricsCache(
         runCatching { storage.write(hashKey(cacheKey), encodeEntry(entry)) }
     }
 
-    fun remove(cacheKey: String) {
+    private fun removeLocked(cacheKey: String) {
         memory.remove(cacheKey)
         runCatching { disk?.remove(hashKey(cacheKey)) }
-    }
-
-    fun clear() {
-        memory.clear()
     }
 
     private fun putMemory(cacheKey: String, entry: Entry) {

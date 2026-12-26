@@ -105,7 +105,7 @@ class ChatWorkspaceTest {
         }
         onNode(hasSetTextAction()).performTextInput("Keep me")
         onNodeWithContentDescription("Отправить").performClick()
-        onNodeWithText(ChatLabels.English.failedSend).assertIsDisplayed()
+        onNodeWithText(ChatLabels.Russian.failedSend).assertIsDisplayed()
         onNodeWithText("Keep me").assertExists()
         onNodeWithContentDescription("Отправить").performClick()
         onNodeWithContentDescription("Голосовое сообщение").assertIsDisplayed()
@@ -121,11 +121,11 @@ class ChatWorkspaceTest {
                     ChatWorkspaceActions({},{},{_,_->}))
             }
         }
-        onNodeWithText(ChatLabels.English.pending).assertIsDisplayed()
-        onNodeWithText(ChatLabels.English.failed).assertDoesNotExist()
+        onNodeWithText(ChatLabels.Russian.pending).assertIsDisplayed()
+        onNodeWithText(ChatLabels.Russian.failed).assertDoesNotExist()
         runOnIdle { status=UiMessageStatus.Failed }
-        onNodeWithText(ChatLabels.English.failed).assertIsDisplayed()
-        onNodeWithText(ChatLabels.English.pending).assertDoesNotExist()
+        onNodeWithText(ChatLabels.Russian.failed).assertIsDisplayed()
+        onNodeWithText(ChatLabels.Russian.pending).assertDoesNotExist()
     }
 
     @Test fun sharedGlassProgramCompilesWithSkia() {
@@ -161,9 +161,9 @@ class ChatWorkspaceTest {
     @Test fun glassTextMaintainsNormalTextContrastOnNativeAndPortableSurfaces() = runDesktopComposeUiTest(390,844) {
         var mode by mutableStateOf(BeyGramThemeMode.Light)
         var portable by mutableStateOf(false)
-        var labels by mutableStateOf(ChatLabels.English)
+        var labels by mutableStateOf(ChatLabels.Russian)
         val colors = listOf(BeyGramThemeMode.Light to glassLight,
-            BeyGramThemeMode.Dark to glassDark, BeyGramThemeMode.Amoled to glassDark)
+            BeyGramThemeMode.Dark to glassDark, BeyGramThemeMode.Amoled to amoledGlassDark)
         setContent {
             CompositionLocalProvider(PreferPortableGlass provides portable) {
                 BeyGramTheme(mode,BeyGramStyle.LiquidGlass) {
@@ -173,11 +173,11 @@ class ChatWorkspaceTest {
             }
         }
         for ((variant,palette) in colors) for (isPortable in listOf(false,true)) {
-            runOnIdle { mode=variant; portable=isPortable; labels=ChatLabels.English }
+            runOnIdle { mode=variant; portable=isPortable; labels=ChatLabels.Russian }
             val back=onNodeWithContentDescription("Назад",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             val placeholder=onNodeWithText("Сообщение...",useUnmergedTree=true).fetchSemanticsNode().boundsInRoot
             val page=onRoot().captureToImage()
-            runOnIdle { labels=ChatLabels.English.copy(back="",message="") }
+            runOnIdle { labels=ChatLabels.Russian.copy(back="",message="") }
             val background=onRoot().captureToImage()
             val id=variant.name.lowercase()+"-"+if(isPortable) "portable" else "skia"
             assertIconContrast(page,back,"$id Back")

@@ -151,27 +151,33 @@ class MusicPlayerSessionTest {
 
         val prepared = mutableListOf<TrackId>()
         val enqueued = mutableListOf<TrackId>()
+        val engineEvents = mutableListOf<String>()
         val engine = object : BgMixEngine {
             override suspend fun prepare(track: TrackId) { prepared += track }
             override suspend fun enqueue(track: TrackId) { enqueued += track }
             override fun transitionProgress(): Float? = null
-            override suspend fun play() {}
-            override suspend fun pause() {}
-            override suspend fun seekTo(positionMs: Long) {}
+            override suspend fun play() { engineEvents += "play" }
+            override suspend fun pause() { engineEvents += "pause" }
+            override suspend fun seekTo(positionMs: Long) { engineEvents += "seek:$positionMs" }
             override suspend fun close() {}
         }
         val bgDeck = FakeDeck()
         val bgSession = MusicSession(bgDeck, this, bgMixEngine = engine)
+        assertTrue(bgSession.bgMixAvailable)
         bgSession.playQueue(listOf(track("a", "Alpha"), track("b", "Beta")), startIndex = 0)
         testScheduler.runCurrent()
         // Loading sets up playback; first tick while playing evaluates handover.
         bgSession.tick()
         testScheduler.runCurrent()
+        // After prepare() the chip leaves the preparing state, becomes active and drives the engine.
+        assertFalse(bgSession.bgMixPreparing)
+        assertTrue(bgSession.bgMixActive)
         assertEquals(BgMixHandoverBlockReason.Ready, bgSession.bgMixBlockReason)
-        assertTrue(bgSession.bgMixPreparing)
         assertEquals(listOf(TrackId(Provider.TELEGRAM, "a")), prepared)
         assertEquals(listOf(TrackId(Provider.TELEGRAM, "b")), enqueued)
+        assertTrue("play" in engineEvents)
         bgSession.enableBgMix(false)
         assertEquals(BgMixHandoverBlockReason.Disabled, bgSession.bgMixBlockReason)
+        assertFalse(bgSession.bgMixActive)
     }
 }

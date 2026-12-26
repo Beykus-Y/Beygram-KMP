@@ -27,7 +27,6 @@ import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
-import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
@@ -86,6 +85,7 @@ import com.beykus.beygram.kmp.music.titlesFor
 import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
 import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -214,24 +214,21 @@ internal fun YandexMusicPanel(
     tokensStoreOverride: YandexTokensStore? = null,
     openUrlOverride: ((String) -> Boolean)? = null,
 ) {
-    val ownedTransport = remember(transportOverride) {
-        if (transportOverride == null) newMusicHttpEngine()?.let(::MusicTransport) else null
+    val runtimeTransport = LocalMusicRuntime.current?.transport
+    val ownedTransport = remember(transportOverride, runtimeTransport) {
+        if (transportOverride == null && runtimeTransport == null) newMusicHttpEngine()?.let(::MusicTransport) else null
     }
-    val transport = transportOverride ?: ownedTransport
+    val transport = transportOverride ?: runtimeTransport ?: ownedTransport
     DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
     if (transport == null) {
-        Text("Catalog access is not available on this platform yet.")
+        Text("Каталог пока недоступен на этой платформе.")
         return
     }
     val p = workspaceColors()
     val config = configOverride ?: remember { yandexMusicConfig() }
     if (!config.isOAuthConfigured) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Яндекс Музыка", style = MaterialTheme.typography.h6, fontWeight = FontWeight.Bold)
@@ -251,17 +248,23 @@ internal fun YandexMusicPanel(
     }
 
     val scope = rememberCoroutineScope()
-    val oauth = remember(transport) { YandexOAuth(transport) }
     val platformTokenStore = rememberPlatformYandexTokensStore()
     val tokenStore = tokensStoreOverride ?: platformTokenStore
-    val tokensState = remember(tokenStore) { mutableStateOf(tokenStore.read()) }
-    val tokens = tokensState.value
-    fun updateTokens(next: YandexTokens?) {
-        tokensState.value = next
-        tokenStore.write(next)
+    val controller = remember(transport, config, tokenStore, scope) {
+        YandexMusicController(
+            transport = transport,
+            config = config,
+            tokenStore = tokenStore,
+            scope = scope,
+            onLogout = { session.stop() },
+        )
     }
-    val api = remember(transport, config) { YandexMusic(transport, config, { tokensState.value?.accessToken }) }
-    val radio = remember(transport) { YandexRadio(transport) { tokensState.value?.accessToken } }
+    val tokens = controller.tokens
+    val api = controller.api
+    val radio = controller.radio
+    fun updateTokens(next: YandexTokens?, newSignIn: Boolean = false) {
+        controller.updateTokens(next, newSignIn)
+    }
     val platformOpenUrl = rememberExternalUrlOpener()
     val openUrl = openUrlOverride ?: platformOpenUrl
     val deviceId = remember { newDeviceId() }
@@ -279,41 +282,15 @@ internal fun YandexMusicPanel(
         }
     }
 
-    suspend fun refreshSession(): Boolean {
-        val current = tokensState.value ?: return false
-        val refreshToken = current.refreshToken ?: return false
-        return try {
-            when (val res = withTimeout(18_000) { oauth.refresh(config, refreshToken) }) {
-                is Lookup.Found -> {
-                    updateTokens(res.value)
-                    true
-                }
-                Lookup.Unauthorized -> {
-                    updateTokens(null)
-                    false
-                }
-                else -> false
-            }
-        } catch (_: TimeoutCancellationException) {
-            false
-        }
-    }
-
-    suspend fun <T> authorized(block: suspend () -> Lookup<T>): Lookup<T> {
-        var result = withTimeout(20_000) { block() }
-        if (result is Lookup.Unauthorized) {
-            if (refreshSession()) result = withTimeout(20_000) { block() }
-        }
-        return result
-    }
+    suspend fun <T> authorized(block: suspend () -> Lookup<T>): Lookup<T> = controller.authorized(block)
 
     fun startSignIn() {
         if (authBusy || pending != null) return
         authBusy = true
         authNote = ""
-        scope.launch {
+        controller.launch("auth") {
             try {
-                when (val res = withTimeout(18_000) { oauth.requestDeviceCode(config, deviceId) }) {
+                when (val res = controller.requestDeviceCode(deviceId)) {
                     is Lookup.Found -> {
                         pending = res.value
                         authNote = ""
@@ -346,7 +323,7 @@ internal fun YandexMusicPanel(
             remainingMs -= wait
             if (remainingMs <= 0L) break
             val outcome = try {
-                oauth.pollToken(config, code.deviceCode)
+                controller.pollToken(code.deviceCode)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -354,7 +331,7 @@ internal fun YandexMusicPanel(
             }
             when (outcome) {
                 is YandexPollOutcome.Tokens -> {
-                    updateTokens(outcome.tokens)
+                    updateTokens(outcome.tokens, newSignIn = true)
                     pending = null
                     authNote = ""
                     break
@@ -404,12 +381,8 @@ internal fun YandexMusicPanel(
     if (tokens == null) {
         val code = pending
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     Modifier
@@ -437,12 +410,8 @@ internal fun YandexMusicPanel(
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (code == null) {
@@ -500,7 +469,7 @@ internal fun YandexMusicPanel(
                                     copyError = CLIPBOARD_BUSY_MESSAGE
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                             colors = ButtonDefaults.buttonColors(
                                 backgroundColor = Color(0xffffcc00),
                                 contentColor = Color(0xff1a1610),
@@ -512,14 +481,14 @@ internal fun YandexMusicPanel(
                         if (copied) {
                             Text(
                                 "Код скопирован в буфер обмена",
-                                color = Color(0xff1f7a3a),
+                                color = p.online,
                                 style = MaterialTheme.typography.caption,
                                 modifier = Modifier.testTag("yandexCopiedIndicator"),
                             )
                         } else if (copyError != null) {
                             Text(
                                 copyError!!,
-                                color = p.muted,
+                                color = MaterialTheme.colors.error,
                                 style = MaterialTheme.typography.caption,
                                 modifier = Modifier.testTag("yandexCopyError"),
                             )
@@ -530,7 +499,7 @@ internal fun YandexMusicPanel(
                                     authNote = "Не удалось открыть браузер. Откройте ссылку вручную: ${code.verificationUrl}"
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                             modifier = Modifier.fillMaxWidth().testTag("yandexOpenLogin"),
                         ) { Text("Открыть страницу входа", fontWeight = FontWeight.SemiBold) }
                         Row(
@@ -606,8 +575,9 @@ internal fun YandexMusicPanel(
         results = emptyList(); searchBusy = false; searchNote = ""; query = ""; note = ""
     }
 
-    LaunchedEffect(tokens?.accessToken, libraryReload) {
-        val token = tokensState.value ?: return@LaunchedEffect
+    val signInGeneration = controller.signInGeneration
+    LaunchedEffect(signInGeneration, libraryReload) {
+        if (controller.tokens == null) return@LaunchedEffect
         uid = null; likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList()
         openPage = null; collectionTracks = emptyList(); collectionNote = ""
         waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
@@ -656,7 +626,7 @@ internal fun YandexMusicPanel(
         }
     }
 
-    LaunchedEffect(waveSettingsOpen, tokens?.accessToken) {
+    LaunchedEffect(waveSettingsOpen, signInGeneration) {
         if (!waveSettingsOpen || waveServerCatalog != null) return@LaunchedEffect
         try {
             val res = authorized { api.waveSettings() }
@@ -669,8 +639,8 @@ internal fun YandexMusicPanel(
     }
 
     // Smooth search: debounce typing, cancel stale queries, and let the button search immediately.
-    LaunchedEffect(tokens?.accessToken, query, searchNonce) {
-        if (tokensState.value == null) return@LaunchedEffect
+    LaunchedEffect(signInGeneration, query, searchNonce) {
+        if (controller.tokens == null) return@LaunchedEffect
         val q = query.trim()
         if (q.isEmpty()) {
             results = emptyList(); searchNote = ""; searchBusy = false
@@ -728,7 +698,7 @@ internal fun YandexMusicPanel(
         if (resolving != null) return
         resolving = track.id.id
         report("")
-        scope.launch {
+        controller.launch("resolve") {
             try {
                 val res = authorized { api.resolve(track.id) }
                 when (res) {
@@ -740,15 +710,18 @@ internal fun YandexMusicPanel(
                             val isCurrent = item.id == track.id && index == start
                             QueueTrack(
                                 key = "yandex:${item.id.id}:$index",
+                                catalogProvider = item.id.provider,
+                                catalogVisibility = item.visibility,
                                 title = item.title,
-                                artist = item.artist + if (isCurrent && stream.previewOnly) " · preview" else "",
-                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id) else null,
+                                artist = item.artist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
+                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id, previewOnly = stream.previewOnly) else null,
                                 artworkUrl = item.artworkUrl,
                                 durationMs = item.durationMs,
                                 bgMixEligible = false,
+                                previewOnly = isCurrent && stream.previewOnly,
                                 resolve = {
                                     val next = authorized { api.resolve(item.id) }
-                                    if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls, trackId = item.id.id) else null
+                                    if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls, trackId = item.id.id, previewOnly = next.value.previewOnly) else null
                                 },
                             )
                         }
@@ -776,7 +749,7 @@ internal fun YandexMusicPanel(
         val wasLiked = track.id.id in likedIds
         likingId = track.id.id
         likedIds = if (wasLiked) likedIds - track.id.id else likedIds + track.id.id
-        scope.launch {
+        controller.launch("like") {
             try {
                 val res = authorized { api.setLiked(accountUid, track.id.id, !wasLiked) }
                 when (res) {
@@ -822,7 +795,7 @@ internal fun YandexMusicPanel(
         waveStarted = false
         val seeds = activeWaveSeeds()
         val history = if (clearQueue) emptyList() else waveQueue
-        scope.launch {
+        controller.launch("wave") {
             try {
                 when (val res = authorized { radio.start(seeds = seeds, queue = history) }) {
                     is Lookup.Found -> {
@@ -857,7 +830,7 @@ internal fun YandexMusicPanel(
         if (waveBusy || resolving != null) return
         waveBusy = true
         waveNote = ""
-        scope.launch {
+        controller.launch("wave") {
             try {
                 val sessionId = waveSessionId
                 suspend fun requestBatch(): Lookup<YandexWaveBatch> =
@@ -903,7 +876,8 @@ internal fun YandexMusicPanel(
         collectionTracks = emptyList()
         collectionNote = ""
         collectionBusy = true
-        scope.launch {
+        // Opening another playlist cancels the previous request instead of racing it.
+        controller.launch("playlist") {
             try {
                 when (val res = authorized { api.playlistTracks(accountUid, playlist.kind) }) {
                     is Lookup.Found -> collectionTracks = res.value
@@ -923,7 +897,7 @@ internal fun YandexMusicPanel(
     }
 
     fun logout() {
-        updateTokens(null)
+        controller.logout()
         pending = null
         authNote = ""
         resetAuthenticatedState()
@@ -968,12 +942,8 @@ internal fun YandexMusicPanel(
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { logout() }) { Text("Выйти", color = p.muted) }
             }
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp)),
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     YandexCoverBox(coverUrl, Modifier.size(96.dp), corner = 18.dp, symbol = "♥", symbolSize = 32.sp)
@@ -1102,12 +1072,8 @@ internal fun YandexMusicPanel(
         }
 
         // Library: «Мне нравится» + playlists
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1146,12 +1112,11 @@ internal fun YandexMusicPanel(
                 }
                 if (!libraryBusy && libraryNote.isBlank() || likedIds.isNotEmpty() || likedTracks.isNotEmpty() || playlists.isNotEmpty()) {
                     // Liked card
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
+                    ProviderWorkspaceCard(
                         color = p.soft,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(workspaceGeometry().cardRadius))
                             .clickable(enabled = likedIds.isNotEmpty() || likedTracks.isNotEmpty()) {
                                 openPage = YandexCollectionPage.Liked
                                 collectionTracks = likedTracks
@@ -1175,7 +1140,7 @@ internal fun YandexMusicPanel(
                                     Text(
                                         likedTracks.first().title + " · " + likedTracks.first().artist,
                                         style = MaterialTheme.typography.caption,
-                                        color = p.text.copy(alpha = 0.55f),
+                                        color = p.muted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1221,12 +1186,8 @@ internal fun YandexMusicPanel(
         }
 
         // Search: debounced as you type, immediate by button.
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1247,7 +1208,7 @@ internal fun YandexMusicPanel(
                                 searchNonce++
                             }
                         }),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("yandexSearchField")
@@ -1328,7 +1289,7 @@ private fun YandexWaveHero(
     onSettings: () -> Unit,
     onLogout: () -> Unit,
 ) {
-    Surface(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
+    ProviderWorkspaceCard(modifier = Modifier.fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -1451,7 +1412,7 @@ private fun YandexWaveHero(
 
 @Composable
 private fun YandexSettingChip(label: String, selected: Boolean, onClick: () -> Unit, tag: String? = null) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(workspaceGeometry().buttonRadius)
     Box(
         Modifier
             .clip(shape)
@@ -1495,12 +1456,8 @@ private fun YandexWaveSettingsCard(
     var draft by remember(initial) { mutableStateOf(initial) }
     var choice by remember(serverChoice) { mutableStateOf(serverChoice) }
     val coveredIds = remember(serverGroups) { serverGroups.map { it.id }.toSet() }
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colors.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(24.dp))
+    ProviderWorkspaceCard(
+        modifier = Modifier.fillMaxWidth()
             .testTag("yandexWaveSettingsCard"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1679,12 +1636,8 @@ internal fun YandexTrackListCard(
             letterSpacing = 0.8.sp,
             modifier = Modifier.padding(horizontal = 6.dp),
         )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colors.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, p.text.copy(alpha = 0.1f), RoundedCornerShape(20.dp)),
+        ProviderWorkspaceCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 tracks.forEachIndexed { index, track ->
@@ -1762,7 +1715,7 @@ private fun YandexTrackRow(
             )
             val duration = formatDuration(track.durationMs)
             if (duration.isNotBlank()) {
-                Text(duration, style = MaterialTheme.typography.caption, color = p.text.copy(alpha = 0.52f))
+                Text(duration, style = MaterialTheme.typography.caption, color = p.muted)
             }
         }
         Box(
@@ -1787,7 +1740,7 @@ private fun YandexTrackRow(
                     when {
                         resolving -> "…"
                         isPlaying -> "Пауза"
-                        else -> "Play"
+                        else -> "Слушать"
                     },
                     color = if (enabled) p.accentInk else p.muted,
                     fontWeight = FontWeight.SemiBold,

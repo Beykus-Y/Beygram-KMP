@@ -133,6 +133,59 @@ class StorageAndSessionsTdDesktopTest {
     }
 
     @Test
+    fun desktopStorageSettingsStorePersistsAndReloadsPerScope() {
+        val dir = java.nio.file.Files.createTempDirectory("storage-settings-store")
+        try {
+            val file = dir.resolve("storage-settings-scope.properties").toFile()
+            val store = com.beykus.beygram.kmp.storage.DesktopStorageSettingsStore(file)
+            assertTrue(store.update { it.copy(sizeLimit = StorageSizeLimit.FiveGigabytes, retention = com.beykus.beygram.kmp.storage.StorageRetention.Week) }.isSuccess)
+            val reloaded = com.beykus.beygram.kmp.storage.DesktopStorageSettingsStore(file)
+            assertEquals(StorageSizeLimit.FiveGigabytes, reloaded.settings.value.sizeLimit)
+            assertEquals(com.beykus.beygram.kmp.storage.StorageRetention.Week, reloaded.settings.value.retention)
+            assertTrue(file.isFile)
+            assertTrue(reloaded.update { it.copy(sizeLimit = StorageSizeLimit.OneGigabyte) }.isSuccess)
+            assertEquals(StorageSizeLimit.OneGigabyte, com.beykus.beygram.kmp.storage.DesktopStorageSettingsStore(file).settings.value.sizeLimit)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearingStorageInvokesMemoryCacheCallbackButApplyingPolicyDoesNot() = runTest {
+        var cleared = 0
+        val transport = object : TdStorageTransport {
+            override suspend fun getStorageStatistics(timeoutMs: Long) = StorageStatistics(
+                size = 100L,
+                count = 1,
+                byChat = listOf(
+                    StorageStatisticsByChat(
+                        chatId = 1L,
+                        size = 100L,
+                        count = 1,
+                        byFileType = listOf(StorageStatisticsByFileType(FileTypePhoto, 100L, 1)),
+                    )
+                ),
+            )
+
+            override suspend fun getStorageStatisticsFast() = StorageStatisticsFast(
+                filesSize = 100L,
+                fileCount = 1,
+                databaseSize = 10L,
+                languagePackDatabaseSize = 0L,
+                logSize = 0L,
+            )
+
+            override suspend fun optimizeStorage(request: OptimizeStorage, timeoutMs: Long) =
+                StorageStatistics(size = 0L, count = 0, byChat = emptyList())
+        }
+        val repo = TdStorageRepository(transport, onStorageCleared = { cleared++ })
+        repo.applyCachePolicy(CachePolicy(maxBytes = 2L * 1024 * 1024 * 1024, maxAgeSeconds = 7 * 86400)).getOrThrow()
+        assertEquals(0, cleared)
+        repo.clearStorage(setOf(StorageCategory.Photos)) { _, _ -> }.getOrThrow()
+        assertEquals(1, cleared)
+    }
+
+    @Test
     fun storageControllerPreservesTouchedSelectionAcrossRefresh() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)

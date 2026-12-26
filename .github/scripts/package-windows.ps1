@@ -46,10 +46,18 @@ if (!$p.WaitForExit(95000)) {
     $p.Kill($true)
     throw 'Portable smoke did not exit in time'
 }
+function Format-SanitizedLog([string]$text) {
+    if ([string]::IsNullOrEmpty($text)) { return '' }
+    $clean = $text -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '?'
+    $clean = $clean -replace '(?i)(https?://[^\s?#]+)\?[^\s]*', '$1?<redacted>'
+    $clean = $clean -replace '(?i)\b(token|secret|password|passwd|hash|sign|key|auth)=([^\s&]+)', '$1=<redacted>'
+    if ($clean.Length -gt 2000) { $clean = $clean.Substring($clean.Length - 2000) }
+    return $clean
+}
 if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $report) -or
     (Get-Content -Raw -LiteralPath $report) -ne 'window-visible; TDLib=1.8.71') {
-    Write-Host ($stdout.GetAwaiter().GetResult())
-    Write-Host ($stderr.GetAwaiter().GetResult())
+    Write-Host (Format-SanitizedLog ($stdout.GetAwaiter().GetResult()))
+    Write-Host (Format-SanitizedLog ($stderr.GetAwaiter().GetResult()))
     throw "Portable launcher exit=$($p.ExitCode); smoke-report-present=$(Test-Path -LiteralPath $report)"
 }
 $commit | Set-Content -Encoding ascii (Join-Path $out.FullName 'BUILD-COMMIT.txt')

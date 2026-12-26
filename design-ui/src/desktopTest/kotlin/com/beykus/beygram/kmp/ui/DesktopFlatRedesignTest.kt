@@ -90,8 +90,8 @@ class DesktopFlatRedesignTest {
         waitUntil(timeoutMillis = 2_000) {
             onAllNodesWithContentDescription("Скопировано").fetchSemanticsNodes().isNotEmpty()
         }
-        onNodeWithContentDescription("Звонок action").performClick()
-        onNodeWithContentDescription("Поиск action").performClick()
+        onNodeWithContentDescription("Звонок").performClick()
+        onNodeWithContentDescription("Поиск").performClick()
         runOnIdle {
             assertEquals(1, calls)
             assertEquals(1, searches)

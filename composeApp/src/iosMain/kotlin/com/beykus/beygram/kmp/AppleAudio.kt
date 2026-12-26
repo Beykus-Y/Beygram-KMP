@@ -18,6 +18,8 @@ interface AppleAudioOutput {
     fun isPlaying(): Boolean
     fun isWaiting(): Boolean
     fun hasFailed(): Boolean
+    /** True only after AVPlayerItemDidPlayToEndTime fired for the current item (not on focus/route pause). */
+    fun endedNaturally(): Boolean
     fun closeAudio()
 }
 

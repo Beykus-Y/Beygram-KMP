@@ -18,6 +18,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.ui.LocalChatMediaLoader
 import com.beykus.beygram.kmp.ui.UiMediaState
 import com.beykus.beygram.kmp.ui.stickers.LocalRawMediaLoader
+import com.beykus.beygram.kmp.ui.stickers.LocalChatPlaybackActiveUi
 import com.beykus.beygram.kmp.ui.stickers.RawMediaState
 import com.beykus.beygram.kmp.ui.workspacePalette
 
@@ -69,13 +73,23 @@ fun VideoNoteMessageBubble(
     circleSize: Dp = 200.dp,
     timeLabel: String = "",
     outgoing: Boolean = false,
-    labels: UiVideoNoteLabels = UiVideoNoteLabels.English,
+    labels: UiVideoNoteLabels = UiVideoNoteLabels.Russian,
     onPlayed: () -> Unit = {},
     onLongPress: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
+    val limitSeconds = videoNotePlaybackLimitSeconds()
+    val durationLimited = limitSeconds != null && videoNote.durationSeconds > limitSeconds
+    val playbackSupported = videoNotePlaybackSupported() && !durationLimited
+    val unavailableLabel = if (durationLimited && limitSeconds != null)
+        "${labels.durationLimit}: ${formatDuration(limitSeconds)}" else labels.unavailable
+    val coordinator = LocalVideoNotePlaybackCoordinator.current
+    val chatPlaybackActive = LocalChatPlaybackActiveUi.current
+    val owner = remember(videoNote.file) { Any() }
+    val currentOnPlayed by rememberUpdatedState(onPlayed)
+    var unavailableNoticed by remember(videoNote.file) { mutableStateOf(false) }
 
     // Decode instant minithumbnail bytes (unless secret)
     val miniPreview by produceState<ImageBitmap?>(null, videoNote.minithumbnailBytes, videoNote.isSecret) {
@@ -118,48 +132,78 @@ fun VideoNoteMessageBubble(
     val isDownloading = rawState is RawMediaState.Downloading
     val downloadFailed = rawState is RawMediaState.Failed || rawState is RawMediaState.TooLarge || rawState is RawMediaState.Unavailable
 
+    fun resetPlayback() {
+        pendingPlayAfterDownload = false
+        playing = false
+        activeSession = false
+        progressFraction = 0f
+        remainingSeconds = videoNote.durationSeconds
+    }
+
+    fun togglePlayback() {
+        if (!activeSession || !chatPlaybackActive) return
+        playing = !playing
+        coordinator?.setPlaying(owner, playing)
+    }
+
+    fun startPlayback() {
+        val ref = videoNote.file ?: return
+        if (!chatPlaybackActive || !playbackSupported || !ref.allowed || videoNote.isSecret || readyMedia == null) return
+        playbackFailed = false
+        if (coordinator != null && !coordinator.start(owner, ref, videoNote.durationSeconds * 1000L, ::togglePlayback, ::resetPlayback)) return
+        activeSession = true
+        playing = true
+    }
+
+    DisposableEffect(owner, coordinator) { onDispose { coordinator?.detach(owner) } }
+    LaunchedEffect(chatPlaybackActive, videoNote.file?.allowed, videoNote.isSecret, readyMedia, playbackSupported) {
+        if (!chatPlaybackActive || !playbackSupported || videoNote.file?.allowed != true || videoNote.isSecret || readyMedia == null) {
+            if (activeSession) { coordinator?.detach(owner); resetPlayback() }
+            if (!chatPlaybackActive || !playbackSupported || videoNote.file?.allowed != true || videoNote.isSecret) {
+                coordinator?.cancelPending(owner)
+                pendingPlayAfterDownload = false
+            }
+        }
+    }
     LaunchedEffect(readyMedia, pendingPlayAfterDownload) {
         if (readyMedia != null && pendingPlayAfterDownload) {
             pendingPlayAfterDownload = false
-            playbackFailed = false
-            activeSession = true
-            playing = true
-            if (!playedMarked) {
-                playedMarked = true
-                onPlayed()
-            }
+            startPlayback()
         }
     }
-
     LaunchedEffect(downloadFailed) {
-        if (downloadFailed) pendingPlayAfterDownload = false
+        if (downloadFailed) { coordinator?.cancelPending(owner); pendingPlayAfterDownload = false }
     }
 
-    val canDownload = videoNote.file?.allowed == true && rawMediaLoader != null
+    val canDownload = videoNote.file?.allowed == true && !videoNote.isSecret && rawMediaLoader != null
 
     fun handleClick() {
-        if (!canDownload) return
-        if (readyMedia == null) {
-            if (!isDownloading) {
-                pendingPlayAfterDownload = true
-                downloadAttempt++
-            }
-        } else {
-            playbackFailed = false
-            if (!activeSession) {
-                activeSession = true
-                playing = true
-                if (!playedMarked) {
-                    playedMarked = true
-                    onPlayed()
-                }
-            } else {
-                playing = !playing
-            }
+        if (!canDownload || !chatPlaybackActive) return
+        if (!playbackSupported) {
+            // Unsupported platform or an explicitly bounded native decoder: never fake playback.
+            unavailableNoticed = true
+            if (!durationLimited && readyMedia == null && !isDownloading) downloadAttempt++
+            return
         }
+        if (activeSession) {
+            if (coordinator != null) coordinator.toggle(owner) else togglePlayback()
+            return
+        }
+        val ref = videoNote.file ?: return
+        if (pendingPlayAfterDownload) {
+            coordinator?.cancelPending(owner)
+            pendingPlayAfterDownload = false
+            return
+        }
+        if (coordinator != null && !coordinator.request(owner, ref) { pendingPlayAfterDownload = false }) return
+        if (readyMedia == null) {
+            pendingPlayAfterDownload = true
+            if (!isDownloading) downloadAttempt++
+        } else startPlayback()
     }
 
     val stateDesc = when {
+        !playbackSupported && unavailableNoticed -> unavailableLabel
         playing -> labels.playingState
         activeSession -> labels.pausedState
         isDownloading -> labels.loadingState
@@ -183,6 +227,7 @@ fun VideoNoteMessageBubble(
                     .fillMaxSize()
                     .clip(CircleShape)
                     .background(VideoNoteBackdropBrush)
+                    .testTag("videoNoteBubble")
                     .combinedClickable(
                         role = Role.Button,
                         onClickLabel = if (playing) labels.pauseAction else labels.playAction,
@@ -216,16 +261,19 @@ fun VideoNoteMessageBubble(
                         onProgress = { posMs, durMs ->
                             progressFraction = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
                             remainingSeconds = ((durMs - posMs + 500L) / 1000L).toInt().coerceAtLeast(0)
+                            coordinator?.update(owner, playing, posMs, durMs)
+                            if (playing && posMs > 0L && !playedMarked) {
+                                playedMarked = true
+                                currentOnPlayed()
+                            }
                         },
                         onEnded = {
-                            playing = false
-                            activeSession = false
-                            progressFraction = 0f
-                            remainingSeconds = videoNote.durationSeconds
+                            coordinator?.detach(owner)
+                            resetPlayback()
                         },
                         onError = {
-                            playing = false
-                            activeSession = false
+                            coordinator?.detach(owner)
+                            resetPlayback()
                             playbackFailed = true
                         },
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
@@ -245,13 +293,22 @@ fun VideoNoteMessageBubble(
 
                 // Center status overlay
                 when {
+                    !playbackSupported && unavailableNoticed -> Text(
+                        text = unavailableLabel,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                     isDownloading -> CircularProgressIndicator(
                         modifier = Modifier.size(38.dp),
                         color = Color.White,
                         strokeWidth = 3.dp,
                     )
                     (downloadFailed && downloadAttempt > 0) || playbackFailed -> Text(
-                        text = labels.downloadFailed,
+                        text = if (playbackFailed) labels.playbackFailed else labels.downloadFailed,
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center,

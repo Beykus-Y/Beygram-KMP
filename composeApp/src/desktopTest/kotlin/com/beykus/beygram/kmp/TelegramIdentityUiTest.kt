@@ -9,18 +9,44 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class TelegramIdentityUiTest {
+    @Test fun appearanceIsAvailableBeforeAuthAndPreservesLoginState() = runDesktopComposeUiTest(780, 560) {
+        val fixture = IdentityFixture(reject = false)
+        val store = object : com.beykus.beygram.kmp.ui.AppearanceStore {
+            var record: String? = null
+            override fun read(): String? = record
+            override fun write(record: String) { this.record = record }
+        }
+        setContent { App(fixture, appearanceStore = store) }
+        onNodeWithTag("loginField").performTextInput("123")
+        onNodeWithTag("appearanceNavButton").performClick()
+        onNodeWithTag("appearanceChoiceAmoled").performClick()
+        runOnIdle { assertEquals("1:Amoled:LiquidGlass", store.record) }
+        onNodeWithTag("appearanceDone").performClick()
+        onNodeWithTag("loginField").assertIsDisplayed()
+        // The appearance dialog is device-local and must not send authentication requests.
+        onNodeWithTag("loginField").assertTextContains("123")
+        runOnIdle {
+            assertEquals(
+                if (System.getenv("KMP_IDENTITY_PROOF") == "embedded") listOf(42 to "0".repeat(32))
+                else emptyList(),
+                fixture.configurations,
+            )
+        }
+    }
+
     @Test fun startupMatchesTheBuiltIdentity() {
         val embedded = System.getenv("KMP_IDENTITY_PROOF") == "embedded"
         runDesktopComposeUiTest(780, 560) {
             val fixture = IdentityFixture(reject = false)
             setContent { App(fixture) }
             if (embedded) {
-                onNodeWithText("Phone number with country code").assertIsDisplayed()
-                onNodeWithText("Telegram API ID").assertDoesNotExist()
+                onNodeWithText("Номер телефона с кодом страны").assertIsDisplayed()
+                onNodeWithTag("loginField").assertIsDisplayed()
+                onNodeWithTag("loginHashField").assertDoesNotExist()
                 runOnIdle { assertEquals(listOf(42 to "0".repeat(32)), fixture.configurations) }
             } else {
-                onNodeWithText("Telegram API ID").assertIsDisplayed()
-                onNodeWithText("Telegram API hash").assertIsDisplayed()
+                onNodeWithTag("loginField").assertIsDisplayed()
+                onNodeWithTag("loginHashField").assertIsDisplayed()
                 runOnIdle { assertEquals(emptyList(), fixture.configurations) }
             }
         }
@@ -31,10 +57,10 @@ class TelegramIdentityUiTest {
         runDesktopComposeUiTest(780, 560) {
             val fixture = IdentityFixture(reject = true)
             setContent { App(fixture) }
-            onNodeWithText("Telegram API ID").assertIsDisplayed()
-            onNodeWithText("Telegram API hash").assertIsDisplayed()
+            onNodeWithTag("loginField").assertIsDisplayed()
+            onNodeWithTag("loginHashField").assertIsDisplayed()
             onNodeWithText("Fixture error must not be shown", substring = true).assertDoesNotExist()
-            onNodeWithText("Preparing Telegram sign-in").assertDoesNotExist()
+            onNodeWithText("Подготовка входа в Telegram").assertDoesNotExist()
             runOnIdle { assertEquals(1, fixture.configurations.size) }
         }
     }

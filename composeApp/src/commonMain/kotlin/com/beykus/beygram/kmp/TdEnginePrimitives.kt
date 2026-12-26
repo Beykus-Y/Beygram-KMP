@@ -7,25 +7,24 @@ import io.xbot.tdlib.api.ConnectionStateReady
 import io.xbot.tdlib.api.ConnectionStateUpdating
 import io.xbot.tdlib.api.ConnectionStateWaitingForNetwork
 import io.xbot.tdlib.client.TdException
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
+import kotlin.concurrent.Volatile
 
 /**
  * KMP port of BeyGram Android's `CoalescedPublisher`: runs [publish] at most once per burst window.
  * The first [request] schedules a run after [delayMs]; subsequent requests before that run join it.
  * [flushNow] runs [publish] immediately (serialized with any scheduled run) for imperative operations
- * such as explicit pagination or folder selection.
+ * such as explicit pagination or folder selection. A scheduled run that was superseded by [flushNow]
+ * does not publish a second time.
  */
 internal class CoalescedPublisher(
     private val scope: CoroutineScope,
@@ -35,20 +34,26 @@ internal class CoalescedPublisher(
     private val stateLock = Mutex()
     private val publishLock = Mutex()
     private var queued = false
+    private var generation = 0L
 
     suspend fun request() {
-        val shouldSchedule = stateLock.withLock {
-            if (queued) false else {
-                queued = true
-                true
-            }
+        val ticket = stateLock.withLock {
+            if (queued) return
+            queued = true
+            ++generation
         }
-        if (!shouldSchedule) return
         scope.launch {
             if (delayMs > 0L) delay(delayMs)
             publishLock.withLock {
-                stateLock.withLock { queued = false }
-                publish()
+                val stillPending = stateLock.withLock {
+                    if (!queued || generation != ticket) {
+                        false
+                    } else {
+                        queued = false
+                        true
+                    }
+                }
+                if (stillPending) publish()
             }
         }
     }
@@ -56,7 +61,10 @@ internal class CoalescedPublisher(
     /** Executes [publish] immediately, clearing any pending coalesced trigger. */
     suspend fun flushNow() {
         publishLock.withLock {
-            stateLock.withLock { queued = false }
+            stateLock.withLock {
+                queued = false
+                generation++
+            }
             publish()
         }
     }
@@ -64,28 +72,59 @@ internal class CoalescedPublisher(
 
 /**
  * Priority-ordered coroutine semaphore.
- * When a permit is released, the waiter with the highest [priority] (ties broken by FIFO arrival order)
- * receives the permit next. Supports dynamic priority promotion for an active waiter and clean cancellation.
+ *
+ * When a permit is released, the waiter with the highest effective priority (ties broken by FIFO arrival order)
+ * receives the permit next. Every time a waiter is passed over by another waiter, its effective priority grows by
+ * [agingStep], so low-priority lanes cannot starve under continuous high-priority pressure.
+ * Acquisition never busy-spins: all bookkeeping happens under [lock] with [Mutex.withLock] outside suspension.
  */
-internal class PriorityLaneSemaphore(private val maxPermits: Int) {
+internal class PriorityLaneSemaphore(
+    private val maxPermits: Int,
+    private val agingStep: Int = DEFAULT_AGING_STEP,
+) {
     init {
         require(maxPermits > 0) { "maxPermits must be positive" }
+        require(agingStep >= 0) { "agingStep must not be negative" }
     }
 
-    private class Waiter(
-        var priority: Int,
+    /** Handle that lets a caller promote the priority of a waiter queued for a permit. */
+    class Token internal constructor() {
+        @Volatile internal var pendingPriority: Int = Int.MIN_VALUE
+        @Volatile internal var waiter: Waiter? = null
+    }
+
+    internal class Waiter(
+        val priority: Int,
         val sequence: Long,
-        val continuation: CancellableContinuation<Unit>,
-        var granted: Boolean = false,
-    )
+    ) {
+        val ready = CompletableDeferred<Unit>()
+        @Volatile var promotedPriority: Int = Int.MIN_VALUE
+        var token: Token? = null
+        var passedOver: Int = 0
+        var granted: Boolean = false
+        val basePriority: Int get() = maxOf(priority, promotedPriority)
+    }
 
     private val lock = Mutex()
     private var available = maxPermits
     private var nextSequence = 0L
     private val waiters = mutableListOf<Waiter>()
 
-    suspend fun <T> withPermit(priority: Int, block: suspend () -> T): T {
-        acquire(priority)
+    private fun effectivePriority(waiter: Waiter): Int {
+        val bonus = (waiter.passedOver.toLong() * agingStep).coerceAtMost(MAX_AGING_BONUS)
+        return waiter.basePriority + bonus.toInt()
+    }
+
+    /** Raises the priority of a queued caller holding [token]; safe to call while it is waiting. */
+    fun promote(token: Token, priority: Int) {
+        if (priority > token.pendingPriority) token.pendingPriority = priority
+        token.waiter?.let { waiter ->
+            if (priority > waiter.promotedPriority) waiter.promotedPriority = priority
+        }
+    }
+
+    suspend fun <T> withPermit(priority: Int, token: Token? = null, block: suspend () -> T): T {
+        acquire(priority, token)
         return try {
             block()
         } finally {
@@ -93,103 +132,68 @@ internal class PriorityLaneSemaphore(private val maxPermits: Int) {
         }
     }
 
-    suspend fun acquire(priority: Int) {
-        val acquiredImmediately = lock.withLock {
+    suspend fun acquire(priority: Int, token: Token? = null) {
+        val waiter = lock.withLock {
             if (available > 0) {
                 available--
-                true
-            } else {
-                false
-            }
-        }
-        if (acquiredImmediately) return
-        acquireSlow(priority)
-    }
-
-    private suspend fun acquireSlow(priority: Int) {
-        while (true) {
-            var waiter: Waiter? = null
-            var acquired = false
-            try {
-                suspendCancellableCoroutine<Unit> { cont ->
-                    if (!lock.tryLock()) {
-                        cont.resume(Unit)
-                        return@suspendCancellableCoroutine
-                    }
-                    try {
-                        if (available > 0) {
-                            available--
-                            acquired = true
-                            cont.resume(Unit)
-                        } else {
-                            val w = Waiter(priority, nextSequence++, cont)
-                            waiter = w
-                            waiters.add(w)
-                            cont.invokeOnCancellation {
-                                if (lock.tryLock()) {
-                                    try {
-                                        waiters.remove(w)
-                                    } finally {
-                                        lock.unlock()
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        lock.unlock()
-                    }
-                }
-            } catch (e: CancellationException) {
-                if (waiter?.granted == true) {
-                    withContext(NonCancellable) { release() }
-                }
-                throw e
-            }
-            if (acquired || waiter != null) return
-            val gotPermit = lock.withLock {
-                if (available > 0) {
-                    available--
-                    true
-                } else {
-                    false
-                }
-            }
-            if (gotPermit) return
-        }
-    }
-
-    @OptIn(InternalCoroutinesApi::class)
-    suspend fun release() {
-        while (true) {
-            val next: Waiter? = lock.withLock {
-                waiters.removeAll { !it.continuation.isActive }
-                if (waiters.isEmpty()) {
-                    if (available < maxPermits) available++
-                    null
-                } else {
-                    var bestIndex = 0
-                    var best = waiters[0]
-                    for (i in 1 until waiters.size) {
-                        val candidate = waiters[i]
-                        if (candidate.priority > best.priority ||
-                            (candidate.priority == best.priority && candidate.sequence < best.sequence)
-                        ) {
-                            best = candidate
-                            bestIndex = i
-                        }
-                    }
-                    waiters.removeAt(bestIndex)
-                }
-            }
-            if (next == null) return
-            val token = next.continuation.tryResume(Unit)
-            if (token != null) {
-                next.granted = true
-                next.continuation.completeResume(token)
                 return
             }
-            // Waiter was cancelled before resume: loop to hand permit to next waiter or return to pool.
+            Waiter(priority, nextSequence++).also { created ->
+                if (token != null) {
+                    if (token.pendingPriority > created.promotedPriority) {
+                        created.promotedPriority = token.pendingPriority
+                    }
+                    created.token = token
+                    token.waiter = created
+                }
+                waiters.add(created)
+            }
         }
+        try {
+            waiter.ready.await()
+        } catch (cancelled: CancellationException) {
+            val wasGranted = lock.withLock {
+                waiters.remove(waiter)
+                if (waiter.token?.waiter === waiter) waiter.token?.waiter = null
+                waiter.granted
+            }
+            if (wasGranted) withContext(NonCancellable) { release() }
+            throw cancelled
+        }
+    }
+
+    suspend fun release() {
+        val next: Waiter = lock.withLock {
+            if (waiters.isEmpty()) {
+                if (available < maxPermits) available++
+                return
+            }
+            var bestIndex = 0
+            for (index in 1 until waiters.size) {
+                val candidate = waiters[index]
+                val best = waiters[bestIndex]
+                val candidatePriority = effectivePriority(candidate)
+                val bestPriority = effectivePriority(best)
+                if (candidatePriority > bestPriority ||
+                    (candidatePriority == bestPriority && candidate.sequence < best.sequence)
+                ) {
+                    bestIndex = index
+                }
+            }
+            for (index in waiters.indices) {
+                if (index != bestIndex) waiters[index].passedOver++
+            }
+            waiters.removeAt(bestIndex).also { chosen ->
+                chosen.granted = true
+                if (chosen.token?.waiter === chosen) chosen.token?.waiter = null
+            }
+        }
+        next.ready.complete(Unit)
+    }
+
+    private companion object {
+        const val DEFAULT_AGING_STEP = 4
+        const val MAX_AGING_BONUS = 1_000_000L
     }
 }
 
@@ -228,22 +232,85 @@ internal object TdDownloadPriority {
 }
 
 internal object TdErrorClassification {
+    private val FLOOD_WAIT_RETRY = Regex("FLOOD_WAIT_(\\d+)", RegexOption.IGNORE_CASE)
+
     fun isNotFound(error: Throwable): Boolean = (error as? TdException)?.code == 404
 
     fun isFloodWait(error: Throwable): Boolean {
         val td = error as? TdException ?: return false
-        return td.code == 429 || td.message?.contains("FLOOD_WAIT", ignoreCase = true) == true
+        return td.code == 429 || isFloodWaitMessage(td.message)
     }
 
+    /** Server-specified retry delay from a `FLOOD_WAIT_<seconds>` error message, when present. */
+    fun floodRetryAfterSeconds(error: Throwable): Long? {
+        val td = error as? TdException ?: return null
+        val match = FLOOD_WAIT_RETRY.find(td.message.orEmpty()) ?: return null
+        return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    private fun isFloodWaitMessage(message: String?): Boolean =
+        message != null && (message.contains("FLOOD_WAIT", ignoreCase = true) ||
+            message.contains("Too Many Requests", ignoreCase = true))
+
     /**
-     * Transient errors worth retrying with backoff (network hiccups, timeouts, 429, 5xx).
+     * Transient errors worth retrying with backoff (network hiccups, timeouts, 429/FLOOD_WAIT, 5xx).
      * Permanent errors (400/401/403/404) and cancellations are never retried.
      */
     fun isTransientDownloadError(error: Throwable): Boolean {
         if (error is CancellationException && error !is TimeoutCancellationException) return false
         if (error is TimeoutCancellationException) return true
         val td = error as? TdException ?: return false
-        return td.code == 408 || td.code == 429 || td.code in 500..599
+        return td.code == 408 || td.code == 429 || td.code in 500..599 || isFloodWaitMessage(td.message)
+    }
+}
+
+/**
+ * Bounded media grant and per-chat blacklist bookkeeping.
+ *
+ * Grants are trimmed to [DEFAULT_GRANT_LIMIT] but refs with live observers (or otherwise protected by [isLive])
+ * are never evicted. Deletion/edit blacklists are bounded per chat instead of globally, so a busy chat cannot
+ * flush another chat's revoked message ids out of memory.
+ */
+internal object ChatMediaLedger {
+    const val DEFAULT_GRANT_LIMIT = 1500
+    const val DEFAULT_PER_CHAT_BLACKLIST = 4096
+
+    fun boundGrants(
+        previous: Set<ChatMediaRef>,
+        added: ChatMediaRef?,
+        limit: Int = DEFAULT_GRANT_LIMIT,
+        isLive: (ChatMediaRef) -> Boolean,
+    ): Set<ChatMediaRef> {
+        val next = if (added != null) previous + added else previous
+        if (next.size <= limit) return next
+        val protected = LinkedHashSet<ChatMediaRef>()
+        for (ref in next) if (isLive(ref)) protected += ref
+        val keep = (limit - protected.size).coerceAtLeast(0)
+        if (keep == 0) return protected
+        val rest = next.filterTo(ArrayList()) { it !in protected }
+        val result = LinkedHashSet<ChatMediaRef>(protected.size + keep)
+        result += protected
+        result += rest.takeLast(keep)
+        return result
+    }
+
+    fun <V> putPerChat(
+        previous: Map<Long, Map<Long, V>>,
+        chat: Long,
+        entries: Map<Long, V>,
+        limit: Int = DEFAULT_PER_CHAT_BLACKLIST,
+    ): Map<Long, Map<Long, V>> {
+        if (entries.isEmpty()) return previous
+        val merged = LinkedHashMap<Long, V>(previous[chat].orEmpty())
+        for ((message, value) in entries) {
+            merged.remove(message)
+            merged[message] = value
+        }
+        while (merged.size > limit) {
+            val oldest = merged.keys.first()
+            merged.remove(oldest)
+        }
+        return previous + (chat to merged)
     }
 }
 

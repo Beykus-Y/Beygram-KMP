@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.android
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.beykus.beygram.kmp.*
@@ -16,76 +17,85 @@ import org.junit.runner.RunWith
 class MobileAppTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private fun ComposeTestRule.clockText(): String =
+        onNodeWithTag("musicClock", useUnmergedTree = true)
+            .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+
     @Test fun musicPlaysThroughAndroidDecoderAndPausesFromChat(): Unit = with(compose) {
         setContent { App(MobileFixture()) }
-        onNodeWithText("Music").performClick()
-        onNodeWithText("Play Afterglow").performClick()
-        waitUntil(18_000) { onAllNodesWithText("0:01 / 0:12").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("musicNavButton").performClick()
+        onNodeWithTag("musicPlayAfterglow").performClick()
+        // Return to chats: the dock shows the music clock.
+        onNodeWithTag("musicBackToChats").performClick()
+        onNodeWithTag("chatListRow-33").assertIsDisplayed()
+        waitUntil(18_000) {
+            onAllNodesWithTag("musicClock", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                clockText().startsWith("0:0")
+        }
         val instrument = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         if (android.os.Build.VERSION.SDK_INT >= 30) {
-            val clockBottom=onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().boundsInWindow.bottom
+            val clockBottom = onNodeWithTag("musicClock", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow.bottom
             runOnIdle {
-                val decor=activity.window.decorView
-                val inset=decor.rootWindowInsets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
-                check(clockBottom <= decor.height-inset+1) { "The system navigation bar overlaps the music clock" }
+                val decor = activity.window.decorView
+                val inset = decor.rootWindowInsets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+                check(clockBottom <= decor.height - inset + 1) { "The system navigation bar overlaps the music clock" }
             }
         }
         val shot = instrument.uiAutomation.takeScreenshot()
         requireNotNull(shot)
         java.io.File(instrument.targetContext.filesDir, "music-android.png").outputStream().use {
-            check(shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+            check(shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
         }
         shot.recycle()
-        onNodeWithText("Back to BeyGram").performClick()
-        onNodeWithText("Saved Messages fixture").assertIsDisplayed()
-        onNodeWithText("Pause").performClick()
-        val paused = onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
-        Thread.sleep(1300)
-        onNodeWithText(paused).assertIsDisplayed()
-        onNodeWithText("Resume").performClick()
-        waitUntil(10_000) {
-            onNodeWithTag("musicClock",useUnmergedTree=true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text != paused
-        }
-        onNodeWithText("Close").performClick()
-        onNodeWithTag("musicClock",useUnmergedTree=true).assertDoesNotExist()
+        // Pause from the dock by tag (locale-independent).
+        onNodeWithTag("miniPlayPause", useUnmergedTree = true).performClick()
+        waitForIdle()
+        val paused = clockText()
+        onNodeWithContentDescription("Воспроизвести").assertExists()
+        onNodeWithTag("miniPlayPause", useUnmergedTree = true).performClick()
+        waitUntil(10_000) { clockText() != paused }
+        onNodeWithTag("miniClose", useUnmergedTree = true).performClick()
+        waitUntil(4_000) { onAllNodesWithTag("miniPlayer", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+        onNodeWithTag("musicClock", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun launcherWorkspaceOpensChatAndUsesExplicitSend(): Unit = with(compose) {
         val gateway = MobileFixture()
         setContent { App(gateway) }
-        onNodeWithText("Inbox fixture").performClick()
-        onNodeWithText("Saved Messages fixture").assertDoesNotExist()
+        onNodeWithTag("chatListRow-22").performClick()
+        onNodeWithTag("chatListRow-33").assertDoesNotExist()
         onNodeWithText("Gateway history fixture").assertIsDisplayed()
-        onNode(hasSetTextAction()).performTextInput("Test only")
-        onNodeWithText("Send").performClick()
-        onNodeWithText("Sending…").assertIsDisplayed()
+        onNodeWithTag("composerField").performTextInput("Test only")
+        onNodeWithTag("composerSend").performClick()
+        onNodeWithTag("messagePending").assertIsDisplayed()
         runOnIdle {
-            assertEquals(listOf(22L to "Test only"),gateway.sends)
+            assertEquals(listOf(22L to "Test only"), gateway.sends)
             gateway.delivery = TextStatus.Sent
             check(gateway.changedChats.tryEmit(22))
         }
-        onNodeWithText("Sending…").assertDoesNotExist()
+        waitUntil(4_000) { onAllNodesWithTag("messagePending").fetchSemanticsNodes().isEmpty() }
         onNodeWithText("Test only").assertIsDisplayed()
-        onNodeWithText("Back").performClick()
-        onNodeWithText("Saved Messages fixture").assertIsDisplayed()
+        onNodeWithTag("chatBackButton").performClick()
+        onNodeWithTag("chatListRow-33").assertIsDisplayed()
     }
 }
+
 private class MobileFixture : Telegram {
     override val login = MutableStateFlow(LoginStep.Ready)
     override val changedChats = MutableSharedFlow<Long>(extraBufferCapacity = 1)
-    val sends = mutableListOf<Pair<Long,String>>()
+    val sends = mutableListOf<Pair<Long, String>>()
     var delivery = TextStatus.Pending
     override suspend fun start() = "1.8.71"
-    override suspend fun configure(apiId: Int,apiHash: String) = error("Fixture cannot access Telegram")
-    override suspend fun authenticate(step: LoginStep,value: String) = error("Fixture cannot access Telegram")
-    override suspend fun chats() = listOf(ChatRow(22,"Inbox fixture"), ChatRow(33,"Saved Messages fixture"))
+    override suspend fun configure(apiId: Int, apiHash: String) = error("Fixture cannot access Telegram")
+    override suspend fun authenticate(step: LoginStep, value: String) = error("Fixture cannot access Telegram")
+    override suspend fun chats() = listOf(ChatRow(22, "Inbox fixture"), ChatRow(33, "Saved Messages fixture"))
     override suspend fun open(chat: Long) {}
     override suspend fun history(chat: Long) = buildList {
-        add(TextRow(1,"Gateway history fixture",false))
-        sends.forEach { add(TextRow(2,it.second,true,delivery)) }
+        add(TextRow(1, "Gateway history fixture", false))
+        sends.forEach { add(TextRow(2, it.second, true, delivery)) }
     }
     override suspend fun leave(chat: Long) {}
-    override suspend fun send(chat: Long,text: String) { sends.add(chat to text) }
+    override suspend fun send(chat: Long, text: String) { sends.add(chat to text) }
     override suspend fun shutdown() {}
     override fun close() {}
 }

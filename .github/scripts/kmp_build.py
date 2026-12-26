@@ -146,6 +146,8 @@ def sign_apk(source, destination, values, scratch, sdk=None):
     try:
         with os.fdopen(key_fd, "wb") as fh:
             fh.write(decode_keystore(encoded))
+        if os.name == "nt":
+            restrict_windows_file(key)
         run((*sign_prefix, "sign", "--ks", key, "--ks-key-alias", alias,
              "--ks-pass", "env:KMP_TEMPORARY_STORE_PASSWORD",
              "--key-pass", "env:KMP_TEMPORARY_KEY_PASSWORD", "--v4-signing-enabled", "false",
@@ -170,6 +172,23 @@ def verify_receipt(source, manifest, sha):
     expected = receipt(source, sha)
     current = json.loads(manifest.read_text(encoding="utf-8"))
     need(current == expected, "Unsigned APK receipt does not match the reviewed checkout.")
+
+
+def restrict_windows_file(path):
+    """Replace inherited Windows ACLs on a temporary secret file with a current-user-only DACL."""
+    env = clean_env()
+    env["KMP_PRIVATE_FILE"] = str(path)
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$id = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = New-Object System.Security.AccessControl.FileSecurity
+$acl.SetAccessRuleProtection($true, $false)
+$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'Allow')
+$acl.AddAccessRule($rule)
+Set-Acl -LiteralPath $env:KMP_PRIVATE_FILE -AclObject $acl
+"""
+    run(("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script),
+        env=env, message="Could not restrict temporary signing material on Windows.")
 
 
 def check_private_parent(parent):

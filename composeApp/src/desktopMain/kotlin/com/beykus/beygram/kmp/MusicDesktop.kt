@@ -54,8 +54,17 @@ internal class JvmClipDeck : MusicDeck {
     override fun clear() { startup.reset(); clip?.close(); clip = null }
 }
 
-@Composable internal actual fun rememberMusicDeck(): MusicDeck? = remember {
-    DesktopAudioDeck.open() ?: JvmClipDeck()
+@Composable internal actual fun rememberMusicDeck(): MusicDeck? {
+    val deck = remember { DesktopAudioDeck.open() ?: JvmClipDeck() }
+    DisposableEffect(deck) {
+        onDispose {
+            when (deck) {
+                is DesktopAudioDeck -> deck.shutdown()
+                is JvmClipDeck -> deck.clear()
+            }
+        }
+    }
+    return deck
 }
 
 @Composable internal actual fun rememberAudioPicker(onAudio: (String, MusicMedia.Local) -> Unit): (() -> Unit)? {
