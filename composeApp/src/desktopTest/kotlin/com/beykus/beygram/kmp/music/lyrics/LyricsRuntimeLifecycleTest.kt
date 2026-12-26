@@ -59,11 +59,11 @@ class LyricsRuntimeLifecycleTest {
                 }
             }
         }
-        waitUntil(5_000) { onAllNodesWithText("Synthetic line 0").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Synthetic line 0").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, calls[0].get())
         onNodeWithText("Synthetic line 0").assertIsDisplayed()
         runOnIdle { epoch = 1 }
-        waitUntil(5_000) { onAllNodesWithText("Synthetic line 1").fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Synthetic line 1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("Synthetic line 1").assertIsDisplayed()
         assertTrue(runtimes[0].isClosed)
         assertFalse(runtimes[1].isClosed)

@@ -80,6 +80,8 @@ internal class ChatMediaDownloads(
         if (span <= 0L) 0L else Random.nextLong(0L, span + 1L)
     },
     private val fileLocks: SharedMediaFileLocks = SharedMediaFileLocks(),
+    private val canCancel: (ChatMediaRef) -> Boolean = { true },
+    private val accessGate: StateFlow<Boolean> = MutableStateFlow(true),
 ) {
     private data class TransferKey(val file: Int, val limit: Int, val mediaClass: Int)
     private class Entry(
@@ -210,8 +212,8 @@ internal class ChatMediaDownloads(
         }
         if (entry == null) { emit(ChatMediaTransfer.Unavailable); return@flow }
         try {
-            combine(entry.progress, entry.requesters) { state, current ->
-                if (ref !in current || !permitted(ref)) ChatMediaTransfer.Unavailable else state
+            combine(entry.progress, entry.requesters, accessGate) { state, current, verified ->
+                if (!verified || ref !in current || !permitted(ref)) ChatMediaTransfer.Unavailable else state
             }.distinctUntilChanged().collect { emit(it) }
         } finally {
             withContext(NonCancellable) {
@@ -250,9 +252,10 @@ internal class ChatMediaDownloads(
             val prefetches = prefetchJobs.values.toList()
             prefetchJobs.clear()
             jobsToCancel += prefetches
-            entries.values.toList().forEach { entry ->
+            entries.toList().forEach { (key, entry) ->
                 entry.requesters.update { before -> before.filterKeys { !select(it) } }
                 if (entry.requesters.value.keys.none(permitted)) {
+                    entries.remove(key)
                     entry.progress.value = ChatMediaTransfer.Unavailable
                     jobsToCancel += entry.job
                 }
@@ -281,10 +284,11 @@ internal class ChatMediaDownloads(
         return capped + jitter(span).coerceIn(0L, span)
     }
 
-    private suspend fun cancelNative(fileId: Int) {
+    private suspend fun cancelNative(ref: ChatMediaRef) {
         withContext(NonCancellable) {
             withTimeoutOrNull(cancelTimeoutMs) {
-                try { cancel(fileId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                if (!canCancel(ref)) return@withTimeoutOrNull
+                try { cancel(ref.fileId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
         }
     }
@@ -351,7 +355,7 @@ internal class ChatMediaDownloads(
                     return
                 } catch (e: TimeoutCancellationException) {
                     if (attempt < maxRetries && allowed().isNotEmpty()) {
-                        if (started) { cancelNative(driver.fileId); started = false }
+                        if (started) { cancelNative(driver); started = false }
                         attempt++
                         delay(retryDelay(attempt, null))
                         continue
@@ -360,7 +364,7 @@ internal class ChatMediaDownloads(
                     return
                 } catch (e: InactiveDownloadException) {
                     if (attempt < maxRetries && allowed().isNotEmpty()) {
-                        if (started) { cancelNative(driver.fileId); started = false }
+                        if (started) { cancelNative(driver); started = false }
                         attempt++
                         delay(retryDelay(attempt, null))
                         continue
@@ -372,7 +376,7 @@ internal class ChatMediaDownloads(
                 } catch (e: Exception) {
                     val transient = isTransientError(e) || TdErrorClassification.isFloodWait(e)
                     if (transient && attempt < maxRetries && allowed().isNotEmpty()) {
-                        if (started) { cancelNative(driver.fileId); started = false }
+                        if (started) { cancelNative(driver); started = false }
                         attempt++
                         delay(retryDelay(attempt, e))
                         continue
@@ -383,7 +387,7 @@ internal class ChatMediaDownloads(
             }
         } finally {
             nativeOwners.update { if (it[driver.fileId] === entry) it - driver.fileId else it }
-            if (started && !done) cancelNative(driver.fileId)
+            if (started && !done) cancelNative(driver)
         }
     }
 

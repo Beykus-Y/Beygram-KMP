@@ -168,7 +168,7 @@ class ProxyWorkspaceController internal constructor(
                 nodes = nodes,
                 selectedNode = effectiveSelected,
                 logs = coreLogs,
-                socksEndpoint = "${mihomo.endpoint.host}:${mihomo.endpoint.port}",
+                socksEndpoint = "127.0.0.1:${coreState.socksPort}",
                 busy = coreBusy,
             ),
             loading = loading,
@@ -430,7 +430,7 @@ class ProxyWorkspaceController internal constructor(
                 if (restarted.isFailure) {
                     throw restarted.exceptionOrNull() ?: IllegalStateException("Не удалось перезапустить mihomo с новым профилем")
                 }
-                noticeMessage = "Профиль импортирован (${baseNodes.size} узлов). Mihomo перезапущен на ${mihomo.endpoint.host}:${mihomo.endpoint.port}"
+                noticeMessage = "Профиль импортирован (${baseNodes.size} узлов). Mihomo перезапущен на 127.0.0.1:${mihomo.state.value.socksPort}"
             } else {
                 noticeMessage = "Профиль импортирован (${baseNodes.size} узлов)"
             }
@@ -497,7 +497,7 @@ class ProxyWorkspaceController internal constructor(
             routeThroughMihomoEndpoint()
             settings = settings.copy(useProxy = true, mode = ProxyRouteMode.Mihomo)
             settingsRepo.save(settings)
-            noticeMessage = "Mihomo запущен на ${mihomo.endpoint.host}:${mihomo.endpoint.port}"
+            noticeMessage = "Mihomo запущен на 127.0.0.1:${mihomo.state.value.socksPort}"
             publish()
             refresh()
         } catch (e: CancellationException) {

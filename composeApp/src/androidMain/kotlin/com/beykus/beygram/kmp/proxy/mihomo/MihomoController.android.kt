@@ -58,6 +58,8 @@ private class AndroidMihomoCore : MihomoCoreController {
     private val home: File by lazy {
         File(appContext.noBackupFilesDir, "mihomo").apply { mkdirs() }
     }
+    // Native Mihomo consumes the normalized authentication in app-private YAML;
+    // only the separately persisted loopback credentials use AndroidKeyStore encryption.
     private val profileFile: File get() = File(home, "config.yaml")
     private val selectionFile: File get() = File(home, "selected-node.txt")
     private val credentials: Credentials by lazy { loadCredentials() }
@@ -400,20 +402,30 @@ private class AndroidMihomoCore : MihomoCoreController {
         val rawPass = prefs.getString("password", null)
         val user = decodeStored(rawUser)
         val pass = decodeStored(rawPass)
+        // Do not silently rotate credentials if the keystore is unavailable.
+        check(rawUser?.let(AndroidProxySecretCrypto::isEncrypted) != true || user != null) {
+            "Unable to decrypt Mihomo loopback credentials"
+        }
+        check(rawPass?.let(AndroidProxySecretCrypto::isEncrypted) != true || pass != null) {
+            "Unable to decrypt Mihomo loopback credentials"
+        }
+        fun save(creds: Credentials) {
+            persistEncryptedLoopbackCredentials(
+                creds.user, creds.pass,
+                AndroidProxySecretCrypto::encrypt, AndroidProxySecretCrypto::isEncrypted,
+            ) { encryptedUser, encryptedPass ->
+                prefs.edit().putString("username", encryptedUser).putString("password", encryptedPass).commit()
+            }
+        }
         validateCredentials(user, pass)?.let { creds ->
-            if (rawUser?.let(AndroidProxySecretCrypto::isEncrypted) != true || rawPass?.let(AndroidProxySecretCrypto::isEncrypted) != true) {
-                prefs.edit()
-                    .putString("username", AndroidProxySecretCrypto.encrypt(creds.user) ?: creds.user)
-                    .putString("password", AndroidProxySecretCrypto.encrypt(creds.pass) ?: creds.pass)
-                    .apply()
+            if (rawUser?.let(AndroidProxySecretCrypto::isEncrypted) != true ||
+                rawPass?.let(AndroidProxySecretCrypto::isEncrypted) != true) {
+                save(creds)
             }
             return creds
         }
         val created = Credentials(randomToken(), randomToken())
-        prefs.edit()
-            .putString("username", AndroidProxySecretCrypto.encrypt(created.user) ?: created.user)
-            .putString("password", AndroidProxySecretCrypto.encrypt(created.pass) ?: created.pass)
-            .commit()
+        save(created)
         return created
     }
 

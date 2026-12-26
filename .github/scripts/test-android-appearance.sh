@@ -39,9 +39,39 @@ for node in root.iter('node'):
 sys.exit(1)
 PY
       then return; fi
+      # The dialog's choice list scrolls on short screens. Locate its actual
+      # accessible viewport, never tap guessed coordinates or skip a choice.
+      if [[ "$tag" == appearanceStyle* || "$tag" == appearanceChoice* ]]; then
+        local swipe
+        if swipe="$(python3 - "$snapshot" "$tag" <<'PYSCROLL'
+import re, sys, xml.etree.ElementTree as ET
+candidates = []
+for node in ET.parse(sys.argv[1]).iter('node'):
+    if node.get('scrollable') != 'true':
+        continue
+    match = re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds', ''))
+    if match:
+        x0,y0,x1,y1 = map(int, match.groups())
+        if x1-x0 >= 48 and y1-y0 >= 96:
+            candidates.append((y1-y0,x0,y0,x1,y1))
+if not candidates:
+    sys.exit(1)
+height,x0,y0,x1,y1 = max(candidates)
+x = (x0+x1)//2
+start,end = y0+3*height//4, y0+height//4
+if sys.argv[2].startswith('appearanceChoice'):
+    start,end=end,start
+print(x,start,x,end)
+PYSCROLL
+)"; then
+          adb shell input swipe $swipe 350 >&2
+        fi
+      fi
     fi
     sleep 1
   done
+  adb exec-out screencap -p > "build/appearance-proof/failure-$tag.png" || true
+  cp "$snapshot" "build/appearance-proof/failure-$tag.xml" || true
   printf 'Appearance element not found: %s\n' "$tag" >&2
   return 1
 }

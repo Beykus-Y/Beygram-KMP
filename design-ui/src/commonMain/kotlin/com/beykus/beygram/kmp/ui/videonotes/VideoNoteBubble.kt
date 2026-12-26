@@ -181,7 +181,10 @@ fun VideoNoteMessageBubble(
             if (readyMedia == null && !isDownloading) downloadAttempt++
             return
         }
-        if (activeSession) { togglePlayback(); return }
+        if (activeSession) {
+            if (coordinator != null) coordinator.toggle(owner) else togglePlayback()
+            return
+        }
         val ref = videoNote.file ?: return
         if (pendingPlayAfterDownload) {
             coordinator?.cancelPending(owner)

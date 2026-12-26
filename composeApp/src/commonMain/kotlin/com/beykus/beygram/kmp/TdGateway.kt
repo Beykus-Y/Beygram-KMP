@@ -115,6 +115,15 @@ class TdGateway internal constructor(
     private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
     private val voiceMarkLock = Mutex()
     private val mediaRevision = MutableStateFlow(0L)
+    private val mediaAccountRevision = MutableStateFlow(0L)
+    private val mediaResetting = MutableStateFlow(false)
+    private val identityProbeVersion = MutableStateFlow(0L)
+    private val identityVerified = MutableStateFlow(true)
+    private val identityLock = Mutex()
+    private val mediaResetLock = Mutex()
+    private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
+    private fun currentMediaAccount(generation: Long): Boolean =
+        identityVerified.value && !mediaResetting.value && mediaAccountRevision.value == generation
     private val _connectionState = MutableStateFlow(TdConnectionStatus.Unknown)
     /** Current TDLib connection state derived from `UpdateConnectionState`. */
     val connectionState: StateFlow<TdConnectionStatus> = _connectionState.asStateFlow()
@@ -126,6 +135,9 @@ class TdGateway internal constructor(
         cancel = { id -> td.send(CancelDownloadFile(fileId = id, onlyIfPending = false)) },
         bytes = { ref, file -> checkedChatMediaBytes(databaseDirectory, file.privatePath, ref.byteLimit, ref.isImage || ref.isVoice) },
         fileLocks = mediaFileLocks,
+        // Never send an old account's cancellation into a new account whose fileId may match.
+        canCancel = { ref -> identityVerified.value && ref.revision >= mediaAccountRevision.value },
+        accessGate = identityVerified,
     )
     private val foldersController = TdChatFoldersController(
         tdProvider = { td },
@@ -133,8 +145,12 @@ class TdGateway internal constructor(
         onChatLoaded = ::rememberChat,
         issueAvatar = { issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null))) },
     )
-    private val searchController = TdGlobalSearchController({ td }, ::rememberChat) {
-        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
+    private fun searchController(generation: Long) = TdGlobalSearchController({ td }, { chat ->
+        if (currentMediaAccount(generation)) rememberChat(chat)
+    }) { chat ->
+        if (currentMediaAccount(generation))
+            issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
+        else null
     }
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
         databaseDirectory = databaseDirectory,
@@ -143,6 +159,7 @@ class TdGateway internal constructor(
         onChatRemembered = ::rememberChat,
         onThumbnailIssued = { ref -> issued(ref?.copy(revision = effectiveRevision(ref.chatId, ref.messageId))) },
         fileLocks = mediaFileLocks,
+        accessGate = identityVerified,
     )
     @Volatile private var voiceNoteSender = TdVoiceNoteSender(td)
 
@@ -168,6 +185,7 @@ class TdGateway internal constructor(
     }
 
     private fun rememberChat(chat: Chat) {
+        if (!identityVerified.value || mediaResetting.value) return
         if (chat.supportsAppMedia()) {
             allowedChats.update { it + (chat.id to true) }
         } else {
@@ -191,6 +209,7 @@ class TdGateway internal constructor(
         deletedMedia.value[chat]?.containsKey(message) == true
 
     private fun mediaAllowed(ref: ChatMediaRef): Boolean {
+        if (!identityVerified.value || mediaResetting.value || ref.revision < mediaAccountRevision.value) return false
         if (_authorizationState.value !is AuthorizationStateReady) return false
         if (ref.chatId in revokedMediaChats.value) return false
         if (ref !in issuedMedia.value) return false
@@ -206,6 +225,7 @@ class TdGateway internal constructor(
     }
 
     private fun effectiveRevision(chat: Long, message: Long?): Long = maxOf(
+        mediaAccountRevision.value,
         chatMediaRevisions.value[chat] ?: 0L,
         message?.let { messageRevisionOf(chat, it) } ?: 0L,
     )
@@ -266,19 +286,27 @@ class TdGateway internal constructor(
         }
     }
 
-    private suspend fun loadMediaChat(chat: Long): Chat? {
+    private suspend fun loadMediaChat(chat: Long, generation: Long = mediaAccountRevision.value): Chat? {
+        if (!currentMediaAccount(generation)) return null
         val native = try { td.send(GetChat(chatId = chat)) }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { denyMediaChat(chat); return null }
-        if (native.supportsAppMedia()) allowedChats.update { it + (chat to true) }
-        else denyMediaChat(chat)
+        catch (_: Exception) {
+            if (currentMediaAccount(generation)) denyMediaChat(chat)
+            return null
+        }
+        if (!currentMediaAccount(generation)) return null
+        if (native.supportsAppMedia()) allowedChats.update {
+            if (currentMediaAccount(generation)) it + (chat to true) else it
+        } else denyMediaChat(chat)
         return native
     }
 
-    private fun issued(ref: ChatMediaRef?): ChatMediaRef? {
+    private fun issued(ref: ChatMediaRef?, generation: Long = mediaAccountRevision.value): ChatMediaRef? {
         if (ref?.canDownload == true) {
+            if (!currentMediaAccount(generation) || ref.revision < generation) return ref.copy(canDownload = false)
             issuedMedia.update { current ->
-                ChatMediaLedger.boundGrants(previous = current, added = ref) { live -> downloads.isObserved(live) }
+                if (!currentMediaAccount(generation)) current
+                else ChatMediaLedger.boundGrants(previous = current, added = ref) { live -> downloads.isObserved(live) }
             }
         }
         return ref
@@ -486,8 +514,12 @@ class TdGateway internal constructor(
         }
     }
 
-    private suspend fun handleAuthorizationUpdate(next: AuthorizationState) {
+    private suspend fun handleAuthorizationUpdate(next: AuthorizationState): Unit = identityLock.withLock {
         val previous = _authorizationState.value
+        val probe = identityProbeVersion.updateAndGet { it + 1L }
+        // A duplicate Ready may precede an identity change. Suspend media authority
+        // immediately, before the asynchronous identity RPC can return.
+        if (previous is AuthorizationStateReady && next is AuthorizationStateReady) identityVerified.value = false
         _authorizationState.value = next
         _login.value = loginStepOf(next)
         if (previous is AuthorizationStateReady && next !is AuthorizationStateReady) {
@@ -495,21 +527,48 @@ class TdGateway internal constructor(
         }
         if (next !is AuthorizationStateReady) {
             clearAccountState()
+            identityVerified.value = true
         }
         if (next is AuthorizationStateReady) {
             val client = td
-            lifetime.launch { recordSelfUserId(client) }
+            lifetime.launch { recordSelfUserId(client, probe) }
         }
     }
 
-    private suspend fun recordSelfUserId(client: TdClient) {
+    private suspend fun recordSelfUserId(client: TdClient, probe: Long) {
         val me = try { client.send(GetMe) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
-        if (me != null && client === td && _authorizationState.value is AuthorizationStateReady) {
+        identityLock.withLock {
+            if (me == null || probe != identityProbeVersion.value || client !== td ||
+                _authorizationState.value !is AuthorizationStateReady) return@withLock
             val previous = lastSelfUserId
             lastSelfUserId = me.id
-            if (previous != null && previous != me.id) {
+            val changed = (previous != null && previous != me.id) || (previous == null && !identityVerified.value)
+            if (changed) resetAccountMedia(identityChanged = true)
+            // Only a successful current probe may reopen the authority gate.
+            identityVerified.value = true
+            if (changed) _authEpoch.update { it + 1L }
+        }
+    }
+
+    private suspend fun resetAccountMedia(identityChanged: Boolean) = mediaResetLock.withLock {
+        mediaResetting.value = true
+        try {
+            // Keep the authority floor monotonic even when native numeric ids are reused.
+            mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
+            revokedMediaChats.value = emptySet()
+            allowedChats.value = emptyMap()
+            issuedMedia.value = emptySet()
+            deletedMedia.value = emptyMap()
+            mediaRevisions.value = emptyMap()
+            chatMediaRevisions.value = emptyMap()
+            selfAvatarAllowed.value = false
+            profilesCache.value = null
+            voiceMarkLock.withLock { voiceMarks.clear() }
+            downloads.reset()
+            stickerAndVideoNoteController.resetAccountMedia()
+            if (identityChanged) {
                 archiveLock.withLock {
                     archiveRevision++
                     archiveAllowedChats.clear()
@@ -517,35 +576,17 @@ class TdGateway internal constructor(
                     archiveAutoDeleteChats.clear()
                     archive.clearAll()
                 }
-                // A new identity can reuse a numeric fileId. Revoke previous
-                // avatar grants before publishing its new UI generation, including
-                // the scheduler's ready-byte cache (not just the Compose cache).
-                val avatarChats = issuedMedia.value.filter { it.kind == ChatMediaKind.Avatar }
-                    .map { it.chatId }.toSet() + SELF_AVATAR_CHAT_ID
-                val revision = mediaRevision.updateAndGet { it + 1L }
-                selfAvatarAllowed.value = false
-                chatMediaRevisions.update { previous ->
-                    previous + avatarChats.associateWith { revision }
-                }
-                issuedMedia.update { refs -> refs.filterNot { it.kind == ChatMediaKind.Avatar }.toSet() }
-                downloads.invalidate { it.kind == ChatMediaKind.Avatar }
+                foldersController.resetForIdentityChange()
                 notificationsController.resetForIdentityChange()
-                _authEpoch.update { it + 1L }
             }
+        } finally {
+            mediaResetting.value = false
         }
     }
 
     private suspend fun clearAccountState() {
-        revokedMediaChats.value = emptySet()
-        allowedChats.value = emptyMap()
-        issuedMedia.value = emptySet()
-        deletedMedia.value = emptyMap()
-        mediaRevisions.value = emptyMap()
-        chatMediaRevisions.value = emptyMap()
-        selfAvatarAllowed.value = false
-        mediaRevision.value = 0L
+        resetAccountMedia(identityChanged = false)
         lastSelfUserId = null
-        voiceMarkLock.withLock { voiceMarks.clear() }
         _connectionState.value = TdConnectionStatus.Unknown
         archiveLock.withLock {
             archiveRevision++
@@ -555,7 +596,6 @@ class TdGateway internal constructor(
             archive.clearAll()
         }
         documents.reset()
-        downloads.reset()
     }
 
     private suspend fun restartAfterClosed(closedClient: TdClient) {
@@ -633,13 +673,13 @@ class TdGateway internal constructor(
     // Called only under archiveLock.
     private fun mayArchive(chatId: Long): Boolean {
         val config = ghostController.config
-        return _authorizationState.value is AuthorizationStateReady &&
+        return identityVerified.value && !mediaResetting.value && _authorizationState.value is AuthorizationStateReady &&
             chatId in archiveAllowedChats &&
             (config.preserveDeletedMessages || config.preserveEditedMessages)
     }
 
     private fun applyArchiveChatFacts(chat: Chat) {
-        if (_authorizationState.value is AuthorizationStateReady && chat.canEnterGhostArchive() &&
+        if (identityVerified.value && !mediaResetting.value && _authorizationState.value is AuthorizationStateReady && chat.canEnterGhostArchive() &&
             chat.id !in archiveProtectedChats && chat.id !in archiveAutoDeleteChats
         ) {
             archiveAllowedChats.add(chat.id)
@@ -733,6 +773,8 @@ class TdGateway internal constructor(
     }
 
     override suspend fun chats(): List<ChatRow> {
+        val generation = mediaAccountRevision.value
+        if (!currentMediaAccount(generation)) return emptyList()
         // One TDLib load step for the legacy one-shot contract; a 404 means there are no more chats.
         try { td.send(LoadChats(chatList = ChatListMain, limit = 50)) }
         catch (e: TdException) { if (e.code != 404) throw e }
@@ -742,13 +784,13 @@ class TdGateway internal constructor(
             for (chunk in ids.chunked(8)) {
                 val batch = chunk.map { id ->
                     async {
-                        val chat = loadMediaChat(id) ?: return@async null
-                        ChatRow(id, chat.title, issued(chat.avatarRef()?.copy(revision = effectiveRevision(id, null))))
+                        val chat = loadMediaChat(id, generation) ?: return@async null
+                        ChatRow(id, chat.title, issued(chat.avatarRef()?.copy(revision = effectiveRevision(id, null)), generation))
                     }
                 }.awaitAll()
                 rows += batch.filterNotNull()
             }
-            rows
+            if (currentMediaAccount(generation)) rows else emptyList()
         }
     }
 
@@ -770,6 +812,8 @@ class TdGateway internal constructor(
     }
 
     private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
+        val generation = mediaAccountRevision.value
+        if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
@@ -782,6 +826,7 @@ class TdGateway internal constructor(
             val remaining = targetLimit - messages.size
             val batchLimit = if (cursor == 0L) remaining else remaining + 1
             val raw = td.send(GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)).messages
+            if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
             if (raw.isEmpty()) break
             val nonNull = raw.filterNotNull()
             val fresh = nonNull.filter { msg ->
@@ -795,11 +840,13 @@ class TdGateway internal constructor(
             cursor = nextCursor
             pagesLeft--
         }
-        val nativeChat = loadMediaChat(chat)
+        val nativeChat = loadMediaChat(chat, generation)
+        if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
-        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough) }.asReversed()
+        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation) }.asReversed()
         val snapshots = currentRows.map { it.toGhostSnapshot() }
         val visibleRows = archiveLock.withLock {
+            if (!currentMediaAccount(generation)) return@withLock emptyList()
             if (archiveRevision != memoryRequestedAt) {
                 // A concurrent policy/auth/ephemeral change invalidated this response.
                 return@withLock archive.visible(
@@ -839,20 +886,24 @@ class TdGateway internal constructor(
                 originalBody = row.originalBody,
             )
         }
-        return HistoryPage(rows, messages.map { it.id }, totalRawCount)
+        return if (currentMediaAccount(generation)) HistoryPage(rows, messages.map { it.id }, totalRawCount)
+        else HistoryPage(emptyList())
     }
 
     override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
+        val generation = mediaAccountRevision.value
+        if (!currentMediaAccount(generation)) return null
         val requestedAt = mediaRevision.value
         val message = try { td.send(GetMessage(chatId = chat,messageId = id)) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
         if (message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
-        val nativeChat = loadMediaChat(chat)
-        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 })
+        val nativeChat = loadMediaChat(chat, generation)
+        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation)
     }
 
-    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?): TextRow? {
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long): TextRow? {
+        if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
         val contentRevision = messageRevisionOf(chat, message.id)
@@ -865,10 +916,11 @@ class TdGateway internal constructor(
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
         val revision = effectiveRevision(chat, message.id)
         val media = message.mediaSummary(allowed && !isDeletedMessage(chat, message.id) && revision <= requestedAt)?.let { summary ->
-            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
+            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision), generation)
             summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
         }
-        if (isDeletedMessage(chat, message.id) || messageRevisionOf(chat, message.id) != contentRevision) return null
+        if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
+            messageRevisionOf(chat, message.id) != contentRevision) return null
         return TextRow(message.id, message.chatBody(), message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision)
     }
     override suspend fun send(chat: Long, text: String) {
@@ -925,15 +977,15 @@ class TdGateway internal constructor(
     override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
-        searchController.searchGlobalChats(query, limit)
+        searchController(mediaAccountRevision.value).searchGlobalChats(query, limit)
     override suspend fun searchGlobalPublicChats(query: String): Result<GlobalSearchPage<GlobalSearchChatItem>> =
-        searchController.searchGlobalPublicChats(query)
+        searchController(mediaAccountRevision.value).searchGlobalPublicChats(query)
     override suspend fun searchGlobalMessages(
         query: String,
         offset: String,
         filter: GlobalSearchFilter,
         limit: Int,
-    ): Result<GlobalMessageSearchPage> = searchController.searchGlobalMessages(query, offset, filter, limit)
+    ): Result<GlobalMessageSearchPage> = searchController(mediaAccountRevision.value).searchGlobalMessages(query, offset, filter, limit)
 
     override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> =
         stickerAndVideoNoteController.richMediaHistory(chatId, limit)
@@ -944,18 +996,24 @@ class TdGateway internal constructor(
     override suspend fun sendVoiceNote(chatId: Long, voiceNote: RecordedVoiceNote, caption: String) =
         voiceNoteSender.sendVoiceNote(chatId, voiceNote, caption)
 
-    private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
-
     /** Profiles and shared media for the profile screen. Returns a stable cached instance. */
     fun profiles(): com.beykus.beygram.kmp.profiles.ProfileGateway {
         profilesCache.value?.let { return it }
+        val generation = mediaAccountRevision.value
         val created = com.beykus.beygram.kmp.profiles.TdProfileGateway(
             tdProvider = { td },
-            onChatSeen = ::rememberChat,
-            avatarRef = { chatId, file -> profileAvatarRef(chatId, file) },
-            scopeMedia = ::profileMediaSummary,
-            selfAvatarRef = ::selfAvatarRef,
+            onChatSeen = { chat -> if (currentMediaAccount(generation)) rememberChat(chat) },
+            avatarRef = { chatId, file ->
+                if (currentMediaAccount(generation)) profileAvatarRef(chatId, file, generation = generation) else null
+            },
+            scopeMedia = { chatId, message ->
+                if (currentMediaAccount(generation)) profileMediaSummary(chatId, message, generation) else null
+            },
+            selfAvatarRef = { file ->
+                if (currentMediaAccount(generation)) selfAvatarRef(file, generation) else null
+            },
         )
+        if (!currentMediaAccount(generation)) return created
         profilesCache.compareAndSet(null, created)
         return profilesCache.value ?: created
     }
@@ -968,14 +1026,14 @@ class TdGateway internal constructor(
         null
     }
 
-    private fun selfAvatarRef(file: File?): ChatMediaRef? {
-        if (file == null || file.id <= 0) return null
+    private fun selfAvatarRef(file: File?, generation: Long): ChatMediaRef? {
+        if (file == null || file.id <= 0 || !currentMediaAccount(generation)) return null
         selfAvatarAllowed.value = true
-        return profileAvatarRef(SELF_AVATAR_CHAT_ID, file, allowSelf = true)
+        return profileAvatarRef(SELF_AVATAR_CHAT_ID, file, allowSelf = true, generation = generation)
     }
 
-    private fun profileAvatarRef(chatId: Long, file: File?, allowSelf: Boolean = false): ChatMediaRef? {
-        if (file == null || file.id <= 0) return null
+    private fun profileAvatarRef(chatId: Long, file: File?, allowSelf: Boolean = false, generation: Long): ChatMediaRef? {
+        if (file == null || file.id <= 0 || !currentMediaAccount(generation)) return null
         val size = maxOf(file.size, file.expectedSize).takeIf { it > 0 }
         val allowed = if (allowSelf) {
             selfAvatarAllowed.value = true
@@ -985,14 +1043,15 @@ class TdGateway internal constructor(
         }
         val permitted = allowed && canReadChatMediaFiles &&
             (file.local.canBeDownloaded || file.local.isDownloadingCompleted)
-        return issued(ChatMediaRef(chatId, file.id, ChatMediaKind.Avatar, size, canDownload = permitted, revision = effectiveRevision(chatId, null)))
+        return issued(ChatMediaRef(chatId, file.id, ChatMediaKind.Avatar, size, canDownload = permitted, revision = effectiveRevision(chatId, null)), generation)
     }
 
-    private fun profileMediaSummary(chatId: Long, message: Message): ChatMediaSummary? {
+    private fun profileMediaSummary(chatId: Long, message: Message, generation: Long): ChatMediaSummary? {
+        if (!currentMediaAccount(generation)) return null
         val allowed = allowedChats.value[chatId] == true && chatId !in revokedMediaChats.value
         val summary = message.mediaSummary(allowed) ?: return null
         val revision = effectiveRevision(chatId, message.id)
-        fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision))
+        fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision), generation)
         return summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
     }
 

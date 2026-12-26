@@ -35,6 +35,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -68,6 +69,7 @@ internal class TdStickerAndVideoNoteController(
     private val onChatRemembered: (Chat) -> Unit,
     private val onThumbnailIssued: (ChatMediaRef?) -> ChatMediaRef?,
     fileLocks: SharedMediaFileLocks = SharedMediaFileLocks(),
+    private val accessGate: StateFlow<Boolean> = MutableStateFlow(true),
 ) : StickerAndVideoNoteGateway {
     private val td: TdClient get() = tdProvider()
 
@@ -77,11 +79,18 @@ internal class TdStickerAndVideoNoteController(
     private val revisions = MutableStateFlow<Map<Long, Map<Long, Long>>>(emptyMap())
     private val deletedMessages = MutableStateFlow<Map<Long, Map<Long, Boolean>>>(emptyMap())
     private val revisionCounter = MutableStateFlow(0L)
+    private val accountRevision = MutableStateFlow(0L)
+    private val resettingAccount = MutableStateFlow(false)
+    private val resetLock = Mutex()
+    private fun currentAccount(generation: Long) =
+        accessGate.value && !resettingAccount.value && accountRevision.value == generation
 
     private val downloads = RawMediaDownloads(
         scope = scope,
         fileLocks = fileLocks,
         permitted = ::isAllowed,
+        canCancel = { ref -> accessGate.value && ref.revision >= accountRevision.value },
+        accessGate = accessGate,
         request = { ref ->
             val priority = when {
                 ref.kind == ChatMediaKind.Thumbnail -> TdDownloadPriority.THUMBNAIL
@@ -132,49 +141,63 @@ internal class TdStickerAndVideoNoteController(
                 revoke(update.chatId, update.messageIds, deleted = true)
             }
             is UpdateAuthorizationState -> if (update.authorizationState !is AuthorizationStateReady) {
-                revokedChats.value = emptySet()
-                allowedChats.value = emptyMap()
-                issuedRefs.value = emptySet()
-                deletedMessages.value = emptyMap()
-                revisions.value = emptyMap()
-                revisionCounter.value = 0L
-                downloads.invalidate { true }
+                resetAccountMedia()
             }
             else -> Unit
         }
     }
 
+    internal suspend fun resetAccountMedia() = resetLock.withLock {
+        resettingAccount.value = true
+        try {
+            accountRevision.value = revisionCounter.updateAndGet { it + 1L }
+            revokedChats.value = emptySet()
+            allowedChats.value = emptyMap()
+            issuedRefs.value = emptySet()
+            deletedMessages.value = emptyMap()
+            revisions.value = emptyMap()
+            downloads.invalidate { true }
+        } finally {
+            resettingAccount.value = false
+        }
+    }
+
     override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> {
+        val generation = accountRevision.value
+        if (!currentAccount(generation)) return emptyList()
         val requestedAt = revisionCounter.value
         val messages = td.send(GetChatHistory(chatId = chatId, limit = limit)).messages.filterNotNull()
+        if (!currentAccount(generation)) return emptyList()
         if (messages.any { it.isStickerOrVideoNote() }) {
             try {
                 val chat = td.send(GetChat(chatId = chatId))
+                if (!currentAccount(generation)) return emptyList()
                 onChatRemembered(chat)
                 allowedChats.update { it + (chat.id to chat.supportsAppMedia()) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                if (!currentAccount(generation)) return emptyList()
                 allowedChats.update { it + (chatId to false) }
                 downloads.invalidate { it.chatId == chatId }
             }
         }
+        if (!currentAccount(generation)) return emptyList()
         val chatAllowed = allowedChats.value[chatId] == true && chatId !in revokedChats.value
-        return messages.map { msg ->
-            val key = chatId to msg.id
-            val rev = revisions.value[chatId]?.get(msg.id) ?: 0L
+        val rows = messages.map { msg ->
+            val rev = maxOf(generation, revisions.value[chatId]?.get(msg.id) ?: 0L)
             val deleted = deletedMessages.value[chatId]?.containsKey(msg.id) == true
             val eligible = chatAllowed && !deleted && rev <= requestedAt
             val sticker = msg.extractStickerSummary(eligible, rev)?.let { s ->
                 s.copy(
-                    file = issueRaw(s.file),
-                    thumbnail = onThumbnailIssued(s.thumbnail),
+                    file = issueRaw(s.file, generation),
+                    thumbnail = if (currentAccount(generation)) onThumbnailIssued(s.thumbnail) else null,
                 )
             }
             val videoNote = msg.extractVideoNoteSummary(eligible, rev)?.let { v ->
                 v.copy(
-                    file = issueRaw(v.file),
-                    thumbnail = onThumbnailIssued(v.thumbnail),
+                    file = issueRaw(v.file, generation),
+                    thumbnail = if (currentAccount(generation)) onThumbnailIssued(v.thumbnail) else null,
                 )
             }
             RichMediaMessage(
@@ -186,6 +209,7 @@ internal class TdStickerAndVideoNoteController(
                 videoNote = videoNote,
             )
         }.asReversed()
+        return if (currentAccount(generation)) rows else emptyList()
     }
 
     override fun transferRawMedia(ref: ChatMediaRef): Flow<RawMediaTransfer> = downloads.observe(ref)
@@ -194,23 +218,26 @@ internal class TdStickerAndVideoNoteController(
         downloads.clearMemoryCache()
     }
 
-    private fun issueRaw(ref: ChatMediaRef?): ChatMediaRef? {
+    private fun issueRaw(ref: ChatMediaRef?, generation: Long): ChatMediaRef? {
         if (ref?.canDownload == true) {
+            if (!currentAccount(generation)) return ref.copy(canDownload = false)
             issuedRefs.update { current ->
-                ChatMediaLedger.boundGrants(previous = current, added = ref) { live -> downloads.isObserved(live) }
+                if (!currentAccount(generation)) current
+                else ChatMediaLedger.boundGrants(previous = current, added = ref) { live -> downloads.isObserved(live) }
             }
         }
         return ref
     }
 
     private fun isAllowed(ref: ChatMediaRef): Boolean =
-        td.authorizationState.value is AuthorizationStateReady &&
+        accessGate.value && !resettingAccount.value && ref.revision >= accountRevision.value &&
+            td.authorizationState.value is AuthorizationStateReady &&
             allowedChats.value[ref.chatId] == true &&
             ref.chatId !in revokedChats.value &&
             ref in issuedRefs.value &&
             (ref.messageId == null ||
                 (deletedMessages.value[ref.chatId]?.containsKey(ref.messageId) != true &&
-                ref.revision == (revisions.value[ref.chatId]?.get(ref.messageId) ?: 0L)))
+                ref.revision == maxOf(accountRevision.value, revisions.value[ref.chatId]?.get(ref.messageId) ?: 0L)))
 
     private suspend fun revoke(chatId: Long, messageIds: Collection<Long>, deleted: Boolean) {
         if (messageIds.isEmpty()) return
@@ -230,6 +257,8 @@ private class RawMediaDownloads(
     private val scope: CoroutineScope,
     private val fileLocks: SharedMediaFileLocks,
     private val permitted: (ChatMediaRef) -> Boolean,
+    private val canCancel: (ChatMediaRef) -> Boolean,
+    private val accessGate: StateFlow<Boolean>,
     private val request: suspend (ChatMediaRef) -> ChatMediaFile,
     private val cancel: suspend (Int) -> Unit,
     private val readResult: suspend (ChatMediaRef, ChatMediaFile) -> RawMediaTransfer.Ready,
@@ -302,8 +331,8 @@ private class RawMediaDownloads(
             return@flow
         }
         try {
-            combine(entry.state, entry.requesters) { st, current ->
-                if (ref !in current || !permitted(ref)) RawMediaTransfer.Unavailable else st
+            combine(entry.state, entry.requesters, accessGate) { st, current, verified ->
+                if (!verified || ref !in current || !permitted(ref)) RawMediaTransfer.Unavailable else st
             }.distinctUntilChanged().collect { emit(it) }
         } finally {
             withContext(NonCancellable) {
@@ -336,9 +365,10 @@ private class RawMediaDownloads(
     suspend fun invalidate(select: (ChatMediaRef) -> Boolean) {
         val jobsToCancel = mutableListOf<Job>()
         lock.withLock {
-            entries.values.toList().forEach { entry ->
+            entries.toList().forEach { (key, entry) ->
                 entry.requesters.update { before -> before.filterKeys { !select(it) } }
                 if (entry.requesters.value.keys.none(permitted)) {
+                    entries.remove(key)
                     entry.state.value = RawMediaTransfer.Unavailable
                     jobsToCancel += entry.job
                 }
@@ -352,10 +382,11 @@ private class RawMediaDownloads(
         lock.withLock { readyCache.clear() }
     }
 
-    private suspend fun cancelNative(fileId: Int) {
+    private suspend fun cancelNative(ref: ChatMediaRef) {
         withContext(NonCancellable) {
             withTimeoutOrNull(3_000) {
-                try { cancel(fileId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                if (!canCancel(ref)) return@withTimeoutOrNull
+                try { cancel(ref.fileId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
         }
     }
@@ -422,7 +453,7 @@ private class RawMediaDownloads(
                     return
                 } catch (_: TimeoutCancellationException) {
                     if (attempt < RAW_DOWNLOAD_RETRIES && allowed().isNotEmpty()) {
-                        if (started) { cancelNative(driver.fileId); started = false }
+                        if (started) { cancelNative(driver); started = false }
                         attempt++
                         delay(RAW_RETRY_BASE_DELAY_MS * attempt)
                         continue
@@ -431,7 +462,7 @@ private class RawMediaDownloads(
                     return
                 } catch (_: RawInactiveException) {
                     if (attempt < RAW_DOWNLOAD_RETRIES && allowed().isNotEmpty()) {
-                        if (started) { cancelNative(driver.fileId); started = false }
+                        if (started) { cancelNative(driver); started = false }
                         attempt++
                         delay(RAW_RETRY_BASE_DELAY_MS * attempt)
                         continue
@@ -447,7 +478,7 @@ private class RawMediaDownloads(
             }
         } finally {
             nativeOwners.update { if (it[driver.fileId] === entry) it - driver.fileId else it }
-            if (started && !done) cancelNative(driver.fileId)
+            if (started && !done) cancelNative(driver)
         }
     }
 }

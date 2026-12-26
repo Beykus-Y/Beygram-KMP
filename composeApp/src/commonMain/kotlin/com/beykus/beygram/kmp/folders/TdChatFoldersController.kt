@@ -579,6 +579,8 @@ internal class TdChatFoldersController(
         }
     }
 
+    internal suspend fun resetForIdentityChange() = reset()
+
     private suspend fun reset() {
         epoch++
         backgroundScope.cancel()

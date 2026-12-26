@@ -80,9 +80,12 @@ jobs:
           if-no-files-found: error
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
           name: appearance-proof-android
-          path: build/appearance-proof/*.png
+          path: |
+            build/appearance-proof/*.png
+            build/appearance-proof/failure-*.xml
           if-no-files-found: error
           retention-days: 5
   android-api34-appearance:
@@ -110,8 +113,11 @@ jobs:
           target: default
           script: bash .github/scripts/launch-android.sh && bash .github/scripts/test-android-appearance.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
           name: appearance-proof-android-api34
-          path: build/appearance-proof/*.png
+          path: |
+            build/appearance-proof/*.png
+            build/appearance-proof/failure-*.xml
           if-no-files-found: error
           retention-days: 5

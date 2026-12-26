@@ -286,6 +286,36 @@ class StickersAndVideoNotesUiTest {
     }
 
     @Test
+    fun manualToggleOfActiveVideoSupersedesPendingDownload() {
+        val events = mutableListOf<String>()
+        val controller = VideoNotePlaybackCoordinator({ events += "acquire" }, { events += "release" })
+        val a = Any(); val b = Any()
+        val refA = UiMediaRef(1L, 10, UiMediaKind.Document, 100, 360, 360, true, message = 101)
+        val refB = refA.copy(file = 11, message = 102)
+        assertTrue(controller.request(a, refA, {}))
+        assertTrue(controller.start(a, refA, 1_000, {
+            controller.setPlaying(a, controller.active?.playing != true)
+        }, { events += "stop-a" }))
+
+        // Tap A's playing bubble while B is downloading: pause A, not auto-start B later.
+        assertTrue(controller.request(b, refB) { events += "cancel-b" })
+        controller.toggle(b) // A stale/non-active toggle must not cancel the real intent.
+        assertEquals(listOf("acquire"), events)
+        controller.toggle(a)
+        assertFalse(controller.start(b, refB, 1_000, {}, {}))
+        assertEquals(refA, controller.active?.ref)
+        assertEquals(false, controller.active?.playing)
+
+        // Tap the active-note mini-player while another request is pending: resume A only.
+        assertTrue(controller.request(b, refB) { events += "cancel-b" })
+        controller.toggle()
+        assertFalse(controller.start(b, refB, 1_000, {}, {}))
+        assertEquals(refA, controller.active?.ref)
+        assertEquals(true, controller.active?.playing)
+        assertEquals(listOf("acquire", "cancel-b", "release", "cancel-b", "acquire"), events)
+    }
+
+    @Test
     fun videoNoteBubbleOnDesktopShowsUnavailableWithoutFakePlayback() = runDesktopComposeUiTest(260, 260) {
         val videoRef = UiMediaRef(1L, 77, UiMediaKind.Document, 1024L, 360, 360, allowed = true)
         var downloadRequests = 0

@@ -70,7 +70,17 @@ class VideoNotePlaybackCoordinator(
         if (!playing) releaseAudio()
     }
 
-    fun toggle() { toggleCallback?.invoke() }
+    fun toggle() {
+        owner?.let { toggle(it) }
+    }
+
+    /** A manual toggle on the active note supersedes any queued download-to-play intent. */
+    fun toggle(owner: Any) {
+        if (this.owner !== owner) return
+        val toggle = toggleCallback ?: return
+        cancelPending()
+        toggle()
+    }
 
     fun detach(owner: Any) {
         cancelPending(owner)

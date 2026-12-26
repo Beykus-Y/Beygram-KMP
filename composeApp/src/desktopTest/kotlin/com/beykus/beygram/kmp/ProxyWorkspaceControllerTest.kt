@@ -160,6 +160,42 @@ private class FakeMihomoCore : MihomoCoreController {
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProxyWorkspaceControllerTest {
     @Test
+    fun unavailableCredentialsDoNotCrashSettingsOrEnableMihomoRoute() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val gateway = FakeProxyGateway()
+        val backing = FakeMihomoCore()
+        val store = InMemoryProxySettingsStore()
+        var endpointReads = 0
+        val mihomo = object : MihomoCoreController by backing {
+            override val endpoint: LocalSocksEndpoint
+                get() {
+                    endpointReads++
+                    error("Unable to securely store Mihomo loopback credentials")
+                }
+        }
+        val controller = ProxyWorkspaceController(gateway, mihomo, store, scope, restoreOnStart = false)
+        try {
+            advanceUntilIdle()
+            assertEquals("127.0.0.1:17891", controller.state.value.mihomo.socksEndpoint)
+            assertEquals(0, endpointReads)
+            controller.uiActions.onRefresh()
+            advanceUntilIdle()
+            assertEquals(0, endpointReads)
+            controller.uiActions.onStartMihomo()
+            advanceUntilIdle()
+            assertEquals(1, endpointReads)
+            assertEquals("Unable to securely store Mihomo loopback credentials", controller.state.value.error)
+            assertFalse(controller.state.value.busy)
+            assertFalse(controller.state.value.useProxy)
+            assertTrue(gateway.proxies.isEmpty())
+            assertFalse(ProxySettingsRepository(store).load().useProxy)
+            assertEquals("127.0.0.1:17891", controller.state.value.mihomo.socksEndpoint)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
     fun savesProxyImportsMihomoStartsAndRestoresRoute() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(SupervisorJob() + dispatcher)

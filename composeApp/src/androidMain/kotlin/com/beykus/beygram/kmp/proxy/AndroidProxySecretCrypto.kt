@@ -11,7 +11,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * AES-GCM encryption backed by AndroidKeyStore (no extra dependencies).
- * Callers fall back to app-private SharedPreferences whenever encryption/decryption fails.
+ * Returns null on failure; secret callers must fail closed instead of persisting plaintext.
  */
 internal object AndroidProxySecretCrypto {
     private const val KEY_ALIAS = "beygram.kmp.proxy.settings.aes.v1"

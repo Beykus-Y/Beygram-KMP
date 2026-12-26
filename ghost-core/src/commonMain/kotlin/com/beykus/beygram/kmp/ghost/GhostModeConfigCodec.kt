@@ -30,7 +30,7 @@ object GhostModeConfigCodec {
         line("preserve_deleted", config.preserveDeletedMessages)
         line("preserve_edited", config.preserveEditedMessages)
         line("fail_closed", config.failClosed)
-        for ((chatId, exception) in config.chats.toSortedMap()) {
+        for ((chatId, exception) in config.chats.entries.sortedBy { it.key }) {
             if (exception != GhostChatException.Inherit) {
                 append("chat:").append(chatId).append('=').append(exception.name).append('\n')
             }

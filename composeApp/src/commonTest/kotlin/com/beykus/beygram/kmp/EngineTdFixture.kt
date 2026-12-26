@@ -128,6 +128,8 @@ internal class EngineTdFixture(
     @Volatile var currentClientId = 0
     @Volatile var closeChannelOnClose = false
     @Volatile var selfUserId = 99L
+    @Volatile var deferNextGetMe = false
+    @Volatile var deferredGetMe: Pair<Pending, JsonObject>? = null
     @Volatile var selfAvatarFileId = 300
     @Volatile var failNextOnlineOptions = 0
     private val successfulOnlineOptions = MutableStateFlow<List<Boolean>>(emptyList())
@@ -223,6 +225,12 @@ internal class EngineTdFixture(
     private fun optionString(value: String) = buildJsonObject {
         put("@type", "optionValueString")
         put("value", value)
+    }
+
+    fun answerDeferredGetMe(fail: Boolean = false) {
+        val (pending, user) = deferredGetMe ?: error("No deferred GetMe")
+        deferredGetMe = null
+        respond(pending.clientId, pending.extra, if (fail) error(500, "Identity unavailable") else user)
     }
 
     fun answerOk(pending: Pending) = respond(pending.clientId, pending.extra, ok())
@@ -447,7 +455,7 @@ internal class EngineTdFixture(
             }
             "getMe" -> {
                 val file = tdFileJson(selfAvatarFileId, size = 100, path = "self-avatar.jpg")
-                answer(buildJsonObject {
+                val user = buildJsonObject {
                     put("@type", "user")
                     put("id", selfUserId)
                     put("first_name", "Self")
@@ -464,7 +472,11 @@ internal class EngineTdFixture(
                         put("is_personal", false)
                     })
                     put("type", buildJsonObject { put("@type", "userTypeRegular") })
-                })
+                }
+                if (deferNextGetMe) {
+                    deferNextGetMe = false
+                    deferredGetMe = Pending(clientId, extra, json) to user
+                } else answer(user)
             }
             "getUserFullInfo" -> answer(error(404, "Not found"))
             "loadChats" -> {
@@ -523,9 +535,7 @@ internal class EngineTdFixture(
             "downloadFile" -> {
                 downloadRequests += json
                 val fileId = json.getValue("file_id").jsonPrimitive.content.toInt()
-                tdFileJson(fileId, size = 100, downloaded = 0, active = true, complete = false).forEach { (k, v) ->
-                    respond(clientId, extra, buildJsonObject { put(k, v) })
-                }
+                answer(tdFileJson(fileId, size = 100, downloaded = 0, active = true, complete = false))
             }
             "cancelDownloadFile" -> {
                 cancelRequests += json
