@@ -4,10 +4,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
+import com.beykus.beygram.kmp.ui.AppearanceStore
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,12 +30,22 @@ class ContactsAppTest {
             }
             val gateway = TdGateway("fixture-contacts-crud-ui", native, GhostModeController())
             val mounted = mutableStateOf(true)
+            val appearance = softwareContactsAppearance()
             fun exists(tag: String) = onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
             fun enabled(tag: String) = onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
             try {
                 trace.phase("crud mount")
-                setContent { if (mounted.value) App(gateway, enableNotifications = false) }
+                setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
                 waitUntil(conditionDescription = "native address-book entry", timeoutMillis = 8_000) { exists("contactsNavButton") }
+                assertTrue(appearance == null || appearance.readObserved.get())
+                if (appearance != null) {
+                    // Verify the real supported style in the app, not an injected
+                    // mock theme or disabled renderer.
+                    onNodeWithContentDescription("Оформление").performClick()
+                    onNodeWithTag("appearanceStyleMaterial").assertIsSelected()
+                    onNodeWithText("Готово").performClick()
+                    trace.phase("software Material style selected")
+                }
                 onNodeWithTag("contactsNavButton").performClick()
                 waitUntil(conditionDescription = "unlisted contact loaded", timeoutMillis = 8_000) { exists("contactRow-71") }
                 trace.phase("crud cancel editor")
@@ -102,12 +114,15 @@ class ContactsAppTest {
             }
             val gateway = TdGateway("fixture-contacts-ui", native, GhostModeController())
             val mounted = mutableStateOf(true)
+            val appearance = softwareContactsAppearance()
             fun exists(tag: String) = onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
             fun enabled(tag: String) = onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
             try {
                 trace.phase("open mount")
-                setContent { if (mounted.value) App(gateway, enableNotifications = false) }
+                setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
                 waitUntil(conditionDescription = "native address-book entry", timeoutMillis = 8_000) { exists("contactsNavButton") }
+                assertTrue(appearance == null || appearance.readObserved.get())
+                if (appearance != null) trace.phase("software Material fixture read")
                 onNodeWithText("Unlisted contact").assertDoesNotExist()
                 onNodeWithTag("contactsNavButton").performClick()
                 waitUntil(conditionDescription = "unlisted contact loaded", timeoutMillis = 8_000) { exists("contactRow-71") }
@@ -180,14 +195,17 @@ class ContactsAppTest {
             }
             val gateway = TdGateway("fixture-contacts-identity-ui", native, GhostModeController())
             val mounted = mutableStateOf(true)
+            val appearance = softwareContactsAppearance()
             fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             try {
                 trace.phase("identity mount")
-                setContent { if (mounted.value) App(gateway, enableNotifications = false) }
+                setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
                 waitUntil(conditionDescription = "address book and initial identity requests ready", timeoutMillis = 8_000) {
                     exists("contactsNavButton") && native.requestsOf("getMe").size >= 2 &&
                         native.requestsOf("getUserFullInfo").isNotEmpty()
                 }
+                assertTrue(appearance == null || appearance.readObserved.get())
+                if (appearance != null) trace.phase("software Material fixture read")
                 trace.phase("identity open address book")
                 onNodeWithTag("contactsNavButton").performClick()
                 waitUntil(conditionDescription = "old contact row visible", timeoutMillis = 8_000) { exists("contactRow-71") }
@@ -244,6 +262,28 @@ class ContactsAppTest {
             runBlocking { withTimeout(5_000) { gateway.shutdown() } }
         } finally { native.finish() }
     }
+}
+
+/**
+ * Functional contact tests do not exercise the default Liquid Glass backdrop.
+ * Exact Linux SOFTWARE runner dumps showed minutes in Skiko RenderNode drawing
+ * while native TDLib workers were parked. Select an ordinary user-supported
+ * Material style only on that software renderer. Windows retains the default
+ * style, and product appearance + dedicated glass rendering tests are untouched.
+ */
+private fun softwareContactsAppearance(): ContactAppearanceFixture? =
+    if (System.getProperty("os.name", "").startsWith("Linux", ignoreCase = true) &&
+        (System.getenv("SKIKO_RENDER_API") ?: "").equals("SOFTWARE", ignoreCase = true)
+    ) ContactAppearanceFixture() else null
+
+private class ContactAppearanceFixture : AppearanceStore {
+    private var record = "1:Dark:Material"
+    val readObserved = AtomicBoolean(false)
+    override fun read(): String {
+        readObserved.set(true)
+        return record
+    }
+    override fun write(record: String) { this.record = record }
 }
 
 /** Observe the synthetic test runner, not application data. No timeout or test scheduler changes. */
