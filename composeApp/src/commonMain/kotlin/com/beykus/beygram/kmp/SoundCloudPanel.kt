@@ -19,6 +19,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Divider
+import androidx.compose.material.DropdownMenu
+import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
@@ -80,37 +82,36 @@ internal fun buildSoundCloudQueue(
     stream: com.beykus.beygram.kmp.music.PlaybackStream,
     resolve: suspend (String) -> com.beykus.beygram.kmp.music.PlaybackStream?,
 ): List<QueueTrack> = source.mapIndexed { index, item ->
-    val isCurrent = item.id == currentTrackId && index == start
-    val baseArtist = item.artist.ifBlank { "SoundCloud" }
-    QueueTrack(
-        key = "soundcloud:${item.id}:$index",
-        catalogProvider = com.beykus.beygram.kmp.music.Provider.SOUNDCLOUD,
-        catalogVisibility = item.visibility,
-        title = item.title,
-        artist = baseArtist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
-        media = if (isCurrent) {
-            MusicMedia.Stream(
-                stream.url, stream.isHls, stream.headers,
-                trackId = item.id, previewOnly = stream.previewOnly,
-            )
-        } else null,
-        artworkUrl = item.artworkUrl,
-        durationMs = item.durationMs,
-        bgMixEligible = false,
-        previewOnly = isCurrent && stream.previewOnly,
-        resolve = {
-            val next = resolve(item.id)
-            if (next != null) {
-                MusicMedia.Stream(
-                    next.url, next.isHls, next.headers,
-                    trackId = item.id, previewOnly = next.previewOnly,
-                )
-            } else {
-                null
-            }
-        },
-    )
+    val initial = stream.takeIf { item.id == currentTrackId && index == start }
+    buildSoundCloudQueueEntry(item, "soundcloud:${item.id}:$index", initial, resolve)
 }
+
+private fun buildSoundCloudQueueEntry(
+    item: SoundCloudTrack,
+    key: String,
+    initial: com.beykus.beygram.kmp.music.PlaybackStream?,
+    resolve: suspend (String) -> com.beykus.beygram.kmp.music.PlaybackStream?,
+): QueueTrack = QueueTrack(
+    key = key,
+    catalogProvider = com.beykus.beygram.kmp.music.Provider.SOUNDCLOUD,
+    catalogVisibility = item.visibility,
+    catalogTrackId = item.id,
+    title = item.title,
+    artist = item.artist.ifBlank { "SoundCloud" } + if (initial?.previewOnly == true) " · превью 30 с" else "",
+    media = initial?.let { stream ->
+        MusicMedia.Stream(stream.url, stream.isHls, stream.headers,
+            trackId = item.id, previewOnly = stream.previewOnly)
+    },
+    artworkUrl = item.artworkUrl,
+    durationMs = item.durationMs,
+    bgMixEligible = false,
+    previewOnly = initial?.previewOnly == true,
+    resolve = {
+        val next = resolve(item.id)
+        next?.let { MusicMedia.Stream(it.url, it.isHls, it.headers,
+            trackId = item.id, previewOnly = it.previewOnly) }
+    },
+)
 
 private fun soundCloudDuration(ms: Long?): String {
     if (ms == null || ms <= 0L) return ""
@@ -151,6 +152,29 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
     var loadingPlaylistId by remember { mutableStateOf<String?>(null) }
     var resolvingId by remember { mutableStateOf<String?>(null) }
 
+    suspend fun resolveQueuedStream(id: String): com.beykus.beygram.kmp.music.PlaybackStream? {
+        val result = withTimeout(30_000) { client.resolveStream(id) }
+        return (result as? Lookup.Found)?.value
+    }
+
+    fun nextCandidate(track: SoundCloudTrack): QueueTrack? = track.takeIf { it.playable }?.let {
+        buildSoundCloudQueueEntry(it, "soundcloud:${it.id}:next", initial = null, resolve = ::resolveQueuedStream)
+    }
+
+    fun playNextIntent(track: SoundCloudTrack): SoundCloudNextIntent? {
+        if (busy || resolvingId != null || loadingPlaylistId != null) return null
+        return nextCandidate(track)?.let(session::soundCloudNextIntent)
+    }
+
+    fun queueNext(track: SoundCloudTrack, intent: SoundCloudNextIntent) {
+        val candidate = nextCandidate(track)
+        if (candidate == null || playNextIntent(track) != intent || !session.queueSoundCloudNext(candidate, intent)) {
+            note = "Очередь изменилась. Выберите трек ещё раз."
+        } else {
+            note = "Трек добавлен следующим."
+        }
+    }
+
     fun playTrack(track: SoundCloudTrack, queueSource: List<SoundCloudTrack> = listOf(track)) {
         if (resolvingId != null || session.busy || !session.streamSupported) return
         resolvingId = track.id
@@ -163,10 +187,7 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                         val stream = result.value
                         val source = queueSource.ifEmpty { listOf(track) }
                         val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                        val queue = buildSoundCloudQueue(source, track.id, start, stream) { id ->
-                            val next = withTimeout(30_000) { client.resolveStream(id) }
-                            if (next is Lookup.Found) next.value else null
-                        }
+                        val queue = buildSoundCloudQueue(source, track.id, start, stream, ::resolveQueuedStream)
                         session.playQueue(queue, start)
                     }
                     Lookup.Missing -> note = "У трека нет доступного полного потока (SNIP/BLOCK)."
@@ -368,6 +389,8 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                 resolvingId = resolvingId,
                 emptyText = "В плейлисте нет доступных треков.",
                 onPlay = { track -> playTrack(track, openedPlaylistTracks) },
+                playNextIntent = ::playNextIntent,
+                onPlayNext = ::queueNext,
             )
         } else {
             if (tracks.isNotEmpty()) {
@@ -379,6 +402,8 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                     resolvingId = resolvingId,
                     emptyText = "Треки не найдены.",
                     onPlay = { track -> playTrack(track, tracks) },
+                playNextIntent = ::playNextIntent,
+                onPlayNext = ::queueNext,
                 )
             }
             if (playlists.isNotEmpty()) {
@@ -471,6 +496,8 @@ private fun SoundCloudTrackCard(
     resolvingId: String?,
     emptyText: String,
     onPlay: (SoundCloudTrack) -> Unit,
+    playNextIntent: (SoundCloudTrack) -> SoundCloudNextIntent?,
+    onPlayNext: (SoundCloudTrack, SoundCloudNextIntent) -> Unit,
 ) {
     val p = workspaceColors()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -505,6 +532,8 @@ private fun SoundCloudTrackCard(
                                 busy = busy,
                                 resolving = resolvingId == track.id,
                                 onPlay = { onPlay(track) },
+                                nextIntent = playNextIntent(track),
+                                onPlayNext = { intent -> onPlayNext(track, intent) },
                             )
                         }
                     }
@@ -521,6 +550,8 @@ private fun SoundCloudTrackRow(
     busy: Boolean,
     resolving: Boolean,
     onPlay: () -> Unit,
+    nextIntent: SoundCloudNextIntent?,
+    onPlayNext: (SoundCloudNextIntent) -> Unit,
 ) {
     val p = workspaceColors()
     val enabled = canPlay && !busy && !resolving && track.playable
@@ -565,6 +596,26 @@ private fun SoundCloudTrackRow(
             }
         }
         if (canPlay) {
+            if (nextIntent != null && !resolving) {
+                var menuIntent by remember(track.id, nextIntent.owner) { mutableStateOf<SoundCloudNextIntent?>(null) }
+                Box {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { menuIntent = nextIntent },
+                        modifier = Modifier.testTag("soundCloudNextMenu-${track.id}"),
+                    ) { Text("⋯", color = p.accentInk) }
+                    val captured = menuIntent
+                    DropdownMenu(
+                        expanded = captured != null && captured == nextIntent,
+                        onDismissRequest = { menuIntent = null },
+                    ) {
+                        DropdownMenuItem(onClick = {
+                            menuIntent = null
+                            if (captured != null) onPlayNext(captured)
+                        }) { Text("Играть следующим") }
+                    }
+                }
+            }
             if (track.playable) {
                 TextButton(enabled = !busy && !resolving, onClick = onPlay) {
                     Text(if (resolving) "Загрузка…" else "Слушать", color = p.accentInk, fontWeight = FontWeight.SemiBold)

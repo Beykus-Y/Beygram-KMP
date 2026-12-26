@@ -49,10 +49,19 @@ internal data class QueueTrack(
     // Set only by real provider mappings; a local file or a key prefix proves no privacy scope.
     val catalogProvider: Provider? = null,
     val catalogVisibility: CatalogVisibility = CatalogVisibility.UNKNOWN,
+    val catalogTrackId: String? = null,
 ) {
     suspend fun resolveMedia(forceFresh: Boolean = false): MusicMedia? =
         if (forceFresh) (resolve?.invoke() ?: media) else (media ?: resolve?.invoke())
 }
+
+/** Captured by an actionable menu; an old owner/source/order can never edit a replacement queue. */
+internal data class SoundCloudNextIntent(
+    val owner: Any,
+    val generation: Long,
+    val queueRevision: Long,
+    val trackId: String,
+)
 
 internal class MusicSession(
     private val deck: MusicDeck?,
@@ -104,6 +113,8 @@ internal class MusicSession(
     private var preparation: Job? = null
     private var seekJob: Job? = null
     private var generation = 0L
+    private val soundCloudQueueOwner = Any()
+    private var queueRevision by mutableLongStateOf(0L)
     private var handledEndGeneration = -1L
     private var reconnectAttempts = 0
     private var lastKnownPositionMs = 0L
@@ -183,7 +194,7 @@ internal class MusicSession(
         } else {
             normalized.indices.toList()
         }
-        orderPos = 0
+        orderPos = order.indexOf(start)
         beginTrack(normalized[start], autoplay = true)
     }
 
@@ -191,6 +202,7 @@ internal class MusicSession(
         val output = deck ?: return
         if (retiringFromStop) return
         val active = ++generation
+        ++queueRevision
         preparation?.cancel()
         seekJob?.cancel()
         if (!isReconnect) {
@@ -382,6 +394,66 @@ internal class MusicSession(
         beginTrack(queue[nextIndex], autoplay = true)
     }
 
+    private fun QueueTrack.isPublicSoundCloud(): Boolean =
+        catalogProvider == Provider.SOUNDCLOUD && catalogVisibility == CatalogVisibility.PUBLIC &&
+            !catalogTrackId.isNullOrBlank() && !bgMixEligible && resolve != null
+
+    // The catalog can contain many rows. Validate the existing timeline once per queue/order
+    // change, not separately for every row on each progress tick.
+    private val soundCloudTimelineSafe by derivedStateOf {
+        queue.isNotEmpty() && queue.all { it.isPublicSoundCloud() } &&
+            queue.map { it.catalogTrackId }.distinct().size == queue.size &&
+            order.size == queue.size && order.toSet().size == queue.size &&
+            order.all { it in queue.indices } && order.getOrNull(orderPos) == queueIndex
+    }
+
+    /** No transport/deck work is performed by this read. Only an existing stable public SC queue is editable. */
+    fun soundCloudNextIntent(candidate: QueueTrack): SoundCloudNextIntent? {
+        val current = currentTrack ?: return null
+        if (!streamSupported || busy || seeking || retiringFromStop || error.isNotEmpty() || ended ||
+            status.starting || status.earlyEof || status.endedNaturally ||
+            (!status.playing && status.durationMs <= 0L) || bgMixActive || bgMixPreparing ||
+            !candidate.isPublicSoundCloud() || candidate.media != null ||
+            !current.isPublicSoundCloud() || candidate.catalogTrackId == current.catalogTrackId ||
+            !soundCloudTimelineSafe
+        ) return null
+        return SoundCloudNextIntent(soundCloudQueueOwner, generation, queueRevision,
+            checkNotNull(candidate.catalogTrackId))
+    }
+
+    /**
+     * Insert/move the proposed public track immediately after the current entry in both the
+     * authored list and active traversal order. Do not prepare/seek/pause/resume the current deck.
+     */
+    fun queueSoundCloudNext(candidate: QueueTrack, expected: SoundCloudNextIntent): Boolean {
+        if (expected != soundCloudNextIntent(candidate)) return false
+        // UI status is sampled; revalidate the real current deck at the action boundary.
+        val live = runCatching { deck?.snapshot() }.getOrNull() ?: return false
+        if (live.starting || live.earlyEof || live.endedNaturally || live.playing != status.playing ||
+            (!live.playing && (live.durationMs <= 0L || live.positionMs >= live.durationMs))) return false
+        val current = currentTrack ?: return false
+        val id = expected.trackId
+        val oldOrderIds = order.map { checkNotNull(queue[it].catalogTrackId) }
+        val existing = queue.firstOrNull { it.catalogTrackId == id }
+        val replacement = existing?.let { candidate.copy(key = it.key) } ?: candidate
+        val edited = queue.filterNot { it.catalogTrackId == id }.toMutableList()
+        val currentAt = edited.indexOfFirst { it.catalogTrackId == current.catalogTrackId }
+        if (currentAt < 0) return false
+        edited.add(currentAt + 1, replacement)
+        val traversal = oldOrderIds.filterNot { it == id }.toMutableList()
+        val currentOrder = traversal.indexOf(current.catalogTrackId)
+        if (currentOrder < 0) return false
+        traversal.add(currentOrder + 1, id)
+        val indexById = edited.mapIndexed { index, track -> checkNotNull(track.catalogTrackId) to index }.toMap()
+        val newOrder = traversal.map { indexById.getValue(it) }
+        queue = edited.toList()
+        queueIndex = currentAt
+        order = newOrder
+        orderPos = currentOrder
+        ++queueRevision
+        return true
+    }
+
     fun next() {
         if (queue.isEmpty()) return
         if (queue.size <= 1) {
@@ -516,6 +588,7 @@ internal class MusicSession(
     }
 
     fun toggleShuffle() {
+        ++queueRevision
         if (queue.isEmpty()) { shuffleEnabled = !shuffleEnabled; return }
         shuffleEnabled = !shuffleEnabled
         val current = queueIndex.coerceIn(queue.indices)
@@ -529,6 +602,7 @@ internal class MusicSession(
     }
 
     fun toggleRepeat() {
+        ++queueRevision
         repeatMode = repeatMode.next()
         updateBgMixState()
     }
@@ -609,6 +683,7 @@ internal class MusicSession(
 
     fun stop() {
         ++generation
+        ++queueRevision
         val running = preparation
         seekJob?.cancel()
         resumeAfterVoiceFlag = false
