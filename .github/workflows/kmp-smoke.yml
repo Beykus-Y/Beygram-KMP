@@ -65,8 +65,9 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/contacts-isolated"
           code=0
-          xvfb-run -a bash gradlew :composeApp:desktopTest --tests 'com.beykus.beygram.kmp.ContactsAppTest' --stacktrace || code=$?
-          xml=composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
+          xvfb-run -a bash gradlew :composeApp:desktopTest --rerun --tests 'com.beykus.beygram.kmp.ContactsAppTest' --no-build-cache --stacktrace || code=$?
+          results=composeApp/build/test-results/desktopTest
+          xml="$results/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml"
           if [[ -s "$xml" ]]; then
             cp "$xml" "$RUNNER_TEMP/contacts-isolated/ContactsAppTest.xml"
           else
@@ -74,11 +75,20 @@ jobs:
             code=1
           fi
           printf '%s\n' "$code" > "$RUNNER_TEMP/contacts-isolated/exit-code.txt"
+          # The isolated copy survives. Never upload filtered XML as the full
+          # suite's result if the next Gradle invocation fails before testing.
+          rm -rf -- "$results"
+          test ! -e "$results"
           exit "$code"
       - name: Run all pure-Kotlin desktop test suites on Linux
         env:
           BEYGRAM_CONTACTS_DIAGNOSTICS: ${{ github.event_name == 'pull_request' && github.head_ref == 'feat/parity-contacts' && '1' || '0' }}
-        run: xvfb-run -a bash gradlew :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --stacktrace
+        run: |
+          if [[ "$BEYGRAM_CONTACTS_DIAGNOSTICS" == '1' ]]; then
+            xvfb-run -a bash gradlew :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --rerun --no-build-cache --stacktrace
+          else
+            xvfb-run -a bash gradlew :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --stacktrace
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
