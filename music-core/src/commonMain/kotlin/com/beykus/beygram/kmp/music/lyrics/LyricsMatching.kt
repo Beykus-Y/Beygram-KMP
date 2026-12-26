@@ -24,7 +24,8 @@ internal object LyricsQueryNormalizer {
     private val whitespace = Regex("\\s+")
     private val titleSeparator = Regex("\\s+[-–—]\\s+")
 
-    fun cleanTitle(raw: String): String {
+    /** Preserve every recording qualifier; only known filename/technical noise is removed. */
+    fun titleWithQualifiers(raw: String): String {
         var value = raw.take(512)
             .replace(privateTokens, " ")
             .replace(dash, "-")
@@ -36,8 +37,13 @@ internal object LyricsQueryNormalizer {
             previous = value
             value = value.replace(technical, "").trim()
         } while (value != previous)
-        return value.replace(versions, "").replace(bareVersion, "").trim()
+        return value
     }
+
+    fun cleanTitle(raw: String): String =
+        titleWithQualifiers(raw).replace(versions, "").replace(bareVersion, "").trim()
+
+    fun hasPrivateTokens(raw: String): Boolean = privateTokens.containsMatchIn(raw)
 
     fun cleanArtist(raw: String): String = raw.take(512)
         .replace(privateTokens, " ")
@@ -119,6 +125,39 @@ internal object LyricsMatcher {
 
     fun hasConflictingVersion(queryTitle: String, candidateTitle: String): Boolean =
         detectVersionTags(queryTitle) != detectVersionTags(candidateTitle)
+
+    /** Same recording is a stricter contract for word cues than the ordinary text match. */
+    fun isSameTimedRecording(
+        track: LyricsTrack,
+        query: LyricsQuery,
+        candidateTitle: String,
+        candidateArtist: String,
+        candidateAlbum: String?,
+        candidateDurationMs: Long,
+    ): Boolean {
+        val duration = track.durationMs?.takeIf { it > 0L } ?: return false
+        if (candidateDurationMs <= 0L || abs(duration-candidateDurationMs) > 2_000L) return false
+        // Unlike the ordinary text matcher, do not erase bracket contents or use token overlap /
+        // primary-artist matching. Unknown editions and featured artists can identify a different recording.
+        // Overlong metadata was truncated for the search; it cannot establish exact cue authority.
+        if (listOf(track.title,track.artist,track.album.orEmpty(),candidateTitle,candidateArtist,candidateAlbum.orEmpty())
+                .any { it.length > 512 || LyricsQueryNormalizer.hasPrivateTokens(it) }) return false
+        fun precise(value: String): String = value.lowercase()
+            .replace(Regex("""\bfeat\."""),"feat ")
+            .map { if (it.isWhitespace() || it in "()[]{}") ' ' else it }.joinToString("")
+            .replace(Regex("\\s+")," ").trim()
+        val actualTitle = precise(LyricsQueryNormalizer.titleWithQualifiers(track.title))
+        val foundTitle = precise(LyricsQueryNormalizer.titleWithQualifiers(candidateTitle))
+        val actualArtist = precise(LyricsQueryNormalizer.cleanArtist(track.artist))
+        val foundArtist = precise(LyricsQueryNormalizer.cleanArtist(candidateArtist))
+        if (actualTitle.isBlank() || actualTitle != foundTitle || actualArtist.isBlank() || actualArtist != foundArtist) return false
+        // Search variants may strip a speed/version qualifier; that never establishes precise timing.
+        if (precise(LyricsQueryNormalizer.titleWithQualifiers(query.title)) != actualTitle ||
+            precise(LyricsQueryNormalizer.cleanArtist(query.artist)) != actualArtist) return false
+        val actualAlbum = track.album?.let { precise(LyricsQueryNormalizer.titleWithQualifiers(it)) }.orEmpty()
+        val foundAlbum = candidateAlbum?.let { precise(LyricsQueryNormalizer.titleWithQualifiers(it)) }.orEmpty()
+        return actualAlbum.isEmpty() || foundAlbum.isEmpty() || actualAlbum == foundAlbum
+    }
 
     fun isDurationCompatible(queryDurationMs: Long, candidateDurationMs: Long): Boolean {
         if (queryDurationMs <= 0L || candidateDurationMs <= 0L) return true
