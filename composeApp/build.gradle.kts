@@ -109,11 +109,11 @@ kotlin {
 compose.desktop.application {
     mainClass = "com.beykus.beygram.kmp.MainKt"
     nativeDistributions {
-        targetFormats(TargetFormat.Msi)
+        targetFormats(TargetFormat.Msi, TargetFormat.Deb)
         packageName = "BeyGram-KMP"
         windows { iconFile.set(project.file("src/desktopMain/resources/branding/beygram.ico")) }
         packageVersion = "0.1.0"
-        // createDistributable makes the portable app image without building an MSI or requiring WiX.
+        // createDistributable makes the portable app image on the current host without building an MSI/DEB.
         modules("java.desktop", "java.logging", "java.net.http", "java.naming", "java.management", "jdk.unsupported", "jdk.crypto.ec")
     }
 }
