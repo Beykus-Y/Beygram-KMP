@@ -217,10 +217,10 @@ class SoundCloudApiTest {
     @Test fun mixedPlaylistRowsPreserveAuthoredOrderWithoutDuplicateOrUnrequestedTracks() = runTest {
         val batches = mutableListOf<String>()
         val rows = """[
-            11, ${trackJson(11, title = "First")}, 12,
-            {"track":${trackJson(13, title = "Third")}},
+            11, ${trackJson(11, title = "First")}, {"id":18,"title":""}, 12,
+            {"track":${trackJson(13, title = "Third")}}, {"track":{"id":19,"title":"  "}},
             {"id":14,"kind":"track"}, {"track":{"id":15,"kind":"track"}},
-            {"id":16,"kind":"track"}, null, {"track":{"id":17,"kind":"track"}}, 12
+            {"id":16,"kind":"track"}, 20, null, {"track":{"id":17,"kind":"track"}}, 12
         ]"""
         val normal = """{"kind":"playlist","id":123,"title":"Fixture","tracks":$rows}"""
         val systemUrn = "soundcloud:system-playlists:trending-by-genre:all-genres"
@@ -233,8 +233,8 @@ class SoundCloudApiTest {
                 request.url.encodedPath == "/resolve" -> jsonResponse(system)
                 request.url.encodedPath == "/tracks" -> {
                     batches += requireNotNull(request.url.parameters["ids"])
-                    jsonResponse("""[${trackJson(17)},${trackJson(16, policy = "BLOCK")},
-                        ${trackJson(14)},${trackJson(12)},${trackJson(99)}]""")
+                    jsonResponse("""[${trackJson(17)},${trackJson(20, title = " ")},${trackJson(16, policy = "BLOCK")},
+                        ${trackJson(14)},${trackJson(19)},${trackJson(12)},${trackJson(18)},${trackJson(99)}]""")
                 }
                 else -> error("Unexpected fixture request ${request.url}")
             }
@@ -252,10 +252,10 @@ class SoundCloudApiTest {
                 ).playlist,
             )
             for (p in playlists) {
-                assertEquals(listOf("11", "12", "13", "14", "17"), p.tracks.map { it.id })
-                assertEquals(listOf("First", "Track 12", "Third", "Track 14", "Track 17"), p.tracks.map { it.title })
+                assertEquals(listOf("11", "18", "12", "13", "19", "14", "17"), p.tracks.map { it.id })
+                assertEquals(listOf("First", "Track 18", "Track 12", "Third", "Track 19", "Track 14", "Track 17"), p.tracks.map { it.title })
             }
-            assertEquals(List(3) { "12,14,15,16,17" }, batches)
+            assertEquals(List(3) { "18,12,19,14,15,16,20,17" }, batches)
         } finally { transport.close() }
     }
 

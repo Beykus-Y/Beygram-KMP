@@ -580,8 +580,9 @@ private fun parseTrack(obj: JsonObject?): SoundCloudTrack? {
     val id = obj.textOrNull("id")?.let(::numericTrackId)
         ?: urn?.substringAfterLast(':')?.takeIf { NUMERIC_ID.matches(it) }
         ?: return null
-    // Playlist/system-playlist entries may be references without a title; they are hydrated later.
-    val title = obj.textOrNull("title") ?: return null
+    // A blank title is still a reference-only playlist entry, not playable metadata.
+    // Hydrate its ID rather than keeping a nameless row; reject blank batch results as well.
+    val title = obj.textOrNull("title")?.takeIf { it.isNotBlank() } ?: return null
     val user = obj.objOrNull("user")
     val publisherArtist = obj.objOrNull("publisher_metadata")?.textOrNull("artist")
     val artist = user?.textOrNull("username") ?: publisherArtist.orEmpty()
