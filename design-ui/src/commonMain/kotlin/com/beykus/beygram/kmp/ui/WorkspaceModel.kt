@@ -63,6 +63,8 @@ data class ChatWorkspaceState(
     val chatsPaginationError: Boolean = false,
     /** When set, the thread scrolls to this message id (voice/note bar "jump to message"). */
     val scrollToMessageId: Long? = null,
+    /** A private chat opened from contacts may not yet be in the active folder. */
+    val selectedChat: UiChat? = null,
 )
 
 data class ChatWorkspaceActions(
