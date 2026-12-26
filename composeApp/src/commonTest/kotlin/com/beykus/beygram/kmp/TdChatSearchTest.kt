@@ -99,18 +99,26 @@ class TdChatSearchTest {
             val gateway = TdGateway("fixture-chat-search-audio", native, GhostModeController())
             try {
                 login(gateway)
-                val identity = assertNotNull(gateway.telegramMusicGateway.identity.first { it != null })
+                val music = gateway.telegramMusicGateway
+                assertNotNull(gateway.verifiedDocumentOwner.first { it != null })
+                // Unsupported iOS honestly exposes no music identity. Do not wait
+                // forever for it; still exercise the exact anchored media row.
+                val identity = if (music.supported) assertNotNull(music.identity.first { it != null }) else {
+                    assertNull(music.currentIdentity())
+                    null
+                }
                 // A normal native timeline row has the current probe; the exact
                 // same message loaded via anchored search must not receive it.
                 val latest = assertNotNull(gateway.timelineRow(42, 20)?.media?.file)
                 assertEquals(ChatMediaKind.Audio, latest.kind)
-                assertEquals(identity.probe, latest.musicProbe)
+                if (identity != null) assertEquals(identity.probe, latest.musicProbe)
                 val session = assertNotNull(gateway.openChatSearch(42))
                 val historical = assertNotNull(session.window(20)?.page?.rows?.single()?.media?.file)
                 assertEquals(latest.fileId, historical.fileId)
                 assertEquals(latest.messageId, historical.messageId)
                 assertNull(historical.musicProbe)
-                assertFalse(gateway.telegramMusicGateway.validClick(identity, historical.workspaceRef()))
+                if (identity != null) assertFalse(music.validClick(identity, historical.workspaceRef()))
+                else assertNull(music.currentIdentity())
                 assertTrue(native.requestsOf("downloadFile").isEmpty())
                 assertTrue(native.requestsOf("viewMessages").isEmpty())
             } finally { gateway.shutdown(); native.finish() }
