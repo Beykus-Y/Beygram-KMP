@@ -1,12 +1,19 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import com.beykus.beygram.kmp.ui.BeyGramTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class DesktopAppTest {
@@ -14,29 +21,79 @@ class DesktopAppTest {
         // Windows hosted images do not guarantee an audio endpoint. The audio CI job supplies an actual mixer.
         org.junit.Assume.assumeTrue("requires an audio mixer for native playback",System.getenv("BEYGRAM_MUSIC_SOUND_PROOF") == "1")
         runDesktopComposeUiTest(1120,720) {
+            fun transport(label: String) = hasTestTag("miniPlayPause") and hasContentDescription(label) and isEnabled()
+            fun canToggle(label: String) = onAllNodes(transport(label), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+            fun clock(): String? = onAllNodesWithTag("musicClock", useUnmergedTree = true)
+                .fetchSemanticsNodes().singleOrNull()?.config?.get(SemanticsProperties.Text)?.singleOrNull()?.text
+
             setContent { App(DesktopFixture()) }
-        onNodeWithContentDescription("Музыка").performClick()
-        onNodeWithTag("musicPlayAfterglow").performClick()
-        onNodeWithContentDescription("Назад к BeyGram").performClick()
-        waitUntil(timeoutMillis=18_000) { onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() }
-        val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
-        if(evidence != null) {
-            val bitmap = onRoot().captureToImage().asSkiaBitmap()
-            org.jetbrains.skia.Image.makeFromBitmap(bitmap).use { image ->
-                image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.use { data ->
-                    java.io.File(evidence).writeBytes(data.bytes)
+            onNodeWithContentDescription("Музыка").performClick()
+            onNodeWithTag("musicPlayAfterglow").performClick()
+            onNodeWithContentDescription("Назад к BeyGram").performClick()
+            // The dock already exposes a disabled Pause while the native deck prepares. Wait for
+            // an actionable transport AND actual positive decoded-playback progress, not the label.
+            waitUntil(timeoutMillis=18_000) {
+                canToggle("Пауза") && clock()?.substringBefore(" / ")?.let { it != "0:00" } == true
+            }
+            val evidence = System.getenv("BEYGRAM_MUSIC_EVIDENCE")
+            if(evidence != null) {
+                val bitmap = onRoot().captureToImage().asSkiaBitmap()
+                org.jetbrains.skia.Image.makeFromBitmap(bitmap).use { image ->
+                    image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.use { data ->
+                        java.io.File(evidence).writeBytes(data.bytes)
+                    }
                 }
             }
+            onNodeWithText("Saved Messages fixture").assertIsDisplayed()
+            onNode(transport("Пауза"), useUnmergedTree = true).performClick()
+            waitUntil(timeoutMillis=4_000) { canToggle("Воспроизвести") }
+            onNode(transport("Воспроизвести"), useUnmergedTree = true).assertIsDisplayed()
+            val paused = checkNotNull(clock())
+            val pauseStart = System.nanoTime()
+            // Observe for longer than the one-second clock granularity using real wall time.
+            // Advancing only Compose's virtual clock would not exercise the native deck.
+            waitUntil(timeoutMillis=4_000) {
+                assertEquals(paused, clock())
+                System.nanoTime() - pauseStart >= 1_200_000_000L
+            }
+            onNode(transport("Воспроизвести"), useUnmergedTree = true).performClick()
+            waitUntil(timeoutMillis=10_000) { canToggle("Пауза") && clock()?.let { it != paused } == true }
+            onNodeWithTag("miniClose", useUnmergedTree = true).performClick()
+            onNodeWithTag("miniPlayer", useUnmergedTree=true).assertDoesNotExist()
         }
-        onNodeWithText("Saved Messages fixture").assertIsDisplayed()
-        onNodeWithContentDescription("Пауза").performClick()
-        waitUntil(timeoutMillis=4_000) { onAllNodesWithContentDescription("Воспроизвести").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithContentDescription("Воспроизвести").assertIsDisplayed()
-        onNodeWithContentDescription("Воспроизвести").performClick()
-        waitUntil(timeoutMillis=10_000) { onAllNodesWithContentDescription("Пауза").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithContentDescription("Закрыть").performClick()
-        onNodeWithTag("miniPlayer", useUnmergedTree=true).assertDoesNotExist()
+    }
+
+    @Test fun musicDockExposesDisabledPauseUntilDeckPreparationCompletes() = runDesktopComposeUiTest(430,240) {
+        val gate = CompletableDeferred<Unit>()
+        var resumes = 0
+        var pauses = 0
+        val deck = object : MusicDeck {
+            private var playing = false
+            override val supportsCatalogStreams = false
+            override suspend fun load(media: MusicMedia) { gate.await() }
+            override fun resume() { resumes++; playing = true }
+            override fun pause() { pauses++; playing = false }
+            override fun snapshot() = DeckState(1_000, 12_000, playing)
+            override fun clear() { playing = false }
         }
+        setContent {
+            val scope = rememberCoroutineScope()
+            val session = remember { MusicSession(deck, scope) }
+            LaunchedEffect(session) { session.play("Synthetic fixture", "", MusicMedia.Demo) }
+            BeyGramTheme { ChatListMusicDock(session, panelOpen = false, onTogglePanel = {}) }
+        }
+        val pause = hasTestTag("miniPlayPause") and hasContentDescription("Пауза")
+        waitUntil(timeoutMillis = 4_000) { onAllNodes(pause, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        onNode(pause, useUnmergedTree = true).assertIsNotEnabled()
+        runOnIdle { assertEquals(0, resumes); assertEquals(0, pauses); gate.complete(Unit) }
+        waitUntil(timeoutMillis = 4_000) {
+            onAllNodes(pause and isEnabled(), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNode(pause and isEnabled(), useUnmergedTree = true).performClick()
+        onNode(hasTestTag("miniPlayPause") and hasContentDescription("Воспроизвести"), useUnmergedTree = true)
+            .assertIsEnabled()
+        runOnIdle { assertEquals(1, resumes); assertEquals(1, pauses); assertTrue(gate.isCompleted) }
     }
 
     @Test fun selectingAFileCannotSendItUntilExplicitConfirmation() = runDesktopComposeUiTest(1120,720) {
