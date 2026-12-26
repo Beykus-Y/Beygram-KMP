@@ -32,4 +32,4 @@ internal class LoginQrMatrix(val size: Int, private val modules: BooleanArray) {
     operator fun get(x: Int, y: Int): Boolean = modules[y * size + x]
 }
 internal expect val supportsLoginQrRendering: Boolean
-internal expect fun encodeLoginQr(token: QrLoginToken): LoginQrMatrix?
+internal expect fun encodeLoginQr(token: QrLoginToken, sizePx: Int): LoginQrMatrix?
