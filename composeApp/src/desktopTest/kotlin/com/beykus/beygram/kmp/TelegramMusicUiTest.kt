@@ -1,7 +1,6 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.*
-import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ui.*
@@ -14,7 +13,19 @@ import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class TelegramMusicUiTest {
-    @Test fun audioBubbleExplicitPlayUsesMusicSessionAndNeverAutoplays() = runDesktopComposeUiTest(430,480) {
+    // Use the same public chat entry point as App. The design-ui module owns
+    // its internal WorkspaceMediaBubble, which is reached through UiMessage.
+    @Composable private fun AudioChat(messages: List<UiMessage>) {
+        ChatWorkspace(
+            state = ChatWorkspaceState(chats=listOf(UiChat(42,"Audio fixture chat")),
+                selectedChatId=42,messages=messages,sendEnabled=false),
+            actions = ChatWorkspaceActions(openChat={},closeChat={},sendMessage={ _,_ ->
+                error("Audio fixture must not send a message")
+            }),
+        )
+    }
+
+    @Test fun audioBubbleExplicitPlayUsesMusicSessionAndNeverAutoplays() = runDesktopComposeUiTest(430,620) {
         val ownerState = MutableStateFlow<Long?>(99)
         var resolves = 0
         var prepares = 0
@@ -57,18 +68,20 @@ class TelegramMusicUiTest {
             BeyGramTheme {
                 CompositionLocalProvider(LocalTelegramMusicAction provides action,
                     LocalChatMediaLoader provides UiMediaLoader { flowOf(UiMediaState.Unavailable) }) {
-                    Column {
-                        WorkspaceMediaBubble(UiChatMedia(UiMediaKind.Audio,
+                    AudioChat(listOf(
+                        UiMessage(8,"",false,media=UiChatMedia(UiMediaKind.Audio,
                             UiMediaRef(42,27,UiMediaKind.Audio,3200L,0,0,true,8,musicProbe=1),
-                            null,"Synthetic fixture",4))
-                        WorkspaceMediaBubble(UiChatMedia(UiMediaKind.Audio,
+                            null,"Synthetic fixture",4)),
+                        UiMessage(9,"",false,media=UiChatMedia(UiMediaKind.Audio,
                             UiMediaRef(42,28,UiMediaKind.Audio,3200L,0,0,false,9),
-                            null,"Unavailable",4))
-                    }
+                            null,"Unavailable",4)),
+                    ))
                 }
             }
         }
         waitUntil(timeoutMillis=4_000) { onAllNodesWithTag("telegramAudioPlay-8").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Synthetic fixture").assertIsDisplayed()
+        onNodeWithText("Unavailable").assertIsDisplayed()
         onNodeWithTag("telegramAudioPlay-9").assertDoesNotExist()
         runOnIdle { assertEquals(0,resolves); assertEquals(0,prepares); assertEquals(0,loads); assertEquals(0,resumes) }
         onNodeWithTag("telegramAudioPlay-8").performClick()
@@ -180,7 +193,7 @@ class TelegramMusicUiTest {
                 override fun clear() {}
                 override fun snapshot() = DeckState(0,4000L,false)
             }
-            runDesktopComposeUiTest(430,300) {
+            runDesktopComposeUiTest(430,420) {
                 setContent {
                     val scope = rememberCoroutineScope()
                     val session = remember { MusicSession(deck,scope) }
@@ -194,7 +207,7 @@ class TelegramMusicUiTest {
                     }
                     BeyGramTheme {
                         CompositionLocalProvider(LocalTelegramMusicAction provides action,LocalChatMediaLoader provides mediaLoader(native)) {
-                            rows.singleOrNull()?.media?.let { WorkspaceMediaBubble(it.workspaceMedia()) }
+                            AudioChat(rows.map { row -> UiMessage(row.id,row.body,row.outgoing,media=row.media?.workspaceMedia()) })
                         }
                     }
                 }
