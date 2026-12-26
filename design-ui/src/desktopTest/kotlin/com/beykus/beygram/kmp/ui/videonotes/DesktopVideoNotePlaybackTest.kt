@@ -57,6 +57,7 @@ class DesktopVideoNotePlaybackTest {
                 assertEquals(100, count)
             }
             assertFalse(decoder.hasLiveProcess())
+            assertFalse(decoder.hasLiveReaderWorker())
         }
         withFixture("red-blue-silent") { path ->
             val decoder = DesktopVideoNoteDecoder(bundledVideoNoteFfmpeg(), path)
@@ -67,6 +68,7 @@ class DesktopVideoNotePlaybackTest {
                 it.cancel()
             }
             assertFalse(decoder.hasLiveProcess(), "Cancellation must reap the backpressured native decoder")
+            assertFalse(decoder.hasLiveReaderWorker())
         }
     }
 
@@ -98,9 +100,11 @@ class DesktopVideoNotePlaybackTest {
                 assertTrue(pcm.size in (cap - 1024 * 4)..cap, "A valid two-minute note must decode without exceeding the Clip cap")
             }
             assertFalse(exactly.hasLiveProcess())
+            assertFalse(exactly.hasLiveReaderWorker())
             val longer = DesktopVideoNoteDecoder(ffmpeg, generate(121))
             longer.use { assertFailsWith<IOException> { it.decodeAudio(120) } } // Incorrect TDLib duration does not bypass decoded PCM cap.
             assertFalse(longer.hasLiveProcess())
+            assertFalse(longer.hasLiveReaderWorker())
             DesktopVideoNoteDecoder(ffmpeg, dir.resolve("121.mp4").toRealPath()).use {
                 assertFailsWith<IOException> { it.decodeAudio(121) }
             }
@@ -114,14 +118,17 @@ class DesktopVideoNotePlaybackTest {
             val audio = DesktopVideoNoteDecoder(bundledVideoNoteFfmpeg(), malformed)
             audio.use { assertFailsWith<IOException> { it.decodeAudio() } }
             assertFalse(audio.hasLiveProcess())
+            assertFalse(audio.hasLiveReaderWorker())
             val video = DesktopVideoNoteDecoder(bundledVideoNoteFfmpeg(), malformed)
             video.use { assertFailsWith<IOException> { it.nextFrame() } }
             assertFalse(video.hasLiveProcess())
+            assertFalse(video.hasLiveReaderWorker())
 
             val truncated = Files.write(dir.resolve("truncated.mp4"), fixture("red-blue-tone").copyOf(3_000)).toRealPath()
             val partial = DesktopVideoNoteDecoder(bundledVideoNoteFfmpeg(), truncated)
             partial.use { assertFailsWith<IOException> { while (it.nextFrame() != null) {} } }
             assertFalse(partial.hasLiveProcess())
+            assertFalse(partial.hasLiveReaderWorker())
 
             val oversized = dir.resolve("too-large.mp4")
             java.io.RandomAccessFile(oversized.toFile(), "rw").use { it.setLength(32L * 1024 * 1024 + 1) }
@@ -145,6 +152,27 @@ class DesktopVideoNotePlaybackTest {
                 assertTrue(error.message.orEmpty().contains("timed out"))
             }
             assertFalse(stalled.hasLiveProcess())
+            assertFalse(stalled.hasLiveReaderWorker())
+
+            // Also cancel the same real stalled process while a demand read
+            // is outstanding, before the original frame deadline.
+            val cancelled = DesktopVideoNoteDecoder(script, path)
+            val caller = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                val read = caller.submit<IOException> { assertFailsWith<IOException> { cancelled.nextFrame() } }
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                while (!cancelled.hasPendingRead() && System.nanoTime() < deadline) Thread.sleep(1)
+                assertTrue(cancelled.hasPendingRead(), "Native pipe must have one outstanding demand read")
+                cancelled.cancel()
+                val error = read.get(2, TimeUnit.SECONDS)
+                assertFalse(error.message.orEmpty().contains("timed out"), "Cancellation must not wait for the frame deadline")
+            } finally {
+                cancelled.close()
+                caller.shutdownNow()
+                assertTrue(caller.awaitTermination(2, TimeUnit.SECONDS))
+            }
+            assertFalse(cancelled.hasLiveProcess())
+            assertFalse(cancelled.hasLiveReaderWorker())
         }
     }
 

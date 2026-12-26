@@ -57,6 +57,10 @@ jobs:
             lipo "$binary" -verify_arch arm64
             symbols="$(mktemp)"
             xcrun nm "$binary" > "$symbols"
+            # Both normal Debug frameworks exclude the opt-in XCUI-only fixture.
+            if grep -Eq 'SimulatorWorkspaceFixture|BeyGramSimulatorFixtureViewController' "$symbols" "$framework/Headers/BeyGramKmp.h"; then
+              echo "Unexpected exported simulator test fixture in default $target framework" >&2; exit 1
+            fi
             for sym in td_create_client_id td_receive td_send; do
               grep -E "[[:space:]][TtSs][[:space:]]_${sym}$" "$symbols"
             done

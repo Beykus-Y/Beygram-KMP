@@ -33,7 +33,8 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration
 
 private class FoldersAndSearchTdFixture : TdLib {
-    val requests = mutableListOf<JsonObject>()
+    // Native clients can dispatch requests from several worker coroutines.
+    val requests = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
     private val events = Channel<String>(Channel.UNLIMITED)
     var failServerChatSearch = false
 
@@ -354,6 +355,26 @@ class FoldersAndSearchTdDesktopTest {
                     val folderItems = gateway.activeChats.value
                     assertEquals(listOf(102L, 101L), folderItems.map { it.id }, "folder rows after selection returns")
                     assertTrue(folderItems.first().isPinned, "native pinned row stays first")
+
+                    // The initial selection above must synchronously publish rows
+                    // even while both eager folder loads share this chat cache.
+                    // Switching away and back to the loaded folder must also
+                    // return its actual ordered rows, not the previous list,
+                    // without an additional network page.
+                    gateway.selectChatList(ChatListFilterTarget.Main).getOrThrow()
+                    assertEquals(ChatListFilterTarget.Main, gateway.activeChatList.value)
+                    val requestCount = fixture.requests.count {
+                        it["@type"]?.jsonPrimitive?.content == "loadChats" &&
+                            it["chat_list"]?.jsonObject?.get("chat_folder_id")?.jsonPrimitive?.int == 10
+                    }
+                    gateway.selectChatList(ChatListFilterTarget.Folder(10)).getOrThrow()
+                    assertEquals(ChatListFilterTarget.Folder(10), gateway.activeChatList.value)
+                    assertEquals(listOf(102L, 101L), gateway.activeChats.value.map { it.id }, "loaded folder rows after selection returns")
+                    assertTrue(gateway.activeChats.value.first().isPinned)
+                    assertEquals(requestCount, fixture.requests.count {
+                        it["@type"]?.jsonPrimitive?.content == "loadChats" &&
+                            it["chat_list"]?.jsonObject?.get("chat_folder_id")?.jsonPrimitive?.int == 10
+                    }, "loaded folder selection does not request another page")
 
                     // Deleting the active folder must fall back to Main
                     fixture.emitFolders(listOf(20 to "News"), mainPos = 0)

@@ -10,7 +10,14 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Local MP4 video-note decoder. No shell, network, external MOV data references, metadata logging,
@@ -33,7 +40,7 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
     private final long audioDeadlineNs;
     private final Path executable;
     private final Path source;
-    private final List<Process> children = new ArrayList<>();
+    private final List<Reader> children = new ArrayList<>();
     private volatile boolean closed;
     private Reader video;
     private int frames;
@@ -78,9 +85,10 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
         if (systemRoot != null) builder.environment().put("SystemRoot", systemRoot);
         builder.environment().put("LANG", "C");
         Process process = builder.start();
-        children.add(process);
+        Reader reader = new Reader(process);
+        children.add(reader);
         process.getOutputStream().close();
-        return new Reader(process);
+        return reader;
     }
 
     byte[] decodeAudio() throws IOException, InterruptedException {
@@ -115,7 +123,7 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
             byte[] pcm = out.toByteArray();
             return pcm.length > MAX_PCM_BYTES ? Arrays.copyOf(pcm, MAX_PCM_BYTES) : pcm;
         } finally {
-            retire(reader.process);
+            retire(reader);
         }
     }
 
@@ -137,7 +145,7 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
             if (n == -1) {
                 if (offset != 0) throw new EOFException("Incomplete video note frame");
                 if (video.exit() != 0 || frames == 0) throw new IOException("Video note decode failed");
-                retire(video.process);
+                retire(video);
                 return null;
             }
             offset += n;
@@ -158,30 +166,58 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
     /** Immediate cancellation can run from composition disposal; no process joins on EDT. */
     synchronized void cancel() {
         closed = true;
-        for (Process child : children) if (child.isAlive()) child.destroyForcibly();
+        for (Reader child : children) child.abort();
     }
 
-    private void retire(Process child) {
-        if (child.isAlive()) child.destroyForcibly();
+    private void retire(Reader reader) {
+        reader.abort();
+        Process child = reader.process;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        boolean interrupted = false;
         try {
-            child.waitFor(2, TimeUnit.SECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+            // Share the existing bounded cleanup window between the native
+            // process and its one demand-read worker. Never join indefinitely.
+            while (child.isAlive()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                try { child.waitFor(remaining, TimeUnit.NANOSECONDS); }
+                catch (InterruptedException e) { interrupted = true; }
+            }
+            while (!reader.readWorker.isTerminated()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                try { reader.readWorker.awaitTermination(remaining, TimeUnit.NANOSECONDS); }
+                catch (InterruptedException e) { interrupted = true; }
+            }
+            // Closing a pipe while a native blocking read owns it may itself
+            // block. Only close after the child and worker have both exited.
+            if (!child.isAlive() && reader.readWorker.isTerminated()) {
+                try { child.getInputStream().close(); } catch (IOException ignored) {}
+                try { child.getErrorStream().close(); } catch (IOException ignored) {}
+                synchronized (this) { children.remove(reader); }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        try { child.getInputStream().close(); } catch (IOException ignored) {}
-        try { child.getErrorStream().close(); } catch (IOException ignored) {}
-        if (!child.isAlive()) synchronized (this) { children.remove(child); }
     }
 
     @Override public void close() {
         cancel();
-        List<Process> copy;
+        List<Reader> copy;
         synchronized (this) { copy = List.copyOf(children); }
-        for (Process process : copy) retire(process);
+        for (Reader reader : copy) retire(reader);
     }
 
     synchronized boolean hasLiveProcess() {
-        return children.stream().anyMatch(Process::isAlive);
+        return children.stream().anyMatch(reader -> reader.process.isAlive());
+    }
+
+    synchronized boolean hasLiveReaderWorker() {
+        return children.stream().anyMatch(reader -> !reader.readWorker.isTerminated());
+    }
+
+    synchronized boolean hasPendingRead() {
+        return children.stream().anyMatch(Reader::hasPendingRead);
     }
 
     private final class Reader {
@@ -190,11 +226,32 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
         final InputStream errors;
         final ByteArrayOutputStream errorPrefix = new ByteArrayOutputStream();
         final byte[] scratch = new byte[4096];
+        // Demand-driven, one outstanding blocking read. No extra decoded
+        // buffers or read-ahead while video playback is paused. The caller
+        // waits with the original absolute deadline, not a blocking pipe.
+        private volatile Future<Integer> pendingRead;
+        final ExecutorService readWorker = Executors.newSingleThreadExecutor(task -> {
+            Thread worker = new Thread(task, "beygram-video-note-reader");
+            worker.setDaemon(true);
+            return worker;
+        });
 
         Reader(Process process) {
             this.process = process;
             output = process.getInputStream();
             errors = process.getErrorStream();
+        }
+
+        boolean hasPendingRead() {
+            Future<Integer> pending = pendingRead;
+            return pending != null && !pending.isDone();
+        }
+
+        void abort() {
+            if (process.isAlive()) process.destroyForcibly();
+            Future<Integer> pending = pendingRead;
+            if (pending != null) pending.cancel(true);
+            readWorker.shutdownNow();
         }
 
         private void drainErrors() throws IOException {
@@ -209,24 +266,59 @@ final class DesktopVideoNoteDecoder implements AutoCloseable {
         }
 
         int read(byte[] b, int position, int length, long deadline) throws IOException, InterruptedException {
-            // Read only available bytes. A silent/stalled subprocess cannot trap the IO worker in
-            // an uninterruptible pipe read; cancellation closes both subprocess streams.
-            while (!closed) {
-                if (Thread.interrupted()) throw new InterruptedException();
-                if (System.nanoTime() >= deadline) throw new IOException("Video note decoder timed out");
-                drainErrors();
-                int ready = output.available();
-                if (ready > 0 || !process.isAlive()) {
-                    int n = output.read(b, position, ready > 0 ? Math.min(length, ready) : length);
-                    if (n != 0) return n;
-                }
-                Thread.sleep(5);
+            if (closed) throw new IOException("Video note closed");
+            if (Thread.interrupted()) throw new InterruptedException();
+            if (System.nanoTime() >= deadline) throw new IOException("Video note decoder timed out");
+            final Future<Integer> pending;
+            try {
+                pending = readWorker.submit(() -> output.read(b, position, length));
+                pendingRead = pending;
+            } catch (RejectedExecutionException closedReader) {
+                throw new IOException("Video note closed");
             }
-            throw new IOException("Video note closed");
+            try {
+                // Pipe.available()+Thread.sleep per chunk throttles a healthy
+                // producer on Windows. The worker blocks on the actual pipe;
+                // timed waits here retain the absolute deadline and continue
+                // draining bounded stderr, including when output stalls.
+                while (!closed) {
+                    if (Thread.interrupted()) throw new InterruptedException();
+                    drainErrors();
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw new IOException("Video note decoder timed out");
+                    try {
+                        int n = pending.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(25)), TimeUnit.NANOSECONDS);
+                        if (System.nanoTime() >= deadline) throw new IOException("Video note decoder timed out");
+                        if (closed) throw new IOException("Video note closed");
+                        return n;
+                    } catch (TimeoutException stillReading) {
+                        // Only the wait slice expired, not necessarily the absolute deadline.
+                    } catch (CancellationException cancelled) {
+                        throw new IOException("Video note closed");
+                    } catch (ExecutionException failedRead) {
+                        throw new IOException("Video note decoder read failed");
+                    }
+                }
+                throw new IOException("Video note closed");
+            } finally {
+                if (!pending.isDone()) {
+                    pending.cancel(true);
+                    // Interrupt alone cannot guarantee native pipe read wakes.
+                    // Kill the child immediately; enclosing cleanup joins both.
+                    abort();
+                }
+                pendingRead = null;
+            }
         }
 
         int exit() throws IOException, InterruptedException {
-            if (!process.waitFor(2, TimeUnit.SECONDS)) throw new IOException("Video note decoder did not exit");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (process.isAlive()) {
+                drainErrors();
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new IOException("Video note decoder did not exit");
+                process.waitFor(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(25)), TimeUnit.NANOSECONDS);
+            }
             drainErrors();
             return process.exitValue();
         }
