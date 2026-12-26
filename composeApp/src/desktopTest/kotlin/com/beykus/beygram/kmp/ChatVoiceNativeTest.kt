@@ -49,7 +49,7 @@ class ChatVoiceNativeTest {
             acquireAudio = session::stopForMusic, releaseAudio = { released++ },
         )
         val videoOwner = Any()
-        val videoRef = UiMediaRef(22, 19, UiMediaKind.VideoNote, 4, 0, 0, true, 103)
+        val videoRef = UiMediaRef(22, 19, UiMediaKind.Document, 4, 0, 0, true, 103)
         try {
             setContent { ChatPlaybackRouteLifetime(session, video, chat.value, visible.value) }
             runOnIdle {
