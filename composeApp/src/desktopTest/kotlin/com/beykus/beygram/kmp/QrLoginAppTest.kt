@@ -29,29 +29,29 @@ class QrLoginAppTest {
         }
         try {
             setContent { CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides false) { App(gateway) } }
-            waitUntil(8_000) { exists("loginHashField") }
+            waitUntil(timeoutMillis = 8_000) { exists("loginHashField") }
             onNodeWithTag("loginField").performTextInput("123")
             onNodeWithTag("loginHashField").performTextInput("fixture-api-key")
             onNodeWithTag("loginSubmit").performClick()
-            waitUntil(8_000) { exists("loginQrStart") }
+            waitUntil(timeoutMillis = 8_000) { exists("loginQrStart") }
             onNodeWithTag("loginQrStart").performClick()
-            waitUntil(8_000) { native.requestsOf("requestQrCodeAuthentication").size == 1 }
+            waitUntil(timeoutMillis = 8_000) { native.requestsOf("requestQrCodeAuthentication").size == 1 }
             val first = "tg://login?token=ui_fixture_FIRST"
             val second = "tg://login?token=ui_fixture_SECOND"
             native.emitAuth("authorizationStateWaitOtherDeviceConfirmation", qrLink = first)
-            waitUntil(8_000) { exists("loginQrImage") }
+            waitUntil(timeoutMillis = 8_000) { exists("loginQrImage") }
             onNodeWithTag("loginQrImage", useUnmergedTree = true).assertIsDisplayed()
             assertEquals(first, decodedQr())
             native.emitAuth("authorizationStateWaitOtherDeviceConfirmation", qrLink = second)
-            waitUntil(8_000) {
+            waitUntil(timeoutMillis = 8_000) {
                 val state = gateway.qrLogin.value
                 state is QrLoginState.Code && state.token.link == second
             }
-            waitUntil(8_000) { exists("loginQrImage") && runCatching { decodedQr() == second }.getOrDefault(false) }
+            waitUntil(timeoutMillis = 8_000) { exists("loginQrImage") && runCatching { decodedQr() == second }.getOrDefault(false) }
             assertEquals(second, decodedQr())
             onNodeWithTag("loginField").assertDoesNotExist()
             onNodeWithTag("loginQrCancel").performClick()
-            waitUntil(8_000) { exists("loginField") && exists("loginQrStart") }
+            waitUntil(timeoutMillis = 8_000) { exists("loginField") && exists("loginQrStart") }
             onNodeWithTag("loginQrImage", useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag("loginField").assertIsDisplayed()
             assertTrue(native.requestsOf("logOut").isEmpty())

@@ -9,11 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,10 +26,6 @@ internal fun QrLoginPanel(state: QrLoginState, busy: Boolean, onRetry: () -> Uni
         // while background encoding runs the old, potentially expired image is gone.
         key(state.token) { LoginQrImage(state.token) }
         Text("Ожидаем подтверждения. Код обновляется автоматически.")
-        val clipboard = LocalClipboardManager.current
-        TextButton(onClick = { clipboard.setText(AnnotatedString(state.token.link)) }) {
-            Text("Скопировать ссылку")
-        }
     } else {
         Text(when {
             !supportsLoginQrRendering -> "QR-вход на этой платформе пока недоступен."

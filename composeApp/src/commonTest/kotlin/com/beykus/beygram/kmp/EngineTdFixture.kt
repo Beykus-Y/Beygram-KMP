@@ -152,11 +152,14 @@ internal class EngineTdFixture(
     val cancelStarted = CompletableDeferred<Unit>()
     val pendingCancels = mutableListOf<Pending>()
     @Volatile var rejectLogOut = false
+    @Volatile var deferLogOut = false
+    @Volatile var deferredLogOut: Pending? = null
     @Volatile var deferQr = false
     @Volatile var deferredQr: Pending? = null
     @Volatile var deferClose = false
     @Volatile var deferredClose: Pending? = null
     @Volatile var restoreReadyOnConfigure = false
+    @Volatile var restoreQrOnConfigure = false
     val openContentRequests = mutableListOf<JsonObject>()
     val logOutRequests = mutableListOf<JsonObject>()
     val closeRequests = mutableListOf<JsonObject>()
@@ -389,11 +392,17 @@ internal class EngineTdFixture(
         respond(pending.clientId, pending.extra, if (fail) error(400, "Fixture QR request rejected") else ok())
     }
 
-    fun completeClose() {
+    fun completeClose(fail: Boolean = false) {
         val pending = checkNotNull(deferredClose)
         deferredClose = null
-        respond(pending.clientId, pending.extra, ok())
-        emitAuth("authorizationStateClosed", pending.clientId)
+        respond(pending.clientId, pending.extra, if (fail) error(400, "Fixture Close rejected") else ok())
+        if (!fail) emitAuth("authorizationStateClosed", pending.clientId)
+    }
+
+    fun completeLogOut(fail: Boolean) {
+        val pending = checkNotNull(deferredLogOut)
+        deferredLogOut = null
+        respond(pending.clientId, pending.extra, if (fail) error(400, "Fixture LogOut rejected") else ok())
     }
 
     fun removeHistoryMessage(chatId: Long, messageId: Long) {
@@ -448,7 +457,11 @@ internal class EngineTdFixture(
             }
             "setTdlibParameters" -> {
                 answer(ok())
-                emitAuth(if (restoreReadyOnConfigure) "authorizationStateReady" else "authorizationStateWaitPhoneNumber", clientId)
+                emitAuth(when {
+                    restoreReadyOnConfigure -> "authorizationStateReady"
+                    restoreQrOnConfigure -> "authorizationStateWaitOtherDeviceConfirmation"
+                    else -> "authorizationStateWaitPhoneNumber"
+                }, clientId)
             }
             "requestQrCodeAuthentication" -> {
                 if (deferQr) deferredQr = Pending(clientId, extra, json)
@@ -468,7 +481,8 @@ internal class EngineTdFixture(
             }
             "logOut" -> {
                 logOutRequests += json
-                if (rejectLogOut) answer(error(400, "LogOut rejected")) else answer(ok())
+                if (deferLogOut) deferredLogOut = Pending(clientId, extra, json)
+                else if (rejectLogOut) answer(error(400, "LogOut rejected")) else answer(ok())
             }
             "close" -> {
                 closeRequests += json

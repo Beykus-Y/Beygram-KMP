@@ -76,7 +76,7 @@ class MobileAppTest {
         }
         setContent { App(gateway) }
         onNodeWithTag("loginQrStart").performClick()
-        waitUntil(8_000) { onAllNodesWithTag("loginQrImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("loginQrImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("loginQrImage", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         onNodeWithTag("loginField").assertDoesNotExist()
         onNodeWithTag("loginQrCancel").performScrollTo().performClick()

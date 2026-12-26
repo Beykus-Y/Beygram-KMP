@@ -80,11 +80,14 @@ class QrLoginTest {
                 gateway.cancelQrLogin()
                 await { fixture.deferredClose != null }
                 fixture.emitAuth("authorizationStateWaitOtherDeviceConfirmation", oldClient, firstLink)
+                // Unsupported updates from the client already closing belong to the QR reset owner.
+                fixture.emitAuth("authorizationStateWaitEmailAddress", oldClient)
                 fixture.completeQr(fail = true)
                 fixture.emitConnectionState("connectionStateReady")
                 gateway.connectionState.first { it == TdConnectionStatus.Ready }
                 assertEquals(QrLoginState.Restarting, gateway.qrLogin.value)
                 assertEquals(LoginStep.Loading, gateway.login.first())
+                assertTrue(fixture.requestsOf("logOut").isEmpty())
                 // Confirmation wins before the asynchronous close completes.
                 fixture.restoreReadyOnConfigure = true
                 fixture.emitAuth("authorizationStateReady", oldClient)
@@ -129,6 +132,83 @@ class QrLoginTest {
                 assertTrue(fixture.requestsOf("logOut").isEmpty())
             } finally { gateway.shutdown(); fixture.finish() }
         } }
+    }
+
+    @Test fun restoredQrOnFreshClientCanBeRetriedAndCancelled() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fixture = EngineTdFixture()
+            val gateway = TdGateway("fixture-qr-restored", fixture, GhostModeController(),
+                persistGhost = false)
+            try {
+                loginToPhone(gateway)
+                val oldClient = fixture.currentClientId
+                gateway.requestQrLogin()
+                fixture.awaitRequest("requestQrCodeAuthentication")
+                fixture.emitAuth("authorizationStateWaitOtherDeviceConfirmation", qrLink = "invalid")
+                gateway.qrLogin.first { it == QrLoginState.Failed }
+                fixture.restoreQrOnConfigure = true
+                gateway.requestQrLogin() // retry reopens the client whose TDLib state may already be QR
+                val restored = fixture.awaitRequest("setTdlibParameters", {
+                    it.getValue("@client_id").jsonPrimitive.int != oldClient
+                }).getValue("@client_id").jsonPrimitive.int
+                awaitCode(gateway, "tg://login?token=fixture")
+                gateway.login.first { it == LoginStep.Qr }
+                assertEquals(1, fixture.requestsOf("requestQrCodeAuthentication").size)
+                fixture.restoreQrOnConfigure = false
+                gateway.cancelQrLogin()
+                fixture.awaitRequest("setTdlibParameters", {
+                    it.getValue("@client_id").jsonPrimitive.int > restored
+                })
+                gateway.login.first { it == LoginStep.Phone }
+                assertEquals(QrLoginState.None, gateway.qrLogin.value)
+                assertEquals(2, fixture.requestsOf("close").size)
+                assertTrue(fixture.requestsOf("logOut").isEmpty())
+            } finally { gateway.shutdown(); fixture.finish() }
+        } }
+    }
+
+    @Test fun readyRacingRejectedCloseDoesNotBlockSubsequentPhoneAuthorization() = runTest {
+        readyAfterUnsuccessfulClose(timeout = false)
+    }
+
+    @Test fun readyRacingCloseTimeoutDoesNotBlockSubsequentPhoneAuthorization() = runTest {
+        readyAfterUnsuccessfulClose(timeout = true)
+    }
+
+    private suspend fun readyAfterUnsuccessfulClose(timeout: Boolean) = withContext(Dispatchers.Default) {
+        withTimeout(15_000) {
+            val fixture = EngineTdFixture().apply { deferClose = true }
+            val gateway = TdGateway("fixture-qr-close-race", fixture, GhostModeController(),
+                persistGhost = false, qrCloseTimeoutMs = 2_000)
+            try {
+                loginToPhone(gateway)
+                val clientId = fixture.currentClientId
+                gateway.requestQrLogin()
+                fixture.awaitRequest("requestQrCodeAuthentication")
+                fixture.emitAuth("authorizationStateWaitOtherDeviceConfirmation", qrLink = firstLink)
+                awaitCode(gateway, firstLink)
+                gateway.cancelQrLogin()
+                await { fixture.deferredClose != null }
+                fixture.emitAuth("authorizationStateReady", clientId)
+                gateway.login.first { it == LoginStep.Ready }
+                if (timeout) {
+                    // Hold the real Close RPC past the injected deadline (no native Closed event).
+                    delay(2_200)
+                } else {
+                    fixture.completeClose(fail = true)
+                }
+                fixture.emitAuth("authorizationStateWaitPhoneNumber", clientId)
+                gateway.login.first { it == LoginStep.Phone }
+                assertEquals(QrLoginState.None, gateway.qrLogin.value)
+                gateway.authenticate(LoginStep.Phone, "+10000000000")
+                gateway.login.first { it == LoginStep.Code }
+                gateway.authenticate(LoginStep.Code, "12345")
+                gateway.login.first { it == LoginStep.Ready }
+                assertEquals(clientId, fixture.currentClientId)
+                assertEquals(1, fixture.requestsOf("setAuthenticationPhoneNumber").size)
+                assertTrue(fixture.requestsOf("logOut").isEmpty())
+            } finally { fixture.deferClose = false; gateway.shutdown(); fixture.finish() }
+        }
     }
 
     private suspend fun loginToPhone(gateway: TdGateway) {

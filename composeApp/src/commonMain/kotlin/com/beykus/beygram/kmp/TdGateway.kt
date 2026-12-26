@@ -49,6 +49,7 @@ class TdGateway internal constructor(
     private val ghostController: GhostModeController,
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
+    private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
 ) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
@@ -95,6 +96,10 @@ class TdGateway internal constructor(
     private var qrRevision = 0L
     private var qrWatchdog: Job? = null
     private var qrResetTarget: TdClient? = null
+    // Close may have been accepted even after Ready cleared the pending UI reset.
+    // Remember only where to bootstrap a late Closed, never block normal auth on it.
+    private var qrReopenTarget: TdClient? = null
+    private var qrCloseRevision = 0L
     private var qrCloseFailed = false
     private var qrBootstrapTarget: TdClient? = null
     private var qrRetryAfterRestart = false
@@ -620,10 +625,11 @@ class TdGateway internal constructor(
         restartLock.withLock {
             identityLock.withLock {
                 if (shuttingDown || clientFlow.value !== closedClient) return
-                val reopeningQr = qrResetTarget === closedClient
+                val reopeningQr = qrReopenTarget === closedClient
                 val appIdentity = configuredIdentity.takeIf { reopeningQr }
                 clearQrState(if (reopeningQr && appIdentity != null) QrLoginState.Restarting else QrLoginState.None)
                 qrResetTarget = null
+                qrReopenTarget = null
                 qrCloseFailed = false
                 if (!reopeningQr || appIdentity == null) qrRetryAfterRestart = false
                 clearAccountState()
@@ -670,32 +676,52 @@ class TdGateway internal constructor(
         _login.value = loginStepOf(_authorizationState.value)
     }
 
+    // Checked under identityLock, including the wrapper's latest native state:
+    // its update collector may not yet have applied a concurrent Ready.
+    private suspend fun canResetUnsupported(client: TdClient): Boolean =
+        !shuttingDown && client === td && qrResetTarget !== client && qrBootstrapTarget !== client &&
+            isUnsupportedAuthorization(_authorizationState.value) &&
+            isUnsupportedAuthorization(client.authorizationState.first())
+
     private suspend fun resetUnsupportedAuthorization(client: TdClient) {
-        val shouldReset = authActionLock.withLock {
-            if (client !== td || unsupportedResetTarget === client) false else {
+        val request = authActionLock.withLock {
+            identityLock.withLock {
+                if (unsupportedResetTarget === client || !canResetUnsupported(client)) return
                 unsupportedResetTarget = client
-                true
+                // Start dispatch inside the gate; await the network result outside it.
+                lifetime.async(start = CoroutineStart.UNDISPATCHED) { client.send(LogOut) }
             }
         }
-        if (!shouldReset) return
         val sent = try {
-            client.send(LogOut)
+            request.await()
             true
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             false
         }
-        if (!sent && client === td && !shuttingDown) {
-            // LogOut can be rejected in pre-authorization states; closing the client forces a clean Closed restart.
-            withTimeoutOrNull(CLOSE_TIMEOUT_MS) {
-                try { client.close() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        if (!sent) {
+            val close = authActionLock.withLock {
+                identityLock.withLock {
+                    if (!canResetUnsupported(client)) {
+                        if (unsupportedResetTarget === client) unsupportedResetTarget = null
+                        return
+                    }
+                    // LogOut was rejected; only the still-unsupported owner may
+                    // close this client. Close itself preserves any concurrent session.
+                    lifetime.async(start = CoroutineStart.UNDISPATCHED) { client.close() }
+                }
             }
-            restartAfterClosed(client)
+            val closed = withTimeoutOrNull(CLOSE_TIMEOUT_MS) {
+                try { close.await(); true }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { false }
+            } == true
+            if (closed) restartAfterClosed(client)
         }
     }
 
-    private fun isUnsupportedAuthorization(state: AuthorizationState): Boolean = when (state) {
+    private fun isUnsupportedAuthorization(state: AuthorizationState?): Boolean = when (state) {
         is AuthorizationStateWaitEmailAddress,
         is AuthorizationStateWaitEmailCode,
         is AuthorizationStateWaitRegistration,
@@ -852,6 +878,11 @@ class TdGateway internal constructor(
         when (next) {
             is AuthorizationStateWaitOtherDeviceConfirmation -> {
                 if (qrResetTarget === client) return // A late QR update during cancellation is not a new login.
+                // The replacement client may restore an existing QR session rather than WaitPhoneNumber.
+                if (qrBootstrapTarget === client) {
+                    qrBootstrapTarget = null
+                    qrRetryAfterRestart = false
+                }
                 val token = QrLoginToken.parse(next.link)
                 clearQrState(token?.let { QrLoginState.Code(it) } ?: QrLoginState.Failed)
                 if (token != null) {
@@ -885,6 +916,8 @@ class TdGateway internal constructor(
             }
             else -> {
                 if (next is AuthorizationStateReady) {
+                    qrResetTarget = null
+                    qrCloseFailed = false
                     qrBootstrapTarget = null
                     qrRetryAfterRestart = false
                     clearQrState()
@@ -950,7 +983,7 @@ class TdGateway internal constructor(
     override suspend fun cancelQrLogin() = resetQrClient(retry = false)
 
     private suspend fun resetQrClient(retry: Boolean) {
-        val client = identityLock.withLock {
+        val (client, closeRevision) = identityLock.withLock {
             if (shuttingDown || (qrResetTarget != null && !qrCloseFailed) || qrBootstrapTarget != null ||
                 _authorizationState.value is AuthorizationStateReady ||
                 (_qrLogin.value == QrLoginState.None && _authorizationState.value !is AuthorizationStateWaitOtherDeviceConfirmation)) return
@@ -960,35 +993,40 @@ class TdGateway internal constructor(
             }
             clearQrState(QrLoginState.Restarting)
             qrResetTarget = td
+            qrReopenTarget = td
             qrCloseFailed = false
             qrRetryAfterRestart = retry
             _login.value = LoginStep.Loading
-            td
+            td to ++qrCloseRevision
         }
         // There is no CancelAuthentication in TDLib. Never LogOut: a concurrent
         // confirmation may have succeeded, and Close preserves its authorized session.
         lifetime.launch {
             try {
-                withTimeout(QR_LOGIN_REQUEST_TIMEOUT_MS) {
+                withTimeout(qrCloseTimeoutMs) {
                     client.send(Close)
                     clientFlow.first { it !== client }
                 }
             } catch (e: TimeoutCancellationException) {
                 // A delayed Closed update still owns restart; never open the database concurrently.
-                recoverQrClose(client)
+                recoverQrClose(client, closeRevision, ambiguous = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                recoverQrClose(client)
+                recoverQrClose(client, closeRevision, ambiguous = false)
             }
         }
     }
 
-    private suspend fun recoverQrClose(client: TdClient) = identityLock.withLock {
-        if (client !== td || qrResetTarget !== client) return@withLock
-        if (_authorizationState.value is AuthorizationStateReady) return@withLock
-        // Keep the reset target even after timeout: a late QR update must
-        // stay hidden and a late Closed update must still reopen the client.
+    private suspend fun recoverQrClose(client: TdClient, revision: Long, ambiguous: Boolean) = identityLock.withLock {
+        if (client !== td || qrReopenTarget !== client || revision != qrCloseRevision) return@withLock
+        if (qrResetTarget !== client) {
+            // Ready won. A definite rejection will not produce Closed; a timeout
+            // might, so retain only the bootstrap marker for that late update.
+            if (!ambiguous) qrReopenTarget = null
+            return@withLock
+        }
+        // While still unauthorized, keep late QR updates hidden and allow explicit retry.
         qrCloseFailed = true
         clearQrState(QrLoginState.Failed)
         _login.value = LoginStep.Loading
