@@ -37,6 +37,7 @@ jobs:
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
           if-no-files-found: warn
           retention-days: 5
   desktop-linux:
@@ -60,6 +61,7 @@ jobs:
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
           if-no-files-found: warn
           retention-days: 5
   android:

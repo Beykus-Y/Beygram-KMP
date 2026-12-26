@@ -1,9 +1,11 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -22,17 +24,19 @@ class ContactsAppTest {
             importContactUserId = 73L
         }
         val gateway = TdGateway("fixture-contacts-ui", native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        var historyOpened = false
         fun exists(tag: String) = onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
         fun enabled(tag: String) = onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         try {
-            setContent { App(gateway, enableNotifications = false) }
-            waitUntil(timeoutMillis = 8_000) { exists("contactsNavButton") }
+            setContent { if (mounted.value) App(gateway, enableNotifications = false) }
+            waitUntil(conditionDescription = "native address-book entry", timeoutMillis = 8_000) { exists("contactsNavButton") }
             onNodeWithText("Unlisted contact").assertDoesNotExist()
             onNodeWithTag("contactsNavButton").performClick()
-            waitUntil(timeoutMillis = 8_000) { exists("contactRow-71") }
+            waitUntil(conditionDescription = "unlisted contact loaded", timeoutMillis = 8_000) { exists("contactRow-71") }
             onNodeWithText("Unlisted contact").assertIsDisplayed()
             onNodeWithTag("contactsSearch").performTextInput("Unlisted")
-            waitUntil(timeoutMillis = 8_000) { native.requestsOf("searchContacts").isNotEmpty() }
+            waitUntil(conditionDescription = "native contacts search request", timeoutMillis = 8_000) { native.requestsOf("searchContacts").isNotEmpty() }
             onNodeWithTag("contactsSearch").performTextClearance()
 
             onNodeWithTag("contactsAdd").performClick()
@@ -51,7 +55,7 @@ class ContactsAppTest {
             onNodeWithTag("contactEdit-73").assertIsEnabled().performClick()
             onNodeWithTag("contactFirstName").performTextReplacement("Edited contact")
             onNodeWithTag("contactSave").assertIsEnabled().performClick()
-            waitUntil(timeoutMillis = 8_000) {
+            waitUntil(conditionDescription = "edited contact refreshed and actionable", timeoutMillis = 8_000) {
                 onAllNodesWithText("Edited contact").fetchSemanticsNodes().isNotEmpty() &&
                     !exists("contactSave") && enabled("contactDelete-73")
             }
@@ -63,9 +67,10 @@ class ContactsAppTest {
             }
 
             onNodeWithTag("contactRow-71").assertIsEnabled().performClick()
-            waitUntil(timeoutMillis = 8_000) {
+            waitUntil(conditionDescription = "unlisted private chat native history visible", timeoutMillis = 8_000) {
                 onAllNodesWithText("Unlisted private history").fetchSemanticsNodes().isNotEmpty()
             }
+            historyOpened = true
             onNodeWithText("Unlisted private chat").assertIsDisplayed()
             onNodeWithTag("contactsPane").assertDoesNotExist()
             assertEquals(1, native.requestsOf("importContacts").size)
@@ -89,7 +94,21 @@ class ContactsAppTest {
             onNodeWithText("Unlisted private chat").assertIsDisplayed()
             assertEquals(2, native.requestsOf("createPrivateChat").size)
             assertEquals(historyRequests, native.requestsOf("getChatHistory").size)
-        } finally { runBlocking { gateway.shutdown() }; native.finish() }
+        } finally {
+            try {
+                // App's selected-chat effect calls CloseChat during cancellation.
+                // Dispose it while the emulated TDLib can still answer that RPC,
+                // rather than shutting down the client underneath the effect.
+                val opened = native.requestsOf("openChat").size
+                runOnIdle { mounted.value = false }
+                if (historyOpened) {
+                    waitUntil(conditionDescription = "unmounted App closed native chat before fixture shutdown", timeoutMillis = 8_000) {
+                        native.requestsOf("closeChat").size >= opened
+                    }
+                }
+                waitForIdle()
+            } finally { stopFixture(gateway, native) }
+        }
     }
 
     @Test fun identityHoldRemovesOldContactRowsAndUnsubmittedDialog() = runDesktopComposeUiTest(1280, 800) {
@@ -100,9 +119,10 @@ class ContactsAppTest {
             contactUsers[71L] = Triple("Old contact", "", "+10000000071")
         }
         val gateway = TdGateway("fixture-contacts-identity-ui", native, GhostModeController())
+        val mounted = mutableStateOf(true)
         fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         try {
-            setContent { App(gateway, enableNotifications = false) }
+            setContent { if (mounted.value) App(gateway, enableNotifications = false) }
             waitUntil(conditionDescription = "address book and initial identity requests ready", timeoutMillis = 8_000) {
                 exists("contactsNavButton") && native.requestsOf("getMe").size >= 2 &&
                     native.requestsOf("getUserFullInfo").isNotEmpty()
@@ -140,6 +160,19 @@ class ContactsAppTest {
             onNodeWithText("Old contact").assertDoesNotExist()
             onNodeWithTag("contactFirstName").assertDoesNotExist()
             assertTrue(native.requestsOf("importContacts").isEmpty())
-        } finally { runBlocking { gateway.shutdown() }; native.finish() }
+        } finally {
+            try {
+                runOnIdle { mounted.value = false }
+                waitForIdle()
+            } finally { stopFixture(gateway, native) }
+        }
+    }
+
+    private fun stopFixture(gateway: TdGateway, native: EngineTdFixture) {
+        try {
+            // A broken native close should fail this test, not leave the
+            // entire coroutine-test scope waiting indefinitely.
+            runBlocking { withTimeout(5_000) { gateway.shutdown() } }
+        } finally { native.finish() }
     }
 }
