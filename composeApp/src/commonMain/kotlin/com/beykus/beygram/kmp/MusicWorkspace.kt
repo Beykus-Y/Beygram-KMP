@@ -432,16 +432,17 @@ internal class MusicSession(
         if (live.starting || live.earlyEof || live.endedNaturally || live.playing != status.playing ||
             (!live.playing && (live.durationMs <= 0L || live.positionMs >= live.durationMs))) return false
         val current = currentTrack ?: return false
+        val currentId = current.catalogTrackId ?: return false
         val id = expected.trackId
         val oldOrderIds = order.map { checkNotNull(queue[it].catalogTrackId) }
         val existing = queue.firstOrNull { it.catalogTrackId == id }
         val replacement = existing?.let { candidate.copy(key = it.key) } ?: candidate
         val edited = queue.filterNot { it.catalogTrackId == id }.toMutableList()
-        val currentAt = edited.indexOfFirst { it.catalogTrackId == current.catalogTrackId }
+        val currentAt = edited.indexOfFirst { it.catalogTrackId == currentId }
         if (currentAt < 0) return false
         edited.add(currentAt + 1, replacement)
         val traversal = oldOrderIds.filterNot { it == id }.toMutableList()
-        val currentOrder = traversal.indexOf(current.catalogTrackId)
+        val currentOrder = traversal.indexOf(currentId)
         if (currentOrder < 0) return false
         traversal.add(currentOrder + 1, id)
         val indexById = edited.mapIndexed { index, track -> checkNotNull(track.catalogTrackId) to index }.toMap()

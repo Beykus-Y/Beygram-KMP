@@ -238,7 +238,7 @@ class SoundCloudClient(
             val candidate = obj?.objOrNull("track") ?: obj
             val inline = parseTrack(candidate)
             val id = inline?.id ?: candidate?.let(::extractTrackId) ?: extractTrackId(entry)
-            id?.let { PlaylistTrackEntry(it, inline) }
+            id?.takeIf { value -> value.any { it != '0' } }?.let { PlaylistTrackEntry(it, inline) }
         }
         val inline = entries.mapNotNull { it.track }.associateBy { it.id }
         val missing = entries.map { it.id }.distinct().filterNot(inline::containsKey)

@@ -21,6 +21,7 @@ import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Divider
 import androidx.compose.material.DropdownMenu
 import androidx.compose.material.DropdownMenuItem
+import androidx.compose.material.IconButton
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedButton
 import androidx.compose.material.OutlinedTextField
@@ -45,6 +46,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -402,8 +405,8 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                     resolvingId = resolvingId,
                     emptyText = "Треки не найдены.",
                     onPlay = { track -> playTrack(track, tracks) },
-                playNextIntent = ::playNextIntent,
-                onPlayNext = ::queueNext,
+                    playNextIntent = ::playNextIntent,
+                    onPlayNext = ::queueNext,
                 )
             }
             if (playlists.isNotEmpty()) {
@@ -599,10 +602,12 @@ private fun SoundCloudTrackRow(
             if (nextIntent != null && !resolving) {
                 var menuIntent by remember(track.id, nextIntent.owner) { mutableStateOf<SoundCloudNextIntent?>(null) }
                 Box {
-                    TextButton(
+                    IconButton(
                         enabled = !busy,
                         onClick = { menuIntent = nextIntent },
-                        modifier = Modifier.testTag("soundCloudNextMenu-${track.id}"),
+                        modifier = Modifier.size(36.dp)
+                            .testTag("soundCloudNextMenu-${track.id}")
+                            .semantics { contentDescription = "Действия с треком SoundCloud" },
                     ) { Text("⋯", color = p.accentInk) }
                     val captured = menuIntent
                     DropdownMenu(
