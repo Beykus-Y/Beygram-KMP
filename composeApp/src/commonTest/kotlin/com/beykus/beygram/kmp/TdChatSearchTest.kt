@@ -79,6 +79,44 @@ class TdChatSearchTest {
         } }
     }
 
+    @Test fun searchContextDoesNotIssueMusicAuthorityForAnOtherwiseEligibleAudioRow() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val native = EngineTdFixture().apply {
+                chatHistories[42] = mutableListOf(tdMessageBase(20, 42, buildJsonObject {
+                    put("@type", "messageAudio")
+                    put("audio", buildJsonObject {
+                        put("@type", "audio")
+                        put("duration", 4)
+                        put("title", "Synthetic tone")
+                        put("performer", "Fixture")
+                        put("file_name", "tone.wav")
+                        put("mime_type", "audio/wav")
+                        put("audio", tdFileJson(27, size = 100))
+                    })
+                    put("caption", tdFormattedText())
+                }))
+            }
+            val gateway = TdGateway("fixture-chat-search-audio", native, GhostModeController())
+            try {
+                login(gateway)
+                val identity = assertNotNull(gateway.telegramMusicGateway.identity.first { it != null })
+                // A normal native timeline row has the current probe; the exact
+                // same message loaded via anchored search must not receive it.
+                val latest = assertNotNull(gateway.timelineRow(42, 20)?.media?.file)
+                assertEquals(ChatMediaKind.Audio, latest.kind)
+                assertEquals(identity.probe, latest.musicProbe)
+                val session = assertNotNull(gateway.openChatSearch(42))
+                val historical = assertNotNull(session.window(20)?.page?.rows?.single()?.media?.file)
+                assertEquals(latest.fileId, historical.fileId)
+                assertEquals(latest.messageId, historical.messageId)
+                assertNull(historical.musicProbe)
+                assertFalse(gateway.telegramMusicGateway.validClick(identity, historical.workspaceRef()))
+                assertTrue(native.requestsOf("downloadFile").isEmpty())
+                assertTrue(native.requestsOf("viewMessages").isEmpty())
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun protectedAndSecretContextNeverIssuesDownloadableMedia() = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
             val native = EngineTdFixture().apply {

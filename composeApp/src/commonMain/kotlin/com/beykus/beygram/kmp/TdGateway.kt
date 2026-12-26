@@ -1672,7 +1672,8 @@ class TdGateway internal constructor(
                     val readThrough = nativeChat.lastReadOutboxMessageId.takeIf { it > 0 }
                     val nativeMessages = (listOf(target) + page.messages.filterNotNull())
                         .filter { it.chatId == chatId && it.id > 0 }.distinctBy { it.id }.sortedBy { it.id }
-                    val rows = nativeMessages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation) }
+                    // Historical search is read-only and does not issue a music-playback grant.
+                    val rows = nativeMessages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation, musicProbe = null) }
                     if (!current()) throw ChatSearchOwnerChanged()
                     if (rows.none { it.id == targetId }) null
                     else ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size))
