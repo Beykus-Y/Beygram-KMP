@@ -87,6 +87,7 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.FoldersAndSearchTdDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NotificationsAndTrayTdDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GhostModeFilePersistenceDesktopTest.xml
           if-no-files-found: warn
           retention-days: 5
@@ -194,6 +195,7 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.FoldersAndSearchTdDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NotificationsAndTrayTdDesktopTest.xml
             ${{ runner.temp }}/contacts-isolated/ContactsAppTest.xml
             ${{ runner.temp }}/contacts-isolated/exit-code.txt
           if-no-files-found: warn
