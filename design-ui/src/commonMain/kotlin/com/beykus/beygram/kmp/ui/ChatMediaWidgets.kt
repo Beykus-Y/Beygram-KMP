@@ -37,7 +37,7 @@ import kotlin.math.sin
 
 enum class UiMediaKind { Avatar, Thumbnail, Photo, Voice, Audio, Document }
 data class UiMediaRef(val chat: Long, val file: Int, val kind: UiMediaKind, val bytes: Long?,
-    val width: Int, val height: Int, val allowed: Boolean, val message: Long? = null, val revision: Long = 0)
+    val width: Int, val height: Int, val allowed: Boolean, val message: Long? = null, val revision: Long = 0, val musicProbe: Long? = null)
 data class UiChatMedia(val kind: UiMediaKind, val file: UiMediaRef?, val thumbnail: UiMediaRef?,
     val title: String?, val durationSeconds: Int?, val spoiler: Boolean = false)
 sealed interface UiMediaState {
@@ -237,6 +237,9 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
     }
 }
 
+/** Installed by the verified music workspace; no generic media path or download action is exposed. */
+val LocalTelegramMusicAction = staticCompositionLocalOf<((UiMediaRef) -> Unit)?> { null }
+
 @Composable
 private fun AudioBubble(media: UiChatMedia) {
     val p = workspacePalette.current
@@ -303,6 +306,13 @@ private fun AudioBubble(media: UiChatMedia) {
                         lineHeight = 13.sp,
                     )
                 }
+            }
+        }
+        val play = LocalTelegramMusicAction.current
+        val audio = media.file
+        if (media.kind == UiMediaKind.Audio && audio?.allowed == true && audio.message != null && audio.musicProbe != null && play != null) {
+            TextButton(onClick = { play(audio) }, modifier = Modifier.testTag("telegramAudioPlay-${audio.message}")) {
+                Text("Играть")
             }
         }
         if (!available) {

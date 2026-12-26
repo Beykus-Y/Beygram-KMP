@@ -94,6 +94,7 @@ fun App(
             Box(Modifier.fillMaxSize().appTestTagsAsResourceId()) {
                 MusicFrame(
                     sessionKey = login == LoginStep.Ready,
+                    telegramMusic = (gateway as? TdGateway)?.telegramMusicGateway,
                     openAppearance = openAppearance,
                     openSettings = if (login == LoginStep.Ready) ({ settingsOpen = true }) else null,
                     drawerProfile = selfProfile?.let { profile ->
