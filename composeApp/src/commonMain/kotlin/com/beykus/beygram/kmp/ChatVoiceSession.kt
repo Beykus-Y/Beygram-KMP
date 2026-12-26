@@ -56,7 +56,8 @@ internal fun ChatVoiceScope(
     val currentOnJumpToMessage by rememberUpdatedState(onJumpToMessage)
     val arbiter = LocalChatAudioArbiter.current
     val chatPlaybackActive = LocalChatPlaybackActive.current
-    // The voice session lives above chat switches: changing the open chat must not stop a playing note.
+    // The voice session lives above direct chat A→B switches, but leaving the
+    // chat workspace altogether must cancel pending loads and release its deck.
     val player = if (media == null) null else rememberChatVoicePlayer()
     val scope = rememberCoroutineScope()
     var playbackSpeed by remember(gateway) { mutableStateOf(1f) }
@@ -68,9 +69,6 @@ internal fun ChatVoiceScope(
             player.onForegroundLost(s::stop)
             onDispose { player.onForegroundLost(null); s.stop() }
         }
-        // Music overlays the chat without disposing it (to retain its draft). Release the
-        // active note explicitly when the route is hidden, including an in-flight load.
-        LaunchedEffect(s, chatPlaybackActive) { if (!chatPlaybackActive) s.stop() }
         LaunchedEffect(s, s.state.playing, s.state.loading) {
             while (s.state.playing || s.state.loading) { delay(120); s.tick() }
         }
@@ -87,7 +85,7 @@ internal fun ChatVoiceScope(
         arbiter?.attach(video) { currentSession?.stopForMusic(); video.close(releaseFocus = false) }
         onDispose { arbiter?.detach(video); video.close() }
     }
-    LaunchedEffect(video, chatPlaybackActive) { if (!chatPlaybackActive) video.close() }
+    ChatPlaybackRouteLifetime(session, video, chat, chatPlaybackActive)
     val pauseForVoice: () -> Unit = { video.close(releaseFocus = false); pauseMusic() }
     val controls = session?.let { s ->
         UiVoiceControls(s.active, s.state) { ref ->
@@ -161,6 +159,30 @@ internal fun ChatVoiceScope(
         LocalChatMediaBarSlot provides mediaBarSlot,
         content = content,
     )
+}
+
+/**
+ * The route can be hidden without disposing ChatVoiceScope (mobile back to chat
+ * list or music overlay). Dispose the open-route effect synchronously when the
+ * last chat closes, not on a direct non-null chat switch. Cancelling both owners
+ * also prevents an in-flight download from starting playback after the route left.
+ */
+@Composable
+internal fun ChatPlaybackRouteLifetime(
+    session: VoiceSession?,
+    video: VideoNotePlaybackCoordinator,
+    chat: Long?,
+    workspaceVisible: Boolean,
+) {
+    val routeOpen = chat != null && workspaceVisible
+    DisposableEffect(session, video, routeOpen) {
+        onDispose {
+            if (routeOpen) {
+                video.close()
+                session?.stop()
+            }
+        }
+    }
 }
 
 internal class VoiceSession(

@@ -42,9 +42,17 @@ class ChatVoiceNativeAndroidTest {
         onNodeWithContentDescription("Продолжить голосовое сообщение").performClick()
         waitUntil(10_000) { time() != paused }
         onNodeWithTag("chatBackButton").performClick()
+        onNodeWithTag("chatListRow-42").assertIsDisplayed()
         onNodeWithTag("chatListRow-42").performClick()
+        // The reopened history is loaded asynchronously; require the actual
+        // idle voice play button, not merely a message row or loader.
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithContentDescription("Воспроизвести голосовое сообщение")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
         onNodeWithTag("chatVoiceClock",useUnmergedTree=true).assertDoesNotExist()
+        onNodeWithTag("slimChatMediaBar",useUnmergedTree=true).assertDoesNotExist()
         runOnIdle { check(fixture.requests == 1); check(fixture.listened == 1) }
     }
 }
