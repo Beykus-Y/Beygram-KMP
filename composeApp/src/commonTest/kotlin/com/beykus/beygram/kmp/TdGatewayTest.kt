@@ -498,6 +498,16 @@ class TdGatewayTest {
                 gateway.login.first { it == LoginStep.Code }
                 gateway.authenticate(LoginStep.Code, "12345")
                 gateway.login.first { it == LoginStep.Ready }
+                // Ready precedes the asynchronous GetMe probe. The live history
+                // observer also refreshes on a newly verified music identity so
+                // existing audio bubbles receive their actual capability. Establish
+                // that identity before subscribing to this send-only scenario;
+                // do not consume/drop an extra initial snapshot as a send result.
+                gateway.verifiedDocumentOwner.first { it == 5L }
+                val music = gateway.telegramMusicGateway
+                if (music.supported) music.identity.first {
+                    it != null && it.owner == 5L && it.epoch == gateway.authEpoch.value
+                }
                 gateway.open(42)
                 val observing = launch { gateway.observeHistory(42).collect { snapshots.send(it) } }
                 try {
