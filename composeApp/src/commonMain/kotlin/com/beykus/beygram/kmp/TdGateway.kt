@@ -94,6 +94,9 @@ class TdGateway internal constructor(
     /** Bumped whenever the signed-in session leaves Ready or the self user changes. UI keys its session state by it. */
     override val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
     private var lastSelfUserId: Long? = null
+    private val documentOwner = MutableStateFlow<Long?>(null)
+    /** A positive GetMe identity, never an inferred login state. */
+    val verifiedDocumentOwner: StateFlow<Long?> = documentOwner.asStateFlow()
 
     private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }) { ghostController.config }
     private val archive = GhostMessageArchive()
@@ -404,10 +407,11 @@ class TdGateway internal constructor(
 
     private fun startCollectingUpdates(client: TdClient): Job =
         lifetime.launch(start = CoroutineStart.UNDISPATCHED) {
-            client.updates.collect { update -> handleUpdate(update) }
+            client.updates.collect { update -> handleUpdate(client,update) }
         }
 
-    private suspend fun handleUpdate(update: Update) {
+    private suspend fun handleUpdate(source: TdClient, update: Update) {
+        if (source !== td) return
         // Apply privacy revocations before emitting a chat-change event or processing
         // any related timeline update. No disk or network call runs inside this lock.
         when (update) {
@@ -459,12 +463,12 @@ class TdGateway internal constructor(
             } else revokedMediaChats.update { it - update.chatId }
             is UpdateAuthorizationState -> {
                 val next = update.authorizationState
-                handleAuthorizationUpdate(next)
-                if (next is AuthorizationStateClosed && !shuttingDown) restartClosedClient = td
-                if (isUnsupportedAuthorization(next)) resetUnsupportedClient = td
+                handleAuthorizationUpdate(source,next)
+                if (next is AuthorizationStateClosed && !shuttingDown) restartClosedClient = source
+                if (isUnsupportedAuthorization(next)) resetUnsupportedClient = source
             }
-            is UpdateMessageSendSucceeded -> documents.completeMessage(UploadKey(update.message.chatId, update.oldMessageId))
-            is UpdateMessageSendFailed -> documents.completeMessage(UploadKey(update.message.chatId, update.oldMessageId))
+            is UpdateMessageSendSucceeded -> completeOwnedDocument(source,UploadKey(update.message.chatId, update.oldMessageId))
+            is UpdateMessageSendFailed -> completeOwnedDocument(source,UploadKey(update.message.chatId, update.oldMessageId))
             is UpdateNewMessage -> archiveLock.withLock {
                 val message = update.message
                 if (mayArchive(message.chatId) && !message.isOutgoing && message.canEnterGhostArchive()) {
@@ -506,7 +510,7 @@ class TdGateway internal constructor(
                         archive.forget(update.chatId, update.messageIds)
                     }
                 }
-                if (update.isPermanent) update.messageIds.forEach { documents.completeIfBound(UploadKey(update.chatId, it)) }
+                if (update.isPermanent) update.messageIds.forEach { completeOwnedDocument(source,UploadKey(update.chatId, it),boundOnly = true) }
             }
             else -> Unit
         }
@@ -521,7 +525,19 @@ class TdGateway internal constructor(
         }
     }
 
-    private suspend fun handleAuthorizationUpdate(next: AuthorizationState): Unit = identityLock.withLock {
+    private suspend fun completeOwnedDocument(source: TdClient, key: UploadKey, boundOnly: Boolean = false) {
+        val owner = documentOwner.value ?: return
+        val generation = mediaAccountRevision.value
+        identityLock.withLock {
+            if (source !== td || shuttingDown || documentOwner.value != owner || !currentMediaAccount(generation) ||
+                _authorizationState.value !is AuthorizationStateReady) return@withLock
+            if (boundOnly) documents.completeIfBound(key) else documents.completeMessage(key)
+        }
+    }
+
+    private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Unit = identityLock.withLock {
+        if (source !== td) return@withLock
+        documentOwner.value = null
         val previous = _authorizationState.value
         val probe = identityProbeVersion.updateAndGet { it + 1L }
         // A duplicate Ready may precede an identity change. Suspend media authority
@@ -547,15 +563,19 @@ class TdGateway internal constructor(
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
         identityLock.withLock {
-            if (me == null || probe != identityProbeVersion.value || client !== td ||
+            if (me == null || me.id <= 0 || probe != identityProbeVersion.value || client !== td ||
                 _authorizationState.value !is AuthorizationStateReady) return@withLock
             val previous = lastSelfUserId
             lastSelfUserId = me.id
             val changed = (previous != null && previous != me.id) || (previous == null && !identityVerified.value)
-            if (changed) resetAccountMedia(identityChanged = true)
+            if (changed) {
+                documents.abandon()
+                resetAccountMedia(identityChanged = true)
+            }
             // Only a successful current probe may reopen the authority gate.
             if (changed) _authEpoch.update { it + 1L }
             identityVerified.value = true
+            documentOwner.value = me.id
         }
     }
 
@@ -593,6 +613,7 @@ class TdGateway internal constructor(
 
     private suspend fun clearAccountState() {
         resetAccountMedia(identityChanged = false)
+        documentOwner.value = null
         lastSelfUserId = null
         _connectionState.value = TdConnectionStatus.Unknown
         archiveLock.withLock {
@@ -602,7 +623,7 @@ class TdGateway internal constructor(
             archiveAutoDeleteChats.clear()
             archive.clearAll()
         }
-        documents.reset()
+        documents.abandon()
     }
 
     private suspend fun restartAfterClosed(closedClient: TdClient) {
@@ -703,21 +724,27 @@ class TdGateway internal constructor(
         archive.clear(chatId)
     }
 
-    suspend fun restoreDocument(chat: Long, message: Long, document: LocalDocument) {
-        val key = UploadKey(chat, message)
-        documents.bind(key, document)
+    suspend fun restoreDocument(owner: Long, chat: Long, message: Long, document: LocalDocument) {
+        if (owner <= 0) return
+        val verified = documentOwner.first { it != null }
+        if (verified != owner) return
+        val client = td
+        val generation = mediaAccountRevision.value
+        val key = UploadKey(chat,message)
+        fun current() = !shuttingDown && client === td && documentOwner.value == owner &&
+            currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady
+        val bound = identityLock.withLock {
+            if (!current()) false else { documents.bind(key,document); true }
+        }
+        if (!bound) return
         lifetime.launch {
-            login.first { it == LoginStep.Ready }
-            // A definite 404 means the message no longer exists, so the temporary copy can be discarded.
-            // Other lookup failures cannot distinguish an unobservable queued send from a deleted one;
-            // retain the copy in that case until a definite terminal update.
-            val restored = try { td.send(GetMessage(chatId = chat, messageId = message)) }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    if (TdErrorClassification.isNotFound(e)) documents.complete(key)
-                    return@launch
-                }
-            if (restored.sendingState !is MessageSendingStatePending) documents.complete(key)
+            val terminal = try {
+                client.send(GetMessage(chatId = chat,messageId = message)).sendingState !is MessageSendingStatePending
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { TdErrorClassification.isNotFound(e) }
+            if (terminal) identityLock.withLock {
+                if (current()) documents.completeIfBound(key)
+            }
         }
     }
 
@@ -957,32 +984,81 @@ class TdGateway internal constructor(
         td.send(SendMessage(chatId = chat,
             inputMessageContent = InputMessageText(text = FormattedText(text = text))))
     }
-    override suspend fun sendDocument(chat: Long, document: LocalDocument) {
-        try { document.markSubmission() }
-        catch (_: Exception) { throw DocumentNotQueuedException() }
-        documents.beginSubmission(chat)
+    override suspend fun sendDocument(chat: Long, document: LocalDocument) =
+        sendDocument(chat, document, _authEpoch.value)
+
+    override suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) {
+        val client = td
+        val epoch = expectedAuthEpoch ?: _authEpoch.value
+        val generation = mediaAccountRevision.value
+        val caller = currentCoroutineContext()[Job]
+        val owner = documentOwner.value ?: throw DocumentNotQueuedException()
+        fun current(): Boolean = !shuttingDown && documentOwner.value == owner && client === td && _authEpoch.value == epoch && currentMediaAccount(generation) &&
+            _authorizationState.value is AuthorizationStateReady && client.authorizationState.value is AuthorizationStateReady
+        if (!current()) throw DocumentNotQueuedException()
+
+        var submission: DocumentUploads.Submission? = null
+        var dispatched = false
         try {
             withContext(NonCancellable) {
                 val queued = try {
-                    withTimeout(15_000) { td.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
-                        document = InputDocument(document = InputFileLocal(path = document.path),
-                            disableContentTypeDetection = true),
-                    ))) }
+                    withTimeout(15_000) {
+                        supervisorScope {
+                            val request = identityLock.withLock {
+                                // Registry acquisition suspends: revalidate before marking and again before native dispatch.
+                                reserveCurrentDocumentOwner({ current() && caller?.isActive != false }) {
+                                    submission = documents.beginSubmission(chat)
+                                }
+                                try { document.markSubmission() }
+                                catch (_: Exception) { throw DocumentNotQueuedException() }
+                                if (!current() || caller?.isActive == false) throw DocumentNotQueuedException()
+                                // Exact tdlib-kmp alpha05 SuspendTdClient.send synchronously invokes
+                                // TdLib.send before its first suspension (CompletableDeferred.await).
+                                // UNDISPATCHED starts that dispatch under the identity lock, then releases
+                                // the lock before awaiting the asynchronous native response.
+                                dispatched = true
+                                async(start = CoroutineStart.UNDISPATCHED) {
+                                    client.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
+                                        document = InputDocument(document = InputFileLocal(path = document.path),
+                                            disableContentTypeDetection = true),
+                                    )))
+                                }
+                            }
+                            request.await()
+                        }
+                    }
+                } catch (_: DocumentNotQueuedException) {
+                    try { document.resetSubmission() } catch (_: Exception) {}
+                    throw DocumentNotQueuedException()
                 } catch (_: TdException) {
                     try { document.resetSubmission() } catch (_: Exception) {}
                     throw DocumentNotQueuedException()
                 } catch (_: TimeoutCancellationException) {
+                    if (!dispatched) {
+                        try { document.resetSubmission() } catch (_: Exception) {}
+                        throw DocumentNotQueuedException()
+                    }
                     throw IllegalStateException("The file submission result is unknown")
                 }
                 if (queued.sendingState is MessageSendingStatePending) {
-                    try { document.recordPending(chat, queued.id) } catch (_: Exception) {}
-                    documents.bind(UploadKey(chat,queued.id),document)
+                    // A late old-account response must never register its input in a new account's
+                    // same-numbered message. Retain the attempted outbox file if ownership changed.
+                    // Do not wait indefinitely in NonCancellable if identity reconciliation has stalled.
+                    // Absence of an authoritative receipt simply retains the attempted input.
+                    withTimeoutOrNull(2_000) {
+                        identityLock.withLock {
+                            if (current()) {
+                                try { document.recordPending(owner,chat,queued.id) } catch (_: Exception) {}
+                                documents.bind(UploadKey(chat,queued.id),document)
+                            }
+                        }
+                    }
                 } else {
                     try { document.discardUnsubmittedCopy() } catch (_: Exception) {}
                 }
             }
         } finally {
-            withContext(NonCancellable) { documents.endSubmission(chat) }
+            withContext(NonCancellable) { submission?.let { documents.endSubmission(it) } }
         }
     }
     override val ghost: GhostModeController get() = ghostController

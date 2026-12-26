@@ -1,12 +1,18 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** A file the user explicitly selected, not a URI or path copied from a message or clipboard. */
@@ -17,89 +23,208 @@ class LocalDocument(
     private val accepted: (Long, Long) -> Unit = { _, _ -> },
     private val rejected: () -> Unit = {},
     private val discardCopy: () -> Unit = {},
+    private val acceptedOwner: (Long, Long, Long) -> Unit = { _, _, _ -> },
 ) {
     init { require(path.isNotBlank() && displayName.isNotBlank()) }
     internal fun markSubmission() = started()
-    internal fun recordPending(chat: Long, message: Long) = accepted(chat, message)
+    internal fun recordPending(owner: Long, chat: Long, message: Long) {
+        acceptedOwner(owner,chat,message)
+        accepted(chat,message)
+    }
     internal fun resetSubmission() = rejected()
     fun discardUnsubmittedCopy() = discardCopy()
     override fun toString(): String = "LocalDocument(redacted)"
 }
-fun interface DocumentChooser { suspend fun choose(): LocalDocument? }
-enum class DocumentError { Empty, TooLarge, OutboxFull }
+
+/** Legacy single-file callers remain valid; native pickers override chooseMany for ordered batch selection. */
+fun interface DocumentChooser {
+    suspend fun choose(): LocalDocument?
+    suspend fun chooseMany(): List<LocalDocument> = listOfNotNull(choose())
+}
+const val MAX_PENDING_DOCUMENTS = 10
+enum class DocumentError { Empty, TooLarge, OutboxFull, TooMany }
 class DocumentSelectionException(val reason: DocumentError) : Exception("Could not prepare attachment")
 internal class DocumentNotQueuedException : Exception("TDLib did not queue the document")
+
+internal enum class AttachmentSubmission { Ready, Submitting, Uncertain }
+internal data class PendingDocument(val document: LocalDocument, val submission: AttachmentSubmission = AttachmentSubmission.Ready)
+
+/**
+ * The chat/account owner owns the staged list, not the picker or the network callback.
+ * Only explicit Send starts an ordered snapshot. A failure stops that snapshot; confirmed
+ * files are removed, an ambiguous file is never automatically retried, unsubmitted files
+ * remain available for explicit review or removal. All calls are on the composition dispatcher.
+ */
+internal class AttachmentDraft(private val isCurrent: () -> Boolean) {
+    var entries by mutableStateOf<List<PendingDocument>>(emptyList())
+        private set
+    var pending by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    private var disposed = false
+
+    val canChoose get() = !disposed && !pending && entries.isEmpty()
+    val canSend get() = !disposed && !pending && entries.isNotEmpty() &&
+        entries.all { it.submission == AttachmentSubmission.Ready }
+
+    private fun current() = !disposed && isCurrent()
+    private fun discardQuietly(document: LocalDocument) {
+        try { document.discardUnsubmittedCopy() } catch (_: Exception) {}
+    }
+
+    private fun discardReady() {
+        entries.filter { it.submission == AttachmentSubmission.Ready }.forEach { discardQuietly(it.document) }
+        entries = entries.filterNot { it.submission == AttachmentSubmission.Ready }
+    }
+
+    private fun replace(document: LocalDocument, submission: AttachmentSubmission) {
+        entries = entries.map { if (it.document === document) it.copy(submission = submission) else it }
+    }
+
+    fun dispose() {
+        disposed = true
+        // A send may already have reached TDLib: its input stays owned by the upload registry.
+        discardReady()
+        entries = emptyList()
+    }
+
+    fun remove(document: LocalDocument) {
+        if (pending || disposed) return
+        val row = entries.firstOrNull { it.document === document } ?: return
+        if (row.submission == AttachmentSubmission.Ready) discardQuietly(document)
+        // Removing the ambiguous row only clears the draft; never remove a possibly queued upload.
+        entries = entries.filterNot { it.document === document }
+        error = null
+    }
+
+    suspend fun pick(chooser: DocumentChooser) {
+        if (!canChoose || !current()) return
+        pending = true
+        error = null
+        var picked = emptyList<LocalDocument>()
+        try {
+            picked = chooser.chooseMany()
+            currentCoroutineContext().ensureActive()
+            if (!current()) return
+            if (picked.size > MAX_PENDING_DOCUMENTS) throw DocumentSelectionException(DocumentError.TooMany)
+            entries = picked.map { PendingDocument(it) }
+            picked = emptyList() // Ownership transferred to this draft.
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DocumentSelectionException) {
+            if (current()) error = when (e.reason) {
+                DocumentError.Empty -> "Файл пуст."
+                DocumentError.TooLarge -> "Эта сборка поддерживает файлы до 32 МБ."
+                DocumentError.OutboxFull -> "Очередь вложений переполнена. Дождитесь завершения загрузок."
+                DocumentError.TooMany -> "Можно выбрать до $MAX_PENDING_DOCUMENTS файлов."
+            }
+        } catch (_: Exception) {
+            if (current()) error = "Не удалось прочитать выбранные файлы. Выберите их снова."
+        } finally {
+            picked.forEach(::discardQuietly)
+            pending = false
+        }
+    }
+
+    suspend fun sendAll(send: suspend (LocalDocument) -> Unit) {
+        if (!canSend) return
+        if (!current()) { discardReady(); return }
+        val snapshot = entries.map { it.document }
+        pending = true
+        error = null
+        var accepted = 0
+        fun partial(message: String): String =
+            if (accepted == 0) message else "Поставлено в очередь: $accepted из ${snapshot.size}. $message"
+        try {
+            for (document in snapshot) {
+                currentCoroutineContext().ensureActive()
+                if (!current()) {
+                    discardReady()
+                    return
+                }
+                replace(document, AttachmentSubmission.Submitting)
+                try {
+                    send(document)
+                    // The gateway owns the accepted input even if it is still uploading.
+                    entries = entries.filterNot { it.document === document }
+                    accepted++
+                } catch (e: CancellationException) {
+                    replace(document, AttachmentSubmission.Uncertain)
+                    throw e
+                } catch (_: DocumentNotQueuedException) {
+                    // TDLib definitely did not queue this item; a retry is safe after explicit Send.
+                    if (disposed || !current()) {
+                        discardQuietly(document)
+                        entries = entries.filterNot { it.document === document }
+                    }
+                    else {
+                        replace(document, AttachmentSubmission.Ready)
+                        error = partial("Файл не поставлен в очередь. Можно повторить отправку или убрать его.")
+                    }
+                    break
+                } catch (_: Exception) {
+                    replace(document, AttachmentSubmission.Uncertain)
+                    if (current()) error = partial("Не удалось подтвердить постановку файла в очередь. Проверьте чат перед повторной отправкой.")
+                    break
+                }
+            }
+        } finally {
+            if (!current()) discardReady()
+            pending = false
+        }
+    }
+}
 
 @Composable
 internal fun rememberAttachmentActions(
     chatId: Long,
     chooser: DocumentChooser,
+    isCurrent: () -> Boolean = { true },
     send: suspend (LocalDocument) -> Unit,
- ): (() -> Unit)? = key(chatId) {
-    var document by remember { mutableStateOf<LocalDocument?>(null) }
-    var pending by remember { mutableStateOf(false) }
-    var attempted by remember { mutableStateOf(false) }
-    var uncertain by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+): (() -> Unit)? = key(chatId) {
+    val current by rememberUpdatedState(isCurrent)
+    val state = remember { AttachmentDraft { current() } }
     val scope = rememberCoroutineScope()
-    DisposableEffect(Unit) {
-        onDispose {
-            // Once a send has started, its result may race disposal. Never delete the input of
-            // a possibly queued upload. The Android app uses a bounded private outbox.
-            if (!attempted) document?.discardUnsubmittedCopy()
-        }
-    }
-    val selected = document
-    val trigger: (() -> Unit)? = if (selected == null && !pending) {{
-        if (!pending) {
-            pending = true
-            error = null
-            scope.launch {
-                try { document = chooser.choose(); attempted = false }
-                catch (e: CancellationException) { throw e }
-                catch (e: DocumentSelectionException) {
-                    error = when (e.reason) {
-                        DocumentError.Empty -> "Файл пуст."
-                        DocumentError.TooLarge -> "Эта сборка поддерживает файлы до 32 МБ."
-                        DocumentError.OutboxFull -> "Очередь вложений переполнена. Дождитесь завершения загрузок."
-                    }
-                }
-                catch (_: Exception) { error = "Не удалось прочитать выбранный файл. Выберите его снова." }
-                finally { pending = false }
-            }
-        }
+    DisposableEffect(state) { onDispose { state.dispose() } }
+
+    val trigger: (() -> Unit)? = if (state.canChoose) {{
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { state.pick(chooser) }
     }} else null
-    if (selected != null || error != null) Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        if (selected != null) {
-            Text(selected.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row {
-                TextButton(enabled = !pending, onClick = {
-                    if (!attempted) selected.discardUnsubmittedCopy()
-                    document = null; attempted = false; uncertain = false; error = null
-                }) { Text("Убрать файл") }
-                TextButton(enabled = !pending && !uncertain, onClick = {
-                    if (!pending && !uncertain) {
-                        pending = true
-                        attempted = true
-                        error = null
-                        scope.launch {
-                            try { send(selected); document = null; attempted = false }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: DocumentNotQueuedException) {
-                                attempted = false
-                                error = "Файл не поставлен в очередь. Можно повторить отправку или убрать его."
+
+    if (state.entries.isNotEmpty() || state.error != null) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+            if (state.entries.isNotEmpty()) {
+                Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+                    state.entries.forEachIndexed { index, row ->
+                        val document = row.document
+                        key(document) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(document.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (row.submission == AttachmentSubmission.Uncertain) {
+                                        Text("Проверьте чат", color = MaterialTheme.colors.error)
+                                    }
+                                }
+                                TextButton(
+                                    enabled = !state.pending,
+                                    modifier = Modifier.testTag("attachmentRemove-$index"),
+                                    onClick = { state.remove(document) },
+                                ) { Text("Убрать файл") }
                             }
-                            catch (_: Exception) {
-                                uncertain = true
-                                error = "Не удалось подтвердить постановку файла в очередь. Проверьте чат перед повторной отправкой."
-                            }
-                            finally { pending = false }
                         }
                     }
-                }) { Text("Отправить файл") }
+                }
+                TextButton(
+                    enabled = state.canSend,
+                    modifier = Modifier.testTag("attachmentSendBatch"),
+                    onClick = { scope.launch(start = CoroutineStart.UNDISPATCHED) { state.sendAll(send) } },
+                ) {
+                    Text(if (state.entries.size == 1) "Отправить файл" else "Отправить файлы (${state.entries.size})")
+                }
             }
+            state.error?.let { Text(it, color = MaterialTheme.colors.error) }
         }
-        error?.let { Text(it, color = MaterialTheme.colors.error) }
     }
     trigger
 }

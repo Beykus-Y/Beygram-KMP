@@ -404,10 +404,17 @@ private fun TelegramSurface(
             val openProfileId = profileChatId
             val desktopChrome = LocalDesktopChrome.current
             val chooseAttachment = if (chat != null && documentChooser != null) {
-                rememberAttachmentActions(chat.id, documentChooser) { document ->
-                    check(chat.id == selected?.id)
-                    gateway.sendDocument(chat.id, document)
-                    if (chat.id == selected?.id) reload++
+                val attachmentEpoch = remember(gateway, chat.id) { gateway.authEpoch?.value }
+                val currentLogin by rememberUpdatedState(login)
+                val attachmentCurrent: () -> Boolean = {
+                    selected?.id == chat.id && gateway.authEpoch?.value == attachmentEpoch &&
+                        ((gateway.login as? kotlinx.coroutines.flow.StateFlow<LoginStep>)?.value ?: currentLogin) == LoginStep.Ready &&
+                        (gateway as? NotificationsController)?.notificationIdentityVerified?.value != false
+                }
+                rememberAttachmentActions(chat.id, documentChooser, isCurrent = attachmentCurrent) { document ->
+                    if (!attachmentCurrent()) throw DocumentNotQueuedException()
+                    gateway.sendDocument(chat.id, document, attachmentEpoch)
+                    if (attachmentCurrent()) reload++
                 }
             } else null
 
