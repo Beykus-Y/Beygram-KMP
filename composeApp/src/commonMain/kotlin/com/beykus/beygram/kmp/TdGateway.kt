@@ -4,6 +4,7 @@ import com.beykus.beygram.kmp.contacts.ContactAddressBook
 import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
 import com.beykus.beygram.kmp.contacts.ContactOwnerChanged
 import com.beykus.beygram.kmp.contacts.TdAddressBook
+import com.beykus.beygram.kmp.drafts.*
 import com.beykus.beygram.kmp.folders.ChatFolderLoadState
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
 import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
@@ -54,7 +55,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ContactDirectoryGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ContactDirectoryGateway, ChatDraftGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -112,6 +113,10 @@ class TdGateway internal constructor(
     override val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
     private var lastSelfUserId: Long? = null
     private val documentOwner = MutableStateFlow<Long?>(null)
+    private val draftReady = MutableStateFlow(false)
+    override val draftIdentityVerified: StateFlow<Boolean> = draftReady.asStateFlow()
+    override val draftOwnerRevision: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+    private val textDrafts = TextDraftController(lifetime)
     /** A positive GetMe identity, never an inferred login state. */
     val verifiedDocumentOwner: StateFlow<Long?> = documentOwner.asStateFlow()
     // Music owns no anonymous session. A positive actual GetMe is required, not just Ready.
@@ -649,6 +654,7 @@ class TdGateway internal constructor(
 
     private suspend fun handleUpdate(source: TdClient, update: Update) {
         if (source !== td) return
+        val draftAccess = captureDraftAccess(source, identityProbeVersion.value)
         // Capture at receipt, before any suspension. An event from a retired native
         // source/probe may not invalidate the same numeric chat/message in a newer session.
         val receivedGeneration = mediaAccountRevision.value
@@ -794,6 +800,18 @@ class TdGateway internal constructor(
             }
             else -> Unit
         }
+        if (draftAccess?.current() == true) {
+            when (update) {
+                is UpdateChatDraftMessage -> textDrafts.receive(update.chatId, remoteTextDraft(update.draftMessage), draftAccess)
+                is UpdateNewChat -> textDrafts.receive(update.chat.id,
+                    if (update.chat.type is ChatTypeSecret) RemoteTextDraft.Secret else remoteTextDraft(update.chat.draftMessage),
+                    draftAccess)
+                is UpdateConnectionState -> if (update.state is ConnectionStateReady) {
+                    lifetime.launch { textDrafts.reconnect(draftAccess) }
+                }
+                else -> Unit
+            }
+        }
         foldersController.handleUpdate(update)
         stickerAndVideoNoteController.handleUpdate(update)
         notificationsController.handleUpdate(update)
@@ -817,6 +835,7 @@ class TdGateway internal constructor(
 
     private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Unit = identityLock.withLock {
         if (source !== td) return@withLock
+        draftReady.value = false
         documentOwner.value = null
         val previous = _authorizationState.value
         val probe = identityProbeVersion.updateAndGet { it + 1L }
@@ -863,6 +882,8 @@ class TdGateway internal constructor(
             documentOwner.value = me.id
             verifiedMusicAuthority.value = if (me.id > 0L) MusicAuthority(
                 TelegramMusicIdentity(me.id,_authEpoch.value,probe),client,mediaAccountRevision.value) else null
+            captureDraftAccess(client, probe)?.let { textDrafts.activate(it) }
+            draftReady.value = true
         }
     }
 
@@ -901,6 +922,8 @@ class TdGateway internal constructor(
     }
 
     private suspend fun clearAccountState() {
+        draftReady.value = false
+        textDrafts.reset()
         resetAccountMedia(identityChanged = false)
         documentOwner.value = null
         lastSelfUserId = null
@@ -1353,6 +1376,70 @@ class TdGateway internal constructor(
                 pending.await().also { if (!current()) throw ContactOwnerChanged() }
             }
         }
+    }
+
+    private fun remoteTextDraft(raw: DraftMessage?): RemoteTextDraft {
+        if (raw == null) return RemoteTextDraft.Plain("")
+        val content = raw.content as? DraftMessageContentText ?: return RemoteTextDraft.Unsupported
+        // The current composer cannot preserve these fields. Never flatten or
+        // overwrite another device's richer draft through the plain-text path.
+        if (raw.replyTo != null || raw.effectId != 0L || raw.suggestedPostInfo != null ||
+            content.linkPreviewOptions != null || content.text.entities.isNotEmpty()) return RemoteTextDraft.Unsupported
+        return RemoteTextDraft.Plain(content.text.text, raw.date)
+    }
+
+    private fun captureDraftAccess(source: TdClient, probe: Long): DraftAccess? {
+        val ownerId = documentOwner.value ?: return null
+        val epoch = _authEpoch.value
+        val generation = mediaAccountRevision.value
+        fun current(): Boolean = !shuttingDown && source === td && probe == identityProbeVersion.value &&
+            documentOwner.value == ownerId && _authEpoch.value == epoch && currentMediaAccount(generation) &&
+            _authorizationState.value is AuthorizationStateReady
+        if (!current()) return null
+        suspend fun dispatch(request: TdFunction<out TdObject>, guard: () -> Boolean,
+            onDispatch: () -> Unit = {}): TdObject = coroutineScope {
+            val pending = identityLock.withLock {
+                check(current() && guard()) { "Draft owner or revision changed" }
+                onDispatch()
+                async(start = CoroutineStart.UNDISPATCHED) { source.send(request) }
+            }
+            pending.await().also { check(current()) { "Draft owner changed" } }
+        }
+        return DraftAccess(DraftOwner(ownerId, epoch), probe, ::current,
+            commit = { mutation ->
+                identityLock.withLock {
+                    if (!current()) false else { mutation(); true }
+                }
+            },
+            nowSeconds = { (nowMillis() / 1000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt() },
+            fetch = { chatId ->
+                val chat = dispatch(GetChat(chatId = chatId), { true }) as Chat
+                check(chat.id == chatId) { "Draft chat changed" }
+                if (chat.type is ChatTypeSecret) RemoteTextDraft.Secret else remoteTextDraft(chat.draftMessage)
+            },
+            push = { chatId, value, guard, onDispatch ->
+                val draft = if (value.text.isEmpty()) null else DraftMessage(
+                    date = value.date, content = DraftMessageContentText(text = FormattedText(text = value.text)),
+                )
+                dispatch(SetChatDraftMessage(chatId = chatId, topicId = null, draftMessage = draft), guard, onDispatch)
+                true
+            },
+            send = { chatId, text, replyTo, guard ->
+                val message = dispatch(SendMessage(chatId = chatId,
+                    replyTo = replyTo?.let { InputMessageReplyToMessage(messageId = it) },
+                    inputMessageContent = InputMessageText(text = FormattedText(text = text), clearDraft = false),
+                ), guard) as? Message ?: error("TDLib did not return a message")
+                // An RPC response is not necessarily an accepted send. Preserve
+                // the local/cloud draft on failed or mismatched native messages.
+                check(message.chatId == chatId && message.id > 0L &&
+                    message.sendingState !is MessageSendingStateFailed) { "TDLib did not accept the message" }
+            })
+    }
+
+    override suspend fun openTextDraft(chatId: Long, ownerRevision: Long): TextDraftSession? {
+        if (!draftReady.value) return null
+        val access = captureDraftAccess(td, ownerRevision) ?: return null
+        return textDrafts.open(chatId, access)
     }
 
     override suspend fun chats(): List<ChatRow> {

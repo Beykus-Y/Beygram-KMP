@@ -147,6 +147,13 @@ internal class EngineTdFixture(
     @Volatile var deferredContacts: Pair<Pending, JsonObject>? = null
     val failGetChatIds = mutableSetOf<Long>()
     val chatTitles = mutableMapOf<Long, String>()
+    val draftMessages = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
+    @Volatile var deferNextDraftWrite = false
+    @Volatile var pendingDraftWrite: Pending? = null
+    @Volatile var failNextDraftWrite = false
+    @Volatile var deferNextDraftSend = false
+    @Volatile var pendingDraftSend: Pending? = null
+    @Volatile var nextDraftSendResponse: JsonObject? = null
     val chatProtected = mutableSetOf<Long>()
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
@@ -204,6 +211,7 @@ internal class EngineTdFixture(
         put("title", chatTitles[id] ?: "Chat $id")
         put("has_protected_content", id in chatProtected)
         put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
+        draftMessages.value[id]?.let { put("draft_message", it) }
         put("type", buildJsonObject {
             put("@type", if (id in chatSecret) "chatTypeSecret" else "chatTypePrivate")
             if (id in chatSecret) put("secret_chat_id", 11)
@@ -287,6 +295,46 @@ internal class EngineTdFixture(
         put("is_contact", true)
         put("status", buildJsonObject { put("@type", "userStatusEmpty") })
         put("type", buildJsonObject { put("@type", "userTypeRegular") })
+    }
+
+    fun emitDraft(chatId: Long, draft: JsonObject?, apply: Boolean = true) {
+        if (apply) draftMessages.update { if (draft == null) it - chatId else it + (chatId to draft) }
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatDraftMessage")
+            put("chat_id", chatId)
+            put("draft_message", draft ?: JsonNull)
+            put("positions", chatJson(chatId).getValue("positions"))
+        })
+    }
+
+    private fun applyDraftWrite(request: JsonObject) {
+        val chatId = request.getValue("chat_id").jsonPrimitive.long
+        val draft = request["draft_message"] as? JsonObject
+        draftMessages.update { if (draft == null) it - chatId else it + (chatId to draft) }
+    }
+
+    private fun draftSendMessage(request: JsonObject): JsonObject {
+        nextDraftSendResponse?.let {
+            nextDraftSendResponse = null
+            return it
+        }
+        val chatId = request.getValue("chat_id").jsonPrimitive.long
+        val text = request.getValue("input_message_content").jsonObject.getValue("text").jsonObject
+            .getValue("text").jsonPrimitive.content
+        return tdMessageBase(9L, chatId, tdTextContent(text), outgoing = true)
+    }
+
+    fun answerDeferredDraftSend() {
+        val pending = pendingDraftSend ?: error("No pending draft send")
+        pendingDraftSend = null
+        respond(pending.clientId, pending.extra, draftSendMessage(pending.request))
+    }
+
+    fun answerDeferredDraft(fail: Boolean = false, apply: Boolean = true) {
+        val pending = pendingDraftWrite ?: error("No pending draft write")
+        pendingDraftWrite = null
+        if (!fail && apply) applyDraftWrite(pending.request)
+        respond(pending.clientId, pending.extra, if (fail) error(500, "Draft fixture failure") else ok())
     }
 
     fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
@@ -638,6 +686,26 @@ internal class EngineTdFixture(
                         deferredGetChats[id] = Pending(clientId, extra, json)
                     }
                     else -> answer(chatJson(id))
+                }
+            }
+            "sendMessage" -> {
+                val kind = (json["input_message_content"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
+                if (kind != "inputMessageText") answer(ok()) // Preserve the fixture's prior non-text fallback.
+                else if (deferNextDraftSend) {
+                    deferNextDraftSend = false
+                    pendingDraftSend = Pending(clientId, extra, json)
+                } else answer(draftSendMessage(json))
+            }
+            "setChatDraftMessage" -> {
+                if (deferNextDraftWrite) {
+                    deferNextDraftWrite = false
+                    pendingDraftWrite = Pending(clientId, extra, json)
+                } else if (failNextDraftWrite) {
+                    failNextDraftWrite = false
+                    answer(error(500, "Draft fixture failure"))
+                } else {
+                    applyDraftWrite(json)
+                    answer(ok())
                 }
             }
             "getChatHistory" -> {

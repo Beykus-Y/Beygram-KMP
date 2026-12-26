@@ -82,6 +82,21 @@ data class ChatWorkspaceActions(
 )
 
 /** Optional composable hooks so feature modules can plug into [ChatWorkspace] without breaking existing callers. */
+/** An owner-bound plain composer draft; transient message edit text remains separate. */
+class UiTextDraftBinding(
+    val chatId: Long,
+    val text: String,
+    val revision: Long,
+    val statusText: String?,
+    val isCurrent: () -> Boolean,
+    val isUnchanged: () -> Boolean,
+    val edit: (String) -> Unit,
+    val submit: suspend (Long, String) -> Unit,
+    val retry: (() -> Unit)? = null,
+) {
+    override fun toString() = "UiTextDraftBinding(chatId=$chatId, revision=$revision)"
+}
+
 data class ChatWorkspaceHooks(
     val chatListHeaderTrailing: (@Composable () -> Unit)? = null,
     val folderTabsSlot: (@Composable () -> Unit)? = null,
@@ -97,6 +112,8 @@ data class ChatWorkspaceHooks(
     val composerVoiceError: String? = null,
     val onClearComposerVoiceError: (() -> Unit)? = null,
     val draftOverride: Pair<Long, String>? = null,
+    val draftManaged: Boolean = false,
+    val textDraft: UiTextDraftBinding? = null,
     val onConsumeDraftOverride: (() -> Unit)? = null,
     /** Desktop-only vertical folder rail rendered in the 68dp left rail. */
     val folderRailSlot: (@Composable () -> Unit)? = null,
