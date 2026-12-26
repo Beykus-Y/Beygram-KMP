@@ -16,15 +16,28 @@ for i in {1..25}; do
 try:
     root = ET.parse(sys.stdin).getroot()
 except ET.ParseError:
-    sys.exit(1)
-sys.exit(0 if root.tag == "hierarchy" and root.find(".//node") is not None else 1)' <<<"$ui"; then
-      if [[ "$ui" == *"TDLib 1.8.71"* && ( "$ui" == *"Telegram API ID"* || "$ui" == *"Номер телефона с кодом страны"* || "$ui" == *"Phone number with country code"* ) ]]; then
-        echo "Installed launcher shows native TDLib version and unauthenticated form"
-        exit 0
-      fi
-      echo "Launcher attempt $i: native version/form not displayed yet" >&2
+    sys.exit(2)
+if root.tag != "hierarchy" or root.find(".//node") is None:
+    sys.exit(2)
+values = {
+    node.get(attribute, "").strip()
+    for node in root.iter("node")
+    if node.get("package") == "com.beykus.beygram.kmp.sandbox"
+    for attribute in ("text", "content-desc")
+}
+labels = {"Telegram API ID", "Номер телефона с кодом страны", "Phone number with country code"}
+# App renders the exact version in a standalone Text, not a prefix match;
+# require the actual form label in an app-owned accessibility node too.
+sys.exit(0 if "TDLib 1.8.71" in values and labels.intersection(values) else 1)' <<<"$ui"; then
+      echo "Installed launcher shows native TDLib version and unauthenticated form"
+      exit 0
     else
-      echo "Launcher attempt $i: incomplete or empty UI hierarchy" >&2
+      status=$?
+      if (( status == 2 )); then
+        echo "Launcher attempt $i: incomplete or empty UI hierarchy" >&2
+      else
+        echo "Launcher attempt $i: native version/form not displayed yet" >&2
+      fi
     fi
   else
     status=$?
