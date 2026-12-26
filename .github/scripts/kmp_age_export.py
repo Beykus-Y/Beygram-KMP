@@ -171,7 +171,50 @@ def without_runner_controls():
             if not k.startswith(("ACTIONS_", "GITHUB_", "RUNNER_", "KMP_EXPORT_"))}
 
 
-def assemble(checkout, work, meta):
+def fixture_gradle_failure_kind(log):
+    """Fixed diagnostics only: never return arbitrary compiler/runner stdout."""
+    low = log.lower()
+    for markers, category in (
+        ((b"filename or extension is too long", b"filename too long", b"path too long"), "windows-path-length"),
+        ((b"java heap space", b"outofmemoryerror", b"unable to create native thread"), "jvm-resource-exhaustion"),
+        ((b"daemon disappeared", b"daemon has disappeared"), "gradle-daemon-stopped"),
+        ((b"could not download", b"could not resolve", b"could not get resource"), "dependency-or-wrapper-download"),
+        ((b"connection reset", b"connect timed out", b"read timed out", b"unknownhostexception"), "network-transport"),
+        ((b"jpackage failed", b"execution failed for task ':composeapp:createdistributable'"), "native-packaging"),
+        ((b"compilation error", b"compilekotlindesktop"), "kotlin-compilation"),
+    ):
+        if any(marker in low for marker in markers):
+            return category
+    return "unclassified"
+
+
+def run_fixture_gradle(args, *, cwd, env, meta):
+    # This code path is deliberately only for the public PR fixture. Even on
+    # failure its temporary combined log stays private and only a fixed category
+    # and numeric exit status escape; owner runs still discard all output.
+    need(os.environ.get("GITHUB_ACTIONS") == "true" and
+         os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and
+         os.environ.get("GITHUB_REPOSITORY") == REPOSITORY and
+         meta["embedded"] == "0", "Public build diagnostics require the synthetic PR fixture.")
+    protected = set(signing.TELEGRAM + signing.SIGNING + signing.PROVIDER)
+    need(not any(value for k, value in os.environ.items() if k.upper() in protected) and
+         not any(value for k, value in env.items() if k.upper() in protected),
+         "Public fixture diagnostics refuse credentials.")
+    try:
+        with tempfile.TemporaryFile(mode="w+b") as output:
+            result = sp.run([str(x) for x in args], cwd=cwd, env=env, stdout=output,
+                            stderr=sp.STDOUT, timeout=1500, check=False)
+            if result.returncode != 0:
+                output.seek(max(0, output.tell() - 128 * 1024))
+                kind = fixture_gradle_failure_kind(output.read(128 * 1024))
+                raise signing.BuildError(f"Synthetic Gradle packaging failed: exit={result.returncode}, class={kind}.")
+    except sp.TimeoutExpired:
+        raise signing.BuildError("Synthetic Gradle packaging timed out.") from None
+    except OSError:
+        raise signing.BuildError("Synthetic Gradle packaging failed to launch.") from None
+
+
+def assemble(checkout, work, meta, *, synthetic_fixture=False):
     verify_metadata(work, meta)
     archive, project, gradle, build_temp = [
         work / name for name in ("source.tar", "checkout", "gradle", "tmp")]
@@ -199,9 +242,13 @@ def assemble(checkout, work, meta):
                 env[provider_key] = provider_val
         target = ":composeApp:createDistributable" if meta["target"] == "windows" else ":androidApp:assembleRelease"
         wrapper = project / ("gradlew.bat" if os.name == "nt" else "gradlew")
-        signing.run((wrapper, target, "--no-daemon", "--no-build-cache", "--no-configuration-cache",
-                     "-Pkotlin.incremental=false", "-Pkotlin.compiler.execution.strategy=in-process"),
-                    cwd=project, env=env, timeout=1500, message="Private packaging failed (no credential-bearing logs were retained).")
+        gradle_args = (wrapper, target, "--no-daemon", "--no-build-cache", "--no-configuration-cache",
+                       "-Pkotlin.incremental=false", "-Pkotlin.compiler.execution.strategy=in-process")
+        if synthetic_fixture:
+            run_fixture_gradle(gradle_args, cwd=project, env=env, meta=meta)
+        else:
+            signing.run(gradle_args, cwd=project, env=env, timeout=1500,
+                        message="Private packaging failed (no credential-bearing logs were retained).")
         for key in signing.TELEGRAM + signing.PROVIDER + (signing.EMBED,):
             env.pop(key, None)
         if meta["target"] == "windows":
@@ -261,6 +308,13 @@ def cleanup():
 
 
 def self_test():
+    for text, expected in (
+        (b"secret fixture data\nFilename or extension is too long", "windows-path-length"),
+        (b"java.lang.OutOfMemoryError: Java heap space", "jvm-resource-exhaustion"),
+        (b"Could not resolve runtime dependencies", "dependency-or-wrapper-download"),
+        (b"arbitrary confidential text", "unclassified"),
+    ):
+        need(fixture_gradle_failure_kind(text) == expected, "Fixture build diagnostic classifier mismatch.")
     fixture_env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
         "GITHUB_WORKFLOW_REF": WORKFLOW_REF, "GITHUB_ACTOR": "Beykus-Y", "GITHUB_TRIGGERING_ACTOR": "Beykus-Y"}
@@ -361,7 +415,7 @@ def package_fixture(checkout, target, fixture_apk_out):
                 "attempt":env["GITHUB_RUN_ATTEMPT"],"embedded":"0","recipient_sha256":approved}
         work, out = scratch / "work", scratch / "out"
         prepare(work, recipient, meta)
-        assemble(checkout, work, meta)
+        assemble(checkout, work, meta, synthetic_fixture=True)
         if target == "android":
             values, cert_digest = synthetic_signer(scratch)
             expected = finish(work, out, recipient, meta, fixture_signer=values)

@@ -31,19 +31,39 @@ class ChatMediaAppAndroidTest {
             } finally { screenshot.recycle() }
         }
         onNodeWithText("Fixture Media").performClick()
-        onNodeWithContentDescription("Photo preview").assertIsDisplayed()
-        onNodeWithText("Not available here").assertIsDisplayed()
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("chatTimeline").fetchSemanticsNodes().isNotEmpty()
+        }
+        // The real reverse-layout timeline can clip the earliest photo on a small
+        // display. Scroll using the stable message key, not guessed screen coordinates.
+        onNodeWithTag("chatTimeline").performScrollToKey(100L)
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("photoPreviewImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoPreviewImage", useUnmergedTree = true)
+            .assertIsDisplayed().assert(hasContentDescription("Фото"))
+        onNodeWithTag("chatTimeline").performScrollToKey(102L)
+        onNodeWithText("Недоступно здесь").assertIsDisplayed()
         runOnIdle { check(gateway.requests.containsAll(setOf(1,3))); check(2 !in gateway.requests && 4 !in gateway.requests && 5 !in gateway.requests) }
-        onNodeWithContentDescription("Photo preview").performClick()
-        onNodeWithContentDescription("Full photo").assertIsDisplayed()
+        onNodeWithTag("chatTimeline").performScrollToKey(100L)
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("photoPreviewImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoPreviewImage", useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("photoViewerImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoViewerImage", useUnmergedTree = true)
+            .assertIsDisplayed().assert(hasContentDescription("Фото"))
         runOnIdle { check(2 in gateway.requests) }
         capture("chat-media-viewer")
-        onNodeWithText("Close photo").performClick()
-        onNodeWithText("Download").performClick()
-        onNodeWithText("Downloading: 35%").assertIsDisplayed()
+        onNodeWithText("Закрыть фото").performClick()
+        onNodeWithTag("chatTimeline").performScrollToKey(101L)
+        onNodeWithText("Скачать").performClick()
+        onNodeWithText("Загрузка: 35%").assertIsDisplayed()
         capture("chat-media-progress")
         runOnIdle { gateway.completeVoice() }
-        onNodeWithText("Downloaded to the app cache").assertIsDisplayed()
+        onNodeWithText("Загружено в кэш приложения").assertIsDisplayed()
         runOnIdle { check(4 in gateway.requests && 5 !in gateway.requests) }
     }
 }

@@ -382,12 +382,13 @@ internal class EngineTdFixture(
         chatHistories[chatId]?.removeAll { it["id"]?.jsonPrimitive?.long == messageId }
     }
 
-    override fun createClientId(): Int = ++nextClientId
+    override fun createClientId(): Int = (++nextClientId).also { currentClientId = it }
 
     override fun send(clientId: Int, request: String) {
         val json = Json.parseToJsonElement(request).jsonObject
-        requestLog.update { it + json }
-        currentClientId = clientId
+        // Preserve the actual client routing for lifecycle assertions. A late
+        // request from an old client must not redefine the latest created client.
+        requestLog.update { it + JsonObject(json + ("@client_id" to JsonPrimitive(clientId))) }
         val kind = json.getValue("@type").jsonPrimitive.content
         val extra = json["@extra"]
         fun answer(body: JsonObject) = respond(clientId, extra, body)

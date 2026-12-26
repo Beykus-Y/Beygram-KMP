@@ -74,6 +74,12 @@ class ChatMediaTdDesktopTest {
                 assertTrue(gateway.history(42).isEmpty())
                 assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(rawRef).first())
                 assertTrue(gateway.richMediaHistory(43, 20).isEmpty())
+                val sends = fixture.requestsOf("sendMessage").size
+                val dismissals = fixture.requestsOf("removeNotificationGroup").size
+                assertTrue(gateway.replyFromNotification(42, "fixture", 0, 0).isFailure)
+                assertTrue(gateway.dismissNotificationGroup(42, 1).isFailure)
+                assertEquals(sends, fixture.requestsOf("sendMessage").size)
+                assertEquals(dismissals, fixture.requestsOf("removeNotificationGroup").size)
                 fixture.answerDeferredGetMe()
                 var restored: ByteArray? = null
                 while (restored == null) {
@@ -112,6 +118,7 @@ class ChatMediaTdDesktopTest {
                 assertTrue(gateway.richMediaHistory(43, 20).isEmpty())
                 fixture.answerDeferredGetMe()
                 gateway.authEpoch.first { it == 1L }
+                gateway.notificationIdentityVerified.first { it }
                 staleObserver.await()
                 assertEquals(ChatMediaTransfer.Unavailable, gateway.transferMedia(oldRef).first())
                 assertEquals(RawMediaTransfer.Unavailable, gateway.transferRawMedia(rawRef).first())

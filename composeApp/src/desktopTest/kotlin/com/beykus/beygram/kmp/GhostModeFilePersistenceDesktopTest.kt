@@ -52,17 +52,30 @@ class GhostModeFilePersistenceDesktopTest {
                 assertEquals(saved, gateway.ghost.config)
                 gateway.ghost.setPreset(GhostPreset.Maximum)
                 gateway.ghost.setChatException(77L, GhostChatException.Allow)
+                val expected = gateway.ghost.config
                 withTimeout(4_000) {
-                    while (runCatching { GhostModeConfigCodec.decode(Files.readString(file)) }.getOrNull()?.preset != GhostPreset.Maximum) {
+                    while (runCatching { GhostModeConfigCodec.decode(Files.readString(file)) }.getOrNull() != expected) {
                         delay(10)
                     }
                 }
                 val persisted = GhostModeConfigCodec.decode(Files.readString(file))
+                assertEquals(expected, persisted)
                 assertEquals(GhostPreset.Maximum, persisted.preset)
                 assertEquals(mapOf(77L to GhostChatException.Allow), persisted.chats)
             } finally {
                 gateway.shutdown()
                 fixture1.closeEvents()
+            }
+
+            val reloadFixture = ScriptedTd()
+            val reloaded = TdGateway(dbDir.toString(), reloadFixture)
+            try {
+                assertEquals(GhostModeConfigCodec.decode(Files.readString(file)), reloaded.ghost.config)
+                assertEquals(GhostPreset.Maximum, reloaded.ghost.config.preset)
+                assertEquals(mapOf(77L to GhostChatException.Allow), reloaded.ghost.config.chats)
+            } finally {
+                reloaded.shutdown()
+                reloadFixture.closeEvents()
             }
 
             // Explicit-controller constructor keeps the caller's controller and does not read stored settings.

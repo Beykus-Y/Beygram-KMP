@@ -18,6 +18,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.int
 
 private suspend fun awaitCondition(timeoutMs: Long = 4_000, label: String = "condition", condition: suspend () -> Boolean) {
     withTimeout(timeoutMs) {
@@ -151,15 +153,21 @@ class TdGatewayEngineTest {
             val gateway = TdGateway("fixture-engine-logout", fixture, GhostModeController())
             try {
                 loginEngineGatewayToReady(gateway)
+                val firstClient = fixture.currentClientId
                 gateway.logout()
-                assertTrue(fixture.logOutRequests.isNotEmpty())
+                assertTrue(fixture.requestsOf("logOut").any { it["@client_id"]?.jsonPrimitive?.int == firstClient })
                 fixture.emitAuth("authorizationStateLoggingOut")
                 awaitCondition(label = "logout epoch") { gateway.authEpoch.value == 1L }
                 assertEquals(LoginStep.Closed, gateway.login.first { it == LoginStep.Closed })
                 fixture.emitAuth("authorizationStateClosed")
                 // A fresh TdClient is created after Closed and bootstrapped with GetOption("version").
-                awaitCondition(label = "restart getOption") { fixture.requestsOf("getOption").size >= 2 }
-                assertTrue(fixture.currentClientId >= 2)
+                awaitCondition(label = "new client version request") {
+                    fixture.requestsOf("getOption").any {
+                        it["name"]?.jsonPrimitive?.content == "version" &&
+                            (it["@client_id"]?.jsonPrimitive?.int ?: 0) > firstClient
+                    }
+                }
+                assertTrue(fixture.currentClientId > firstClient)
                 gateway.login.first { it == LoginStep.AppKeys }
                 gateway.configure(123, "fake-app-key")
                 gateway.login.first { it == LoginStep.Phone }
@@ -202,7 +210,12 @@ class TdGatewayEngineTest {
                 gateway.login.first { it == LoginStep.Unsupported }
                 fixture.awaitRequest("logOut")
                 awaitCondition(label = "close fallback") { fixture.closeRequests.isNotEmpty() }
-                awaitCondition(label = "restarted after close") { fixture.requestsOf("getOption").size >= 2 }
+                awaitCondition(label = "new client version request after close") {
+                    fixture.requestsOf("getOption").any {
+                        it["name"]?.jsonPrimitive?.content == "version" &&
+                            (it["@client_id"]?.jsonPrimitive?.int ?: 0) > 1
+                    }
+                }
                 gateway.login.first { it == LoginStep.AppKeys }
             } finally {
                 gateway.shutdown()

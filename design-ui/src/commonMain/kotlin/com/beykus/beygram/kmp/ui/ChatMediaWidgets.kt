@@ -171,7 +171,7 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
             Image(
                 bitmap = image,
                 contentDescription = "Фото",
-                modifier = Modifier.fillMaxSize().then(interactive),
+                modifier = Modifier.fillMaxSize().then(interactive).testTag("photoPreviewImage"),
                 contentScale = ContentScale.Crop,
             )
             if (!revealed) {

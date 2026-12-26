@@ -364,13 +364,13 @@ class GhostTdGatewayTest {
 
     @Test fun editedVersionsAreNotExposedWhenSwitchIsOff() = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
-            val native = ScriptedTd()
-            val gateway = TdGateway("fixture-only", native)
+            val native = ScriptedTd(fullLogin = true)
+            val gateway = TdGateway("fixture-only", native, GhostModeController(GhostModeConfig.Normal))
             try {
-                gateway.start()
+                gateway.loginToReady()
                 assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
                 native.emitContent(42, 7, "edited fixture")
-                val rows = awaitHistory(gateway, 42) { list -> list.singleOrNull()?.body == "edited fixture" }
+                val rows = awaitHistory(gateway, 42) { list -> list.singleOrNull()?.let { it.body == "edited fixture" && it.contentRevision > 0L } == true }
                 val row = rows.single()
                 assertEquals("edited fixture", row.body)
                 assertFalse(row.edited)

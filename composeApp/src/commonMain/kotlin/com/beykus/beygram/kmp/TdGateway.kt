@@ -119,6 +119,7 @@ class TdGateway internal constructor(
     private val mediaResetting = MutableStateFlow(false)
     private val identityProbeVersion = MutableStateFlow(0L)
     private val identityVerified = MutableStateFlow(true)
+    override val notificationIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
     private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
@@ -547,8 +548,8 @@ class TdGateway internal constructor(
             val changed = (previous != null && previous != me.id) || (previous == null && !identityVerified.value)
             if (changed) resetAccountMedia(identityChanged = true)
             // Only a successful current probe may reopen the authority gate.
-            identityVerified.value = true
             if (changed) _authEpoch.update { it + 1L }
+            identityVerified.value = true
         }
     }
 
@@ -1065,10 +1066,14 @@ class TdGateway internal constructor(
         get() = notificationsController.notificationPresentation
     override fun updatePresentation(presentation: NotificationPresentation) =
         notificationsController.updatePresentation(presentation)
-    override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int) =
-        notificationsController.dismissNotificationGroup(groupId, maxId)
-    override suspend fun replyFromNotification(chatId: Long, text: String, replyToMessageId: Long, topicId: Long) =
-        notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
+    override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int): Result<Unit> =
+        if (identityVerified.value && _authorizationState.value is AuthorizationStateReady)
+            notificationsController.dismissNotificationGroup(groupId, maxId)
+        else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
+    override suspend fun replyFromNotification(chatId: Long, text: String, replyToMessageId: Long, topicId: Long): Result<Unit> =
+        if (identityVerified.value && _authorizationState.value is AuthorizationStateReady)
+            notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
+        else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
 
     override suspend fun shutdown() {
         shuttingDown = true

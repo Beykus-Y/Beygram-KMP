@@ -89,6 +89,9 @@ class AndroidNotificationPreferencesStore(
                     .filter { it.startsWith("handled_") || it.startsWith("dismissed_") || it.startsWith("pending_") }
                     .forEach(editor::remove)
                 editor.remove(QUEUED_REPLIES_KEY)
+                // Chat-open and dismiss intents are also scoped to a verified
+                // session. Temporary identity holds never enter this branch.
+                editor.putString("intent_token", UUID.randomUUID().toString())
                 editor.apply()
                 rotateReplyToken()
             }

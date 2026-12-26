@@ -665,7 +665,7 @@ private fun ThreadPane(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().testTag("chatTimeline"),
                 state = scroll,
                 reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),

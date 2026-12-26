@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
+import com.beykus.beygram.kmp.Telegram
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +31,11 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     private var lastController: WeakReference<NotificationsController>? = null
     @Volatile
     private var lastAuthEpoch: Long? = null
+
+    /** Check the live gateway as well as Compose's observed snapshot. */
+    private fun identityHeld(active: NotificationsController? = controller): Boolean =
+        active?.notificationIdentityVerified?.value == false ||
+            (active as? Telegram)?.authEpoch?.value?.let { it != lastAuthEpoch } == true
 
     fun preferencesForAccount(accountId: String): AndroidNotificationPreferencesStore =
         if (accountId == "legacy") preferences
@@ -72,7 +78,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
                     continue
                 }
                 for (queued in prefs.queuedReplies()) {
-                    if (controller !== active || lastAuthEpoch != authEpoch) return@launch
+                    if (controller !== active || lastAuthEpoch != authEpoch || identityHeld(active)) return@launch
                     if (prefs.replyToken() != queued.session) {
                         prefs.removeQueuedReply(queued.id)
                         continue
@@ -102,20 +108,29 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         config: NotificationPreferences,
         presentation: NotificationPresentation,
         authorized: Boolean,
+        identityVerified: Boolean = true,
+        authEpoch: Long? = null,
     ) {
+        if (authEpoch != null && authEpoch != lastAuthEpoch) return
+        if (authorized && (!identityVerified || identityHeld())) {
+            // A temporary GetMe hold only withdraws native content. It must not
+            // rotate the session token or reset handled/dismissed alert counters.
+            renderer.cancelAllOwned(clearReplyFailures = false)
+            return
+        }
         preferences.authorized = authorized
         renderer.render(state, config, presentation, authorized)
     }
 
     fun dismiss(accountId: String, groupId: Int, maxId: Int) {
-        if (!isValidNotificationAccountId(accountId) || groupId <= 0 || maxId <= 0) return
+        if (!isValidNotificationAccountId(accountId) || groupId <= 0 || maxId <= 0 || identityHeld()) return
         val prefs = preferencesForAccount(accountId)
         prefs.dismiss(groupId, maxId)
         renderer.cancelGroup(groupId)
         invalidations.update { it + 1 }
         val active = controller ?: return
         scope.launch {
-            if (active.dismissNotificationGroup(groupId, maxId).isSuccess) {
+            if (!identityHeld(active) && active.dismissNotificationGroup(groupId, maxId).isSuccess) {
                 prefs.acknowledge(groupId, maxId)
             }
         }
@@ -141,7 +156,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
                 withTimeoutOrNull(REPLY_TIMEOUT_MS) {
                     if (chatId == 0L || groupId <= 0 || maxId <= 0 || text.isBlank()) return@withTimeoutOrNull
                     val prefs = preferencesForAccount(accountId)
-                    if (!prefs.authorized || prefs.replyToken() != session) return@withTimeoutOrNull
+                    if (!prefs.authorized || prefs.replyToken() != session || identityHeld()) return@withTimeoutOrNull
                     val active = controller
                     if (active == null) {
                         // The process may have been restarted for this broadcast; keep the reply for attachController.

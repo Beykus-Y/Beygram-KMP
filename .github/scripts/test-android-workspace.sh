@@ -42,3 +42,14 @@ grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 adb exec-out run-as com.beykus.beygram.kmp.sandbox cat files/chat-media-voice.png > build/chat-media-proof/chat-media-voice.png
 test -s build/chat-media-proof/chat-media-voice.png
+
+# Test the real Android notification manager under a synthetic identity hold.
+# This grant is scoped to the disposable sandbox package only.
+adb shell pm grant com.beykus.beygram.kmp.sandbox android.permission.POST_NOTIFICATIONS
+test_class=com.beykus.beygram.kmp.android.NotificationIdentityHoldAndroidTest
+test_method=withdrawsNativeNotificationWithoutResettingSameIdentityAlertHistory
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"

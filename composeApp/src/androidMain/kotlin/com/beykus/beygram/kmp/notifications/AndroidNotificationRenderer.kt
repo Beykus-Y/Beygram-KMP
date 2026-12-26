@@ -182,7 +182,7 @@ internal class AndroidNotificationRenderer(
         failedReplies.remove(id)
     }
 
-    fun cancelAllOwned() {
+    fun cancelAllOwned(clearReplyFailures: Boolean = true) {
         manager.activeNotifications
             .filter {
                 it.tag?.startsWith(ownTagPrefix) == true &&
@@ -190,7 +190,7 @@ internal class AndroidNotificationRenderer(
             }
             .forEach { manager.cancel(it.tag, it.id) }
         postedTags.clear()
-        failedReplies.clear()
+        if (clearReplyFailures) failedReplies.clear()
     }
 
     fun markReplyFailed(id: Int, maxId: Int) {

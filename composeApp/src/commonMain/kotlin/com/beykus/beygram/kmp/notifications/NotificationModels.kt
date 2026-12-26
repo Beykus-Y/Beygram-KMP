@@ -148,6 +148,9 @@ internal fun notificationWithAvatar(
  * Implemented by [com.beykus.beygram.kmp.TdGateway].
  */
 interface NotificationsController {
+    /** Temporary identity quarantine is not logout: do not discard alert history. */
+    val notificationIdentityVerified: StateFlow<Boolean>? get() = null
+
     val notificationsState: StateFlow<NotificationsState>
         get() = MutableStateFlow(NotificationsState())
     val notificationPresentation: StateFlow<NotificationPresentation>
