@@ -130,8 +130,9 @@ class YandexMusicPanelTest {
         val transport = MusicTransport(engine)
         try {
             val store = MemoryTokensStore(YandexTokens("access-token"))
+            var style by mutableStateOf(BeyGramStyle.Material)
             setContent {
-                BeyGramTheme {
+                BeyGramTheme(style = style) {
                     MaterialTheme {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                             YandexMusicPanel(
@@ -149,9 +150,13 @@ class YandexMusicPanelTest {
                 onAllNodesWithText("Мне нравится").fetchSemanticsNodes().isNotEmpty() &&
                     onAllNodesWithText("My Mix").fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithText("Моя волна").assertExists()
-            onNodeWithText("Liked Track", substring = true).assertExists()
-            onNodeWithTag("yandexLikedCard").assertExists()
+            for (candidate in BeyGramStyle.entries) {
+                runOnIdle { style = candidate }
+                onNodeWithText("Моя волна").assertExists()
+                onNodeWithText("Liked Track", substring = true).assertExists()
+                onNodeWithTag("yandexLikedCard").assertIsDisplayed()
+                onNodeWithTag("yandexPlaylist-1001").assertExists()
+            }
             onNodeWithTag("yandexWaveSettingsButton").performScrollTo().performClick()
             onNodeWithTag("yandexWaveSettingsCard").assertExists()
             onNodeWithTag("waveMood-ENERGETIC").performClick()

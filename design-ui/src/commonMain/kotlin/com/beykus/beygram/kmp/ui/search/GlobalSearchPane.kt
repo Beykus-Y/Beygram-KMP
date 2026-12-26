@@ -273,7 +273,8 @@ fun GlobalSearchPane(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                .workspaceSurface(RoundedCornerShape(workspaceGeometry().cardRadius), p.surface, outline = workspaceGeometry().classic, elevated = false),
+                .workspaceSurface(RoundedCornerShape(workspaceGeometry().cardRadius), p.surface, outline = workspaceGeometry().classic, elevated = false)
+                .testTag("globalSearchResultsCard"),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),

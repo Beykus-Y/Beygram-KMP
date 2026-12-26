@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -355,7 +356,7 @@ private fun SessionsGroupCard(title: String, content: @Composable () -> Unit) {
             modifier = Modifier.fillMaxWidth().workspaceSurface(
                 RoundedCornerShape(workspaceGeometry().cardRadius), p.surface,
                 outline = workspaceGeometry().classic, elevated = false,
-            ),
+            ).testTag("sessionGroupCard"),
         ) {
             Column(Modifier.fillMaxWidth()) {
                 content()
