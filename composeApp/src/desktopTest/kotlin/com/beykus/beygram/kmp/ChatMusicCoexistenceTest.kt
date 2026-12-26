@@ -20,7 +20,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.sin
-import kotlin.test.Test
+import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -28,8 +28,9 @@ import kotlin.test.assertTrue
 /** Real chat/composer and music dock with actual bundled FFmpeg PCM decoding, no live data. */
 @OptIn(ExperimentalTestApi::class)
 class ChatMusicCoexistenceTest {
-    @Test
+    @Test(timeout = 120_000L)
     fun animatedStickerTypingSendingAndIncomingUpdatesPreservePositiveDecodedAudioAndClockProgress() {
+        phase("start")
         val wav = File.createTempFile("beygram-m37-tone-", ".wav")
         val nonSilentSamples = AtomicLong(0L)
         val deck = try {
@@ -46,6 +47,9 @@ class ChatMusicCoexistenceTest {
         }
         try {
             runDesktopComposeUiTest(1120,760) {
+                // setContent may itself wait for idleness. Disable automatic advancing BEFORE
+                // mounting the infinite TGS animation and ticking music session.
+                mainClock.autoAdvance = false
                 val animation = DecodedSticker.LottieTgs(assertNotNull(parseTgsLottie(stickerJson)))
                 val sticker = UiStickerData(UiStickerFormat.Tgs, file = null, emoji = "△", width = 128, height = 128)
                 val first = UiChat(42,"Inbox fixture","Synthetic chat")
@@ -53,8 +57,10 @@ class ChatMusicCoexistenceTest {
                 var selected by mutableStateOf<Long?>(42L)
                 var inbox by mutableStateOf(listOf(UiMessage(1,"[Media]",false)))
                 var sent by mutableStateOf(emptyList<Pair<Long,String>>())
+                var mounted by mutableStateOf(true)
+                phase("mount-begin")
                 setContent {
-                    BeyGramTheme {
+                    if (mounted) BeyGramTheme {
                         MaterialTheme {
                             val scope = rememberCoroutineScope()
                             val session = remember(deck,scope) { MusicSession(deck,scope) }
@@ -93,63 +99,99 @@ class ChatMusicCoexistenceTest {
                         }
                     }
                 }
-                // Do not wait for an infinite sticker animation to become idle: advance only the
-                // Compose clock explicitly. Native PCM time/position still uses actual wall time.
-                mainClock.autoAdvance = false
-                fun activePause() = hasTestTag("miniPlayPause") and hasContentDescription("Пауза") and isEnabled()
-                waitUntil(timeoutMillis = 20_000) {
-                    mainClock.advanceTimeBy(180L)
-                    val state = deck.snapshot()
-                    state.playing && state.positionMs >= 300L && nonSilentSamples.get() > 0L &&
-                        onAllNodes(activePause(),useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-                }
-
-                fun stickerPixels(): IntArray {
-                    val frame = onNodeWithTag("m37Sticker",useUnmergedTree = true).captureToImage()
-                    return IntArray(frame.width*frame.height).also { frame.readPixels(it) }
-                }
-                onNodeWithTag("m37Sticker",useUnmergedTree = true).assertIsDisplayed()
-                val a = stickerPixels()
-                mainClock.advanceTimeBy(400L)
-                val b = stickerPixels()
-                assertTrue(!a.contentEquals(b), "The visible TGS sticker must really animate")
-                val before = deck.snapshot().positionMs
-                val samplesBefore = nonSilentSamples.get()
-                onNodeWithTag("composerField",useUnmergedTree = true).performTextInput("Synthetic sent text")
+                phase("mounted")
+                // Advance the initial Compose frame explicitly. Native PCM uses actual wall time.
                 mainClock.advanceTimeByFrame()
-                onNodeWithTag("composerSend",useUnmergedTree = true).performClick()
-                mainClock.advanceTimeBy(180L)
-                waitUntil(timeoutMillis = 4_000) {
+                var failure: Throwable? = null
+                try {
+                    phase("wait-native-pcm")
+                    fun activePause() = hasTestTag("miniPlayPause") and hasContentDescription("Пауза") and isEnabled()
+                    waitUntil(timeoutMillis = 20_000) {
+                        mainClock.advanceTimeBy(180L)
+                        val state = deck.snapshot()
+                        state.playing && state.positionMs >= 300L && nonSilentSamples.get() > 0L &&
+                            onAllNodes(activePause(),useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                    }
+
+                    phase("native-pcm-ready")
+                    fun stickerPixels(): IntArray {
+                        val frame = onNodeWithTag("m37Sticker",useUnmergedTree = true).captureToImage()
+                        return IntArray(frame.width*frame.height).also { frame.readPixels(it) }
+                    }
+                    onNodeWithTag("m37Sticker",useUnmergedTree = true).assertIsDisplayed()
+                    val a = stickerPixels()
+                    mainClock.advanceTimeBy(400L)
+                    val b = stickerPixels()
+                    fun actualRed(p: Int): Boolean = (p ushr 24) > 127 &&
+                        ((p ushr 16) and 255) - ((p ushr 8) and 255) > 40 &&
+                        ((p ushr 16) and 255) - (p and 255) > 40
+                    assertTrue(a.any(::actualRed) && b.any(::actualRed), "Both frames must contain the synthetic red shape")
+                    assertTrue(!a.contentEquals(b), "The visible TGS sticker must really animate")
+                    phase("sticker-pixels-verified")
+                    val before = deck.snapshot().positionMs
+                    val samplesBefore = nonSilentSamples.get()
+                    onNodeWithTag("composerField",useUnmergedTree = true).performTextInput("Synthetic sent text")
                     mainClock.advanceTimeByFrame()
-                    sent == listOf(42L to "Synthetic sent text") &&
-                        onAllNodesWithText("Synthetic sent text").fetchSemanticsNodes().isNotEmpty()
-                }
-                runOnIdle { assertEquals(listOf(42L to "Synthetic sent text"),sent) }
-                runOnIdle { inbox = inbox + UiMessage(11,"Synthetic incoming text",false) }
-                mainClock.advanceTimeBy(180L)
-                onNodeWithText("Synthetic incoming text").assertIsDisplayed()
-                onNodeWithText("Second fixture").performClick()
-                mainClock.advanceTimeBy(180L)
-                onNodeWithText("Other chat").assertIsDisplayed()
-                onNodeWithText("Inbox fixture").performClick()
-                mainClock.advanceTimeBy(180L)
-                onNodeWithText("Synthetic incoming text").assertIsDisplayed()
-                onNodeWithTag("miniPlayer",useUnmergedTree = true).assertIsDisplayed()
-                waitUntil(timeoutMillis = 8_000) {
+                    onNodeWithTag("composerSend",useUnmergedTree = true).performClick()
                     mainClock.advanceTimeBy(180L)
-                    val state = deck.snapshot()
-                    state.playing && state.positionMs >= before+1_000L && nonSilentSamples.get() > samplesBefore
+                    waitUntil(timeoutMillis = 4_000) {
+                        mainClock.advanceTimeByFrame()
+                        sent == listOf(42L to "Synthetic sent text") &&
+                            onAllNodesWithText("Synthetic sent text").fetchSemanticsNodes().isNotEmpty()
+                    }
+                    runOnIdle { assertEquals(listOf(42L to "Synthetic sent text"),sent) }
+                    phase("sent")
+                    runOnIdle { inbox = inbox + UiMessage(11,"Synthetic incoming text",false) }
+                    mainClock.advanceTimeBy(180L)
+                    onNodeWithText("Synthetic incoming text").assertIsDisplayed()
+                    phase("incoming")
+                    onNodeWithText("Second fixture").performClick()
+                    mainClock.advanceTimeBy(180L)
+                    onNodeWithText("Other chat").assertIsDisplayed()
+                    onNodeWithText("Inbox fixture").performClick()
+                    mainClock.advanceTimeBy(180L)
+                    onNodeWithText("Synthetic incoming text").assertIsDisplayed()
+                    onNodeWithTag("miniPlayer",useUnmergedTree = true).assertIsDisplayed()
+                    phase("switched-chats-wait-pcm")
+                    waitUntil(timeoutMillis = 8_000) {
+                        mainClock.advanceTimeBy(180L)
+                        val state = deck.snapshot()
+                        state.playing && state.positionMs >= before+1_000L && nonSilentSamples.get() > samplesBefore
+                    }
+                    val after = deck.snapshot().positionMs
+                    onNode(activePause(),useUnmergedTree = true).assertIsDisplayed()
+                    println("M37_CHAT_PCM positionBeforeMs=" + before + " positionAfterMs=" + after +
+                        " decodedNonSilentSamples=" + nonSilentSamples.get() + " sentCount=" + sent.size)
+                    phase("pcm-verified")
+                } catch (e: Throwable) {
+                    failure = e
+                    throw e
+                } finally {
+                    try {
+                        phase("unmount-begin")
+                        runOnIdle { mounted = false }
+                        mainClock.advanceTimeByFrame()
+                        waitUntil(timeoutMillis = 4_000) {
+                            mainClock.advanceTimeByFrame()
+                            val state = deck.snapshot()
+                            !state.playing && !state.starting
+                        }
+                        onNodeWithTag("miniPlayer",useUnmergedTree = true).assertDoesNotExist()
+                        phase("unmounted")
+                    } catch (cleanup: Throwable) {
+                        val original = failure
+                        if (original != null) original.addSuppressed(cleanup) else throw cleanup
+                    }
                 }
-                val after = deck.snapshot().positionMs
-                onNode(activePause(),useUnmergedTree = true).assertIsDisplayed()
-                println("M37_CHAT_PCM positionBeforeMs=" + before + " positionAfterMs=" + after +
-                    " decodedNonSilentSamples=" + nonSilentSamples.get() + " sentCount=" + sent.size)
             }
         } finally {
-            deck.shutdown()
-            wav.delete()
+            phase("deck-shutdown-begin")
+            try { deck.shutdown() } finally { wav.delete() }
+            phase("deck-closed")
         }
     }
+
+    private fun phase(name: String) = println("M37_CHAT_PHASE " + name + " nanoTime=" + System.nanoTime())
 
     /** Single 440 Hz test signal, not a recording or a musical work. 45s, 16kHz mono PCM. */
     private fun toneWav(): ByteArray {

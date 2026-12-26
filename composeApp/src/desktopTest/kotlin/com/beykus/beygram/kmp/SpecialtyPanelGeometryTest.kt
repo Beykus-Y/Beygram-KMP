@@ -31,7 +31,7 @@ import com.beykus.beygram.kmp.ui.storage.*
 import io.ktor.client.engine.mock.MockEngine
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.test.Test
+import org.junit.Test
 import kotlin.test.assertTrue
 
 /**
@@ -49,6 +49,7 @@ class SpecialtyPanelGeometryTest {
         content: @Composable () -> Unit,
     ) = runDesktopComposeUiTest(900, 1100) {
         var style by mutableStateOf(BeyGramStyle.MaterialClassic)
+        phase(panel,null,"mount-begin")
         setContent {
             // Fixed logical density for this synthetic render, independent of host scaling.
             CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
@@ -63,12 +64,16 @@ class SpecialtyPanelGeometryTest {
                 }
             }
         }
+        phase(panel,null,"mounted")
         for (candidate in BeyGramStyle.entries) {
+            phase(panel,candidate,"style-begin")
             runOnIdle { style = candidate }
             onNodeWithText(visibleText).assertIsDisplayed()
             val card = onAllNodesWithTag(cardTag, useUnmergedTree = true)[0]
             assertRenderedCorner(panel, candidate, onRoot(), card)
+            phase(panel,candidate,"verified")
         }
+        phase(panel,null,"complete")
     }
 
     private fun assertRenderedCorner(
@@ -79,6 +84,7 @@ class SpecialtyPanelGeometryTest {
     ) {
         card.assertIsDisplayed()
         val bounds = card.fetchSemanticsNode().boundsInRoot
+        phase(panel,style,"capture-begin")
         val frame = root.captureToImage()
         val x = bounds.left.roundToInt()
         val y = bounds.top.roundToInt()
@@ -87,6 +93,7 @@ class SpecialtyPanelGeometryTest {
             "$panel/$style has no measurable visible card: $bounds")
         val pixels = IntArray(frame.width * frame.height)
         frame.readPixels(pixels)
+        phase(panel,style,"capture-read")
         fun pixel(dx: Int, dy: Int) = pixels[(y + dy) * frame.width + x + dx]
         fun distance(a: Int, b: Int): Int =
             abs((a ushr 16 and 255) - (b ushr 16 and 255)) +
@@ -109,7 +116,10 @@ class SpecialtyPanelGeometryTest {
         }
     }
 
-    @Test fun yandexSignInPanelUsesRealCardGeometryInEveryStyle() {
+    private fun phase(panel: String,style: BeyGramStyle?,name: String) =
+        println("M34_PHASE " + panel + "/" + (style?.name ?: "panel") + " " + name + " nanoTime=" + System.nanoTime())
+
+    @Test(timeout = 120_000L) fun yandexSignInPanelUsesRealCardGeometryInEveryStyle() {
         val transport = MusicTransport(MockEngine { error("Unexpected network request: ${it.url.encodedPath}") })
         try {
             renderPanel("Yandex","providerWorkspaceCard","Войти в Яндекс Музыку") {
@@ -128,7 +138,7 @@ class SpecialtyPanelGeometryTest {
         } finally { transport.close() }
     }
 
-    @Test fun soundCloudPanelUsesRealCardGeometryInEveryStyle() {
+    @Test(timeout = 120_000L) fun soundCloudPanelUsesRealCardGeometryInEveryStyle() {
         val transport = MusicTransport(MockEngine { error("Unexpected network request: ${it.url.encodedPath}") })
         try {
             renderPanel("SoundCloud","providerWorkspaceCard","Музыка SoundCloud") {
@@ -139,7 +149,7 @@ class SpecialtyPanelGeometryTest {
         } finally { transport.close() }
     }
 
-    @Test fun globalSearchResultsUseRealCardGeometryInEveryStyle() =
+    @Test(timeout = 120_000L) fun globalSearchResultsUseRealCardGeometryInEveryStyle() =
         renderPanel("GlobalSearch","globalSearchResultsCard","Synthetic recent chat") {
             GlobalSearchPane(
                 UiGlobalSearchState(recentChats = listOf(UiSearchChatResult(1L,"Synthetic recent chat"))),
@@ -148,7 +158,7 @@ class SpecialtyPanelGeometryTest {
             )
         }
 
-    @Test fun activeSessionsUseRealCardGeometryInEveryStyle() =
+    @Test(timeout = 120_000L) fun activeSessionsUseRealCardGeometryInEveryStyle() =
         renderPanel("Sessions","sessionGroupCard","Synthetic desktop") {
             ActiveSessionsScreen(
                 UiSessionsState(current = UiDeviceSession(
@@ -159,7 +169,7 @@ class SpecialtyPanelGeometryTest {
             )
         }
 
-    @Test fun storageUsesRealCardGeometryInEveryStyle() =
+    @Test(timeout = 120_000L) fun storageUsesRealCardGeometryInEveryStyle() =
         renderPanel("Storage","storageWorkspaceCard","3.3 MB") {
             StorageSettingsScreen(
                 UiStorageState(loading = false,usage = UiStorageUsage(
