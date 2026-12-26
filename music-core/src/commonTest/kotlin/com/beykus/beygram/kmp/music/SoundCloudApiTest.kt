@@ -214,6 +214,68 @@ class SoundCloudApiTest {
         }
     }
 
+    @Test fun mixedPlaylistRowsPreserveAuthoredOrderWithoutDuplicateOrUnrequestedTracks() = runTest {
+        val batches = mutableListOf<String>()
+        val rows = """[
+            11, ${trackJson(11, title = "First")}, {"id":18,"title":""}, 12,
+            {"track":${trackJson(13, title = "Third")}}, {"track":{"id":19,"title":"  "}},
+            {"id":14,"kind":"track"}, {"track":{"id":15,"kind":"track"}},
+            {"id":16,"kind":"track"}, 20, null, {"track":{"id":17,"kind":"track"}}, 12
+        ]"""
+        val normal = """{"kind":"playlist","id":123,"title":"Fixture","tracks":$rows}"""
+        val systemUrn = "soundcloud:system-playlists:trending-by-genre:all-genres"
+        val system = """{"kind":"system-playlist","urn":"$systemUrn","title":"Fixture","tracks":$rows}"""
+        val engine = MockEngine { request ->
+            when {
+                request.url.host == "soundcloud.com" -> htmlResponse()
+                request.url.encodedPath == "/playlists/123" -> jsonResponse(normal)
+                request.url.encodedPath == "/system-playlists/$systemUrn" -> jsonResponse(system)
+                request.url.encodedPath == "/resolve" -> jsonResponse(system)
+                request.url.encodedPath == "/tracks" -> {
+                    batches += requireNotNull(request.url.parameters["ids"])
+                    jsonResponse("""[${trackJson(17)},${trackJson(20, title = " ")},${trackJson(16, policy = "BLOCK")},
+                        ${trackJson(14)},${trackJson(19)},${trackJson(12)},${trackJson(18)},${trackJson(99)}]""")
+                }
+                else -> error("Unexpected fixture request ${request.url}")
+            }
+        }
+        val transport = MusicTransport(engine)
+        try {
+            val client = SoundCloudClient(transport) { 1L }
+            val playlists = listOf(
+                assertIs<Lookup.Found<SoundCloudPlaylist>>(client.playlist("123")).value,
+                assertIs<Lookup.Found<SoundCloudPlaylist>>(client.playlist(systemUrn)).value,
+                assertIs<SoundCloudResolved.SystemPlaylist>(
+                    assertIs<Lookup.Found<SoundCloudResolved>>(
+                        client.resolveUrl("https://soundcloud.com/artist/sets/mix"),
+                    ).value,
+                ).playlist,
+            )
+            for (p in playlists) {
+                assertEquals(listOf("11", "18", "12", "13", "19", "14", "17"), p.tracks.map { it.id })
+                assertEquals(listOf("First", "Track 18", "Track 12", "Third", "Track 19", "Track 14", "Track 17"), p.tracks.map { it.title })
+            }
+            assertEquals(List(3) { "18,12,19,14,15,16,20,17" }, batches)
+        } finally { transport.close() }
+    }
+
+    @Test fun playlistHydrationPreservesTemporaryFailureInsteadOfReturningMissingTracks() = runTest {
+        val engine = MockEngine { request ->
+            when {
+                request.url.host == "soundcloud.com" -> htmlResponse()
+                request.url.encodedPath == "/playlists/123" ->
+                    jsonResponse("""{"id":123,"title":"Fixture","tracks":[${trackJson(11)},12]}""")
+                request.url.encodedPath == "/tracks" -> jsonResponse("{}", HttpStatusCode.ServiceUnavailable)
+                else -> error("Unexpected fixture request ${request.url}")
+            }
+        }
+        val transport = MusicTransport(engine)
+        try {
+            val failure = assertIs<Lookup.Retry>(SoundCloudClient(transport) { 1L }.playlist("123"))
+            assertEquals(503, failure.status)
+        } finally { transport.close() }
+    }
+
     @Test fun playlistHydratesReferencesAndPublicLikesFollowNextHref() = runTest {
         var nextHrefCalls = 0
         val engine = MockEngine { request ->
