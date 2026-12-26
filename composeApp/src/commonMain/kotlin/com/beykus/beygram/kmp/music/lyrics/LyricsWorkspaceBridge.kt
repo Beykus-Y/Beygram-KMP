@@ -6,6 +6,7 @@ import androidx.compose.material.TextButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -15,6 +16,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.beykus.beygram.kmp.MusicSession
+import com.beykus.beygram.kmp.MusicMedia
 import com.beykus.beygram.kmp.MusicRuntime
 import com.beykus.beygram.kmp.LocalMusicRuntime
 import com.beykus.beygram.kmp.QueueTrack
@@ -27,6 +29,7 @@ import com.beykus.beygram.kmp.music.lyrics.LyricsCache
 import com.beykus.beygram.kmp.music.lyrics.LyricsDiskStorage
 import com.beykus.beygram.kmp.music.lyrics.LyricsLoadState
 import com.beykus.beygram.kmp.music.lyrics.LyricsRepository
+import com.beykus.beygram.kmp.music.lyrics.LyricsSource
 import com.beykus.beygram.kmp.music.lyrics.LyricsTrack
 import com.beykus.beygram.kmp.music.lyrics.YandexLyricsProvider
 import com.beykus.beygram.kmp.rememberPlatformYandexTokensStore
@@ -96,23 +99,45 @@ class LyricsWorkspaceController internal constructor(
         private set
 
     private var currentTrack: LyricsTrack? = null
+    private var loadedQueueKey: String? = null
     private var loadJob: Job? = null
-    private var approvedPublicTrackKey: String? by mutableStateOf(null)
+    private var loadVersion = 0L
+
+    private data class ExternalApproval(val queueKey: String, val recording: LyricsTrack)
+    private var approvedRecording: ExternalApproval? by mutableStateOf(null)
+
+    // Duration is part of request consent. Only already-received text may survive a duration
+    // drift, with word timing disabled; different title/artist/album/provider always revokes it.
+    private fun sameRecordingMetadata(a: LyricsTrack?, b: LyricsTrack?): Boolean =
+        a != null && b != null && a.title == b.title && a.artist == b.artist &&
+            a.album == b.album && a.provider == b.provider && a.providerId == b.providerId &&
+            a.externalLookupPublic == b.externalLookupPublic
+
+    private fun publicRecording(): ExternalApproval? {
+        val queue = session.currentTrack ?: return null
+        if (queue.catalogProvider == null || queue.catalogVisibility != CatalogVisibility.PUBLIC) return null
+        val recording = currentLyricsTrack()?.takeIf { it.externalLookupPublic } ?: return null
+        return ExternalApproval(queue.key,recording)
+    }
+
+    private fun mayDisplayExternal(recording: ExternalApproval?): Boolean {
+        val approval = approvedRecording ?: return false
+        return recording != null && recording.queueKey == approval.queueKey &&
+            sameRecordingMetadata(recording.recording,approval.recording) &&
+            currentTrack == approval.recording && loadedQueueKey == approval.queueKey
+    }
 
     val canRequestExternalLyrics: Boolean
-        get() = session.currentTrack?.let { it.catalogProvider != null && it.catalogVisibility == CatalogVisibility.PUBLIC } == true &&
-            !externalAuthorized
-    private val externalAuthorized: Boolean
-        get() = session.currentTrack?.let { it.catalogProvider != null && it.catalogVisibility == CatalogVisibility.PUBLIC &&
-            it.key == approvedPublicTrackKey } == true
+        get() = publicRecording()?.let { it != approvedRecording } == true
     val hasProviderLyricsScope: Boolean
         get() = session.currentTrack?.catalogProvider == Provider.YANDEX ||
             session.currentTrack?.let { it.catalogProvider != null && it.catalogVisibility == CatalogVisibility.PUBLIC } == true
 
     fun authorizeExternalLyrics() {
-        if (!canRequestExternalLyrics) return
-        approvedPublicTrackKey = session.currentTrack?.key
-        retry()
+        val recording = publicRecording() ?: return
+        if (recording == approvedRecording) return
+        approvedRecording = recording
+        load(recording.recording,forceRefresh = true,requestExternal = true)
     }
 
     fun currentLyricsTrack(): LyricsTrack? {
@@ -129,45 +154,77 @@ class LyricsWorkspaceController internal constructor(
 
     fun onTrackChanged() {
         val track = currentLyricsTrack()
-        if (approvedPublicTrackKey != session.currentTrack?.key || session.currentTrack?.catalogVisibility != CatalogVisibility.PUBLIC) {
-            approvedPublicTrackKey = null
+        val queueKey = session.currentTrack?.key
+        val now = publicRecording()
+        val approval = approvedRecording
+        if (approval != null && (now == null || now.queueKey != approval.queueKey ||
+                !sameRecordingMetadata(now.recording,approval.recording))) {
+            approvedRecording = null
         }
         if (track == null) {
+            loadVersion++
             loadJob?.cancel()
             currentTrack = null
+            loadedQueueKey = null
             trackKey = null
             state = LyricsLoadState.NotFound
             return
         }
-        val key = track.cacheKey
-        if (key == trackKey && currentTrack == track && state !is LyricsLoadState.Loading) return
-        currentTrack = track
-        trackKey = key
-        loadJob?.cancel()
-        state = LyricsLoadState.Loading
-        val queue = session.currentTrack
-        val approved = externalAuthorized
-        loadJob = scope.launch {
-            if (session.currentTrack != queue) return@launch
-            val result = repository.load(track, allowExternalFallback = approved)
-            if (session.currentTrack == queue && trackKey == key && currentTrack == track) state = result
+        if (currentTrack == track && loadedQueueKey == queueKey) return
+        if (loadedQueueKey == queueKey && sameRecordingMetadata(currentTrack,track) &&
+            mayDisplayExternal(now) && (state as? LyricsLoadState.Ready)?.document?.source == LyricsSource.LrcLib) {
+            // A duration drift invalidates exact timing, not previously consented text.
+            // Keep the text until another explicit authorization, without another request.
+            return
         }
+        // Navigation/metadata effects may load the first party only. External calls originate
+        // exclusively in explicit authorization or explicit retry of the exact approved recording.
+        load(track,forceRefresh = false,requestExternal = false)
     }
 
     fun retry() {
         val track = currentLyricsTrack() ?: return
-        val key = track.cacheKey
+        load(track,forceRefresh = true,requestExternal = publicRecording()?.let { it == approvedRecording } == true)
+    }
+
+    private fun load(track: LyricsTrack, forceRefresh: Boolean, requestExternal: Boolean) {
+        val queue = session.currentTrack
+        val version = ++loadVersion
         currentTrack = track
-        trackKey = key
+        loadedQueueKey = queue?.key
+        trackKey = track.cacheKey
         loadJob?.cancel()
         state = LyricsLoadState.Loading
-        val queue = session.currentTrack
-        val approved = externalAuthorized
         loadJob = scope.launch {
-            if (session.currentTrack != queue) return@launch
-            val result = repository.load(track, forceRefresh = true, allowExternalFallback = approved)
-            if (session.currentTrack == queue && trackKey == key && currentTrack == track) state = result
+            if (version != loadVersion || session.currentTrack != queue ||
+                !sameRecordingMetadata(currentLyricsTrack(),track)) return@launch
+            val recording = publicRecording()
+            val allowed = requestExternal && recording != null && recording == approvedRecording && recording.recording == track
+            val result = repository.load(track,forceRefresh = forceRefresh,allowExternalFallback = allowed)
+            if (version == loadVersion && session.currentTrack == queue && currentTrack == track &&
+                sameRecordingMetadata(currentLyricsTrack(),track)) state = result
         }
+    }
+
+    internal fun displayedState(): LyricsLoadState {
+        // Always observe load state even while metadata is changing, so a paused player
+        // does not need another clock tick to expose the new result.
+        val loadedState = state
+        if (!hasProviderLyricsScope) return LyricsLoadState.NotFound
+        val playingTrack = currentLyricsTrack() ?: return LyricsLoadState.NotFound
+        if (playingTrack.cacheKey != trackKey || loadedQueueKey != session.currentTrack?.key ||
+            !sameRecordingMetadata(playingTrack,currentTrack)) return LyricsLoadState.Loading
+        val ready = loadedState as? LyricsLoadState.Ready ?: return loadedState
+        if (ready.document.source == LyricsSource.LrcLib && !mayDisplayExternal(publicRecording())) return LyricsLoadState.NotFound
+        val queue = session.currentTrack
+        val preview = queue?.previewOnly == true || (queue?.media as? MusicMedia.Stream)?.previewOnly == true
+        // A preview can start at an unknown origin. An updated recording/duration also invalidates
+        // precise external timings. Preserve line text, and never auto-request the external source.
+        if (ready.document.hasWordTimings &&
+            (preview || (ready.document.source == LyricsSource.LrcLib && playingTrack != currentTrack))) {
+            return LyricsLoadState.Ready(ready.document.withoutWordTimings())
+        }
+        return ready
     }
 
     fun seekTo(positionMs: Long) {
@@ -175,7 +232,9 @@ class LyricsWorkspaceController internal constructor(
     }
 
     fun close() {
+        loadVersion++
         loadJob?.cancel()
+        approvedRecording = null
     }
 }
 
@@ -232,8 +291,12 @@ internal fun LyricsWorkspaceHost(
     modifier: Modifier = Modifier,
 ) {
     val controller = rememberLyricsWorkspaceController(session)
+    val visibleState by remember(controller) { derivedStateOf { controller.displayedState() } }
+    val canAuthorize by remember(controller) { derivedStateOf { controller.canRequestExternalLyrics } }
+    val playbackPosition = remember(session) { { session.status.positionMs } }
     Column(modifier) {
-        if (controller.canRequestExternalLyrics && controller.state !is LyricsLoadState.Ready) {
+        val visibleDocument = (visibleState as? LyricsLoadState.Ready)?.document
+        if (canAuthorize && (visibleDocument == null || visibleDocument.source == LyricsSource.LrcLib)) {
             TextButton(onClick = controller::authorizeExternalLyrics, modifier = Modifier.fillMaxWidth()) {
                 Text("Искать в LRCLIB: отправить название, исполнителя и длительность")
             }
@@ -241,13 +304,9 @@ internal fun LyricsWorkspaceHost(
             Text("Внешний поиск отключён: публичность аудио не подтверждена.")
         }
         LyricsPanel(
-            state = when {
-                !controller.hasProviderLyricsScope -> LyricsLoadState.NotFound
-                controller.currentLyricsTrack()?.cacheKey != controller.trackKey -> LyricsLoadState.Loading
-                else -> controller.state
-            },
+            state = visibleState,
             positionMs = 0L,
-            positionMsProvider = { session.status.positionMs },
+            positionMsProvider = playbackPosition,
             onSeekTo = controller::seekTo,
             onRetry = controller::retry,
             modifier = Modifier.weight(1f),

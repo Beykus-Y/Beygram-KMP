@@ -75,7 +75,12 @@ object EnhancedLrcParser {
 
     private val lineTimestamp = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
     private val wordTimestamp = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
+    // Only closed, numeric clock-like markers are unambiguous enough to strip from text.
+    private val numericWordMarker = Regex("""<\s*[+-]?\d+:\s*[+-]?\d+(?:[.:]\d+)?\s*>""")
+    private val timeLikePrefix = Regex("""<\s*[+-]?\d+\s*:""")
     private val offsetTag = Regex("""^\[offset:\s*([+-]?\d{1,7})]$""", RegexOption.IGNORE_CASE)
+    private val metadataTag = Regex("""^\[(ar|ti|al|by|re|ve|length|au|offset):.*]$""", RegexOption.IGNORE_CASE)
+    private const val MAX_WORDS_PER_LINE = 512
 
     fun parse(raw: String): Pair<LyricsSyncMode, List<RichLyricLine>> =
         parseBounded(raw, maxLines = 4096, maxExpandedChars = 512 * 1024)
@@ -90,10 +95,12 @@ object EnhancedLrcParser {
         for (rawLine in raw.removePrefix("\uFEFF").lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            offsetTag.find(line)?.let { match ->
-                offsetMs = match.groupValues[1].toLongOrNull() ?: 0L
-                return@let
+            val offset = offsetTag.matchEntire(line)
+            if (offset != null) {
+                offsetMs = offset.groupValues[1].toLongOrNull() ?: 0L
+                continue
             }
+            if (metadataTag.matches(line)) continue
             val slots = maxLines - pending.size
             val matches = lineTimestamp.findAll(line).take(slots + 1).toList()
             if (matches.size > slots) return LyricsSyncMode.Plain to emptyList()
@@ -132,55 +139,55 @@ object EnhancedLrcParser {
         offsetMs: Long,
         lineStartMs: Long,
     ): Pair<String, List<LyricWord>> {
-        val tags = wordTimestamp.findAll(content).toList()
+        val tags = wordTimestamp.findAll(content).take(MAX_WORDS_PER_LINE + 2).toList()
+        // Invalid timestamp syntax cannot be treated as lyric text inside a timed span.
+        // Strip only clearly numeric closed markers; preserve ambiguous/incomplete literal text.
+        val cleanFallback = { numericWordMarker.replace(content,"").trim() }
+        if (tags.size > MAX_WORDS_PER_LINE + 1) return cleanFallback() to emptyList()
+        val validStarts = tags.mapTo(HashSet()) { it.range.first }
+        if (timeLikePrefix.findAll(content).any { it.range.first !in validStarts }) {
+            return cleanFallback() to emptyList()
+        }
         if (tags.isEmpty()) return content to emptyList()
+        // A trailing timestamp is an explicit end cue, not another word.
+        val times = tags.map { tag -> toMillis(tag)?.let { (it - offsetMs).coerceAtLeast(0L) } }
+        if (times.any { it == null }) return cleanFallback() to emptyList()
+        val validTimes = times.filterNotNull()
+        if (validTimes.first() < lineStartMs || validTimes.zipWithNext().any { (a,b) -> b < a }) {
+            return cleanFallback() to emptyList()
+        }
 
         val textBuilder = StringBuilder(content.length)
-        val rawSegments = mutableListOf<Triple<Long, Int, Int>>()
-        var cursor = 0
+        data class Segment(val startMs: Long, val endMs: Long?, val from: Int, val to: Int)
+        val segments = ArrayList<Segment>(tags.size)
+        textBuilder.append(content,0,tags.first().range.first)
         for (i in tags.indices) {
+            val from = textBuilder.length
             val tag = tags[i]
-            if (tag.range.first > cursor && i == 0) {
-                // Prefix text before the first inline word timestamp
-                textBuilder.append(content, cursor, tag.range.first)
-            }
-            val segStartIndex = textBuilder.length
-            val nextTagStart = if (i + 1 < tags.size) tags[i + 1].range.first else content.length
-            val segmentText = content.substring(tag.range.last + 1, nextTagStart)
-            textBuilder.append(segmentText)
-            val segEndIndex = textBuilder.length
-            val wordStartMs = toMillis(tag)?.let { (it - offsetMs).coerceAtLeast(0L) }
-            if (wordStartMs != null && segmentText.isNotBlank() && segEndIndex > segStartIndex) {
-                rawSegments += Triple(wordStartMs, segStartIndex, segEndIndex)
-            }
-            cursor = nextTagStart
+            val nextTagStart = tags.getOrNull(i+1)?.range?.first ?: content.length
+            textBuilder.append(content,tag.range.last+1,nextTagStart)
+            segments += Segment(validTimes[i],validTimes.getOrNull(i+1),from,textBuilder.length)
         }
-
-        val cleanText = textBuilder.toString().trim()
-        if (cleanText.isEmpty() || rawSegments.isEmpty()) return cleanText to emptyList()
-
-        val leadingTrim = textBuilder.length - textBuilder.toString().trimStart().length
-        val words = mutableListOf<LyricWord>()
-        for (i in rawSegments.indices) {
-            val (startMs, rawStartIdx, rawEndIdx) = rawSegments[i]
-            var startIdx = (rawStartIdx - leadingTrim).coerceAtLeast(0)
-            var endIdx = (rawEndIdx - leadingTrim).coerceAtMost(cleanText.length)
-            while (startIdx < endIdx && cleanText[startIdx].isWhitespace()) startIdx++
-            while (endIdx > startIdx && cleanText[endIdx - 1].isWhitespace()) endIdx--
-            if (startIdx >= endIdx) continue
-            val finalCue = tags.last().takeIf { it.range.last == content.lastIndex }
-                ?.let(::toMillis)?.let { (it - offsetMs).coerceAtLeast(0L) }
-            val nextStartMs = rawSegments.getOrNull(i + 1)?.first ?: finalCue ?: maxOf(startMs, lineStartMs)
-            val endMs = maxOf(startMs, nextStartMs)
-            LyricWord.validated(
-                lineText = cleanText,
-                startMs = startMs,
-                endMs = endMs,
-                startCharIndex = startIdx,
-                endCharIndexExclusive = endIdx,
-            )?.let(words::add)
+        val rawText = textBuilder.toString()
+        val cleanText = rawText.trim()
+        if (cleanText.isEmpty()) return cleanText to emptyList()
+        val leadingTrim = rawText.length - rawText.trimStart().length
+        val words = ArrayList<LyricWord>()
+        for (segment in segments) {
+            var from = (segment.from-leadingTrim).coerceIn(0,cleanText.length)
+            var to = (segment.to-leadingTrim).coerceIn(from,cleanText.length)
+            while (from < to && cleanText[from].isWhitespace()) from++
+            while (to > from && cleanText[to-1].isWhitespace()) to--
+            if (from >= to) continue
+            // Without a following explicit cue we know only the start, not a duration.
+            // Keep the text, but never invent the final word's end or bridge gaps.
+            val end = segment.endMs ?: continue
+            if (end <= segment.startMs) return cleanText to emptyList()
+            val word = LyricWord.validated(cleanText,segment.startMs,end,from,to)
+                ?: return cleanText to emptyList()
+            words += word
         }
-        return cleanText to words
+        return cleanText to if (words.size <= MAX_WORDS_PER_LINE) words else emptyList()
     }
 
     private fun toMillis(match: MatchResult): Long? {

@@ -38,9 +38,20 @@ class LyricsRepository(
         cache.remove(track.cacheKey)
         cache.remove(policyKey(track, false))
         cache.remove(policyKey(track, true))
+        cache.remove("lyrics-policy-v2:external:${track.cacheKey}")
     }
 
-    private fun policyKey(track: LyricsTrack, allowed: Boolean) = "lyrics-policy-v2:${if (allowed) "external" else "primary"}:${track.cacheKey}"
+    private fun policyKey(track: LyricsTrack, allowed: Boolean): String {
+        if (!allowed) return "lyrics-policy-v2:primary:${track.cacheKey}"
+        // External word cues are meaningful only for the metadata/duration that was verified.
+        // Old external cache entries remain isolated and cannot replay a different recording.
+        val timingScope = buildString {
+            for (value in listOf(track.title,track.artist,track.album.orEmpty(),track.durationMs?.toString().orEmpty())) {
+                append(value.length).append(':').append(value)
+            }
+        }
+        return "lyrics-policy-v3:external:${track.cacheKey}:${LyricsCache.hashKey(timingScope)}"
+    }
 
     private suspend fun fetchAndCache(track: LyricsTrack, key: String, allowExternalFallback: Boolean): LyricsLoadState {
         val result = fetchWithFallback(track, allowExternalFallback)

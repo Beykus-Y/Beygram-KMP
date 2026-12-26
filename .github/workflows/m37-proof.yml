@@ -1,0 +1,46 @@
+name: M-37 paired renderer allocation proof
+on:
+  pull_request:
+    paths:
+      - 'scripts/measure-m37.sh'
+      - 'scripts/m37/**'
+      - '.github/workflows/m37-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: m37-allocation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  paired-renderer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SKIKO_RENDER_API: SOFTWARE
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-read-only: true
+      - name: Measure exact before and after renderers in a fresh test JVM
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/m37"
+          xvfb-run -a bash scripts/measure-m37.sh "$RUNNER_TEMP/m37"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: m37-paired-renderer-proof
+          path: |
+            ${{ runner.temp }}/m37/m37-proof.*/source-proof.txt
+            ${{ runner.temp }}/m37/m37-proof.*/summary.txt
+            ${{ runner.temp }}/m37/m37-proof.*/allocation.xml
+            ${{ runner.temp }}/m37/m37-proof.*/gradle.log
+            ${{ runner.temp }}/m37/m37-proof.*/exit-status.txt
+          if-no-files-found: warn
+          retention-days: 5
