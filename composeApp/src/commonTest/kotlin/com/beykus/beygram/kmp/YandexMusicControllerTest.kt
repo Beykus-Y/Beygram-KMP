@@ -178,7 +178,7 @@ class YandexMusicControllerTest {
                     release.complete(Unit)
                     assertEquals(Lookup.Unauthorized,pending.await())
                     assertEquals(0,auth.refreshCalls)
-                    assertEquals(listOf("/users/999/playlists/77" to "OAuth old-access"),requests)
+                    assertEquals<List<Pair<String,String?>>>(listOf("/users/999/playlists/77" to "OAuth old-access"),requests)
                     assertEquals(Lookup.Unauthorized,controller.authorizedCatalogRead(old) { it.playlistTracks("999","77") })
                     assertTrue(controller.authorizedCatalogRead(controller.signInGeneration) { it.playlistTracks("555","77") } is Lookup.Found)
                     assertEquals(2,requests.size)
@@ -220,12 +220,12 @@ class YandexMusicControllerTest {
                     "/users/999/playlists/77" to "OAuth old-access","/account/status" to "OAuth new-access")
                 if (afterUid == "123") {
                     assertTrue(result is Lookup.Found)
-                    assertEquals(expected + ("/users/999/playlists/77" to "OAuth new-access"),requests)
+                    assertEquals<List<Pair<String,String?>>>(expected + ("/users/999/playlists/77" to "OAuth new-access"),requests)
                 } else {
                     assertEquals(Lookup.Unauthorized,result)
                     assertNull(controller.tokens,"A contradictory positive identity revokes the old workspace")
                     assertEquals(Lookup.Unauthorized,controller.authorizedCatalogRead(generation,expectedUid="123") { it.playlistTracks("999","77") })
-                    assertEquals(expected,requests,"Mismatched refreshed viewer must never fetch the playlist")
+                    assertEquals<List<Pair<String,String?>>>(expected,requests,"Mismatched refreshed viewer must never fetch the playlist")
                 }
                 assertEquals(1,auth.refreshCalls)
                 assertEquals(generation + if (afterUid == "123") 0 else 1,controller.signInGeneration)
