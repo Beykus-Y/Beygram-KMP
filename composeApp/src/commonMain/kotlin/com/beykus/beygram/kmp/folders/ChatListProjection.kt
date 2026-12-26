@@ -7,6 +7,7 @@ package com.beykus.beygram.kmp.folders
 internal class ChatListSnapshot(
     val main: List<FolderChatItem>,
     val folders: Map<Int, List<FolderChatItem>>,
+    val archive: List<FolderChatItem>,
 )
 
 /**
@@ -22,6 +23,7 @@ internal class ChatListProjection {
     private val known = HashMap<Long, FolderChatItem>()
     private var knownFolderIds: List<Int> = emptyList()
     private var main: List<FolderChatItem> = emptyList()
+    private var archive: List<FolderChatItem> = emptyList()
     private var folders: Map<Int, List<FolderChatItem>> = emptyMap()
 
     fun update(
@@ -43,6 +45,11 @@ internal class ChatListProjection {
         if (changes.any { (it.before?.order ?: 0L) > 0L || (known[it.id]?.order ?: 0L) > 0L }) {
             val added = changes.mapNotNull { known[it.id] }.filter { it.order > 0L }
             main = spliceRows(main, changedIds, added, telegramChatListOrder)
+        }
+
+        if (changes.any { it.before?.isArchived() == true || known[it.id]?.isArchived() == true }) {
+            val added = changes.mapNotNull { change -> known[change.id]?.let(::archiveRowFor) }
+            archive = spliceRows(archive, changedIds, added, telegramChatListOrder)
         }
 
         val nextFolders = LinkedHashMap<Int, List<FolderChatItem>>()
@@ -69,10 +76,11 @@ internal class ChatListProjection {
         known.clear()
         knownFolderIds = emptyList()
         main = emptyList()
+        archive = emptyList()
         folders = emptyMap()
     }
 
-    private fun snapshot(): ChatListSnapshot = ChatListSnapshot(main, folders)
+    private fun snapshot(): ChatListSnapshot = ChatListSnapshot(main, folders, archive)
 
     private fun canApplyDelta(
         chats: Map<Long, FolderChatItem>,

@@ -107,6 +107,9 @@ data class ChatWorkspaceHooks(
     /** Desktop right inspector panel (chat profile), rendered beside the message feed. */
     val rightInspectorSlot: (@Composable () -> Unit)? = null,
     val onOpenSearch: (() -> Unit)? = null,
+    /** Native archive navigation and explicit per-row actions; no local membership simulation. */
+    val chatListLeadingSlot: (@Composable () -> Unit)? = null,
+    val chatRowTrailingSlot: (@Composable (UiChat) -> Unit)? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */

@@ -345,6 +345,7 @@ private fun ChatList(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         if (showFolderTabs) hooks.folderTabsSlot?.invoke()
+        hooks.chatListLeadingSlot?.invoke()
         if (state.chats.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                 when {
@@ -479,6 +480,7 @@ private fun ChatList(
                                 }
                             }
                         }
+                        hooks.chatRowTrailingSlot?.invoke(chat)
                     }
                 }
             }
