@@ -6,6 +6,8 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -55,12 +57,16 @@ class YandexCollectionLifecycleTest {
                 val store = Store(YandexTokens("fixture-old",refreshToken=if (mode == "no-refresh") null else "fixture-refresh"))
                 val authority = player.yandexController(net,YandexMusicConfig(clientId="fixture",clientSecret="fixture"),store)
                 val generation = authority.signInGeneration
-                assertIs<Lookup.Found<YandexAccountStatus>>(authority.catalogAccountStatus(generation) { true })
-                suspend fun resolve(id: String): MusicMedia? {
+                // MockEngine replies run on an actual dispatcher. Keep HTTP deadlines
+                // on a real clock, while the player and its scheduler stay deterministic.
+                assertIs<Lookup.Found<YandexAccountStatus>>(withContext(Dispatchers.Default) {
+                    authority.catalogAccountStatus(generation) { true }
+                })
+                suspend fun resolve(id: String): MusicMedia? = withContext(Dispatchers.Default) {
                     val result = authority.authorizedCatalogRead(generation,expectedUid="123") {
                         it.resolve(TrackId(Provider.YANDEX,id))
                     }
-                    return (result as? Lookup.Found)?.value?.let { MusicMedia.Stream(it.url,it.isHls,trackId=id) }
+                    (result as? Lookup.Found)?.value?.let { MusicMedia.Stream(it.url,it.isHls,trackId=id) }
                 }
                 val first = assertNotNull(resolve("10"))
                 val queued = QueueTrack(key="yandex:11:1",title="Fixture B",artist="Fixture",
@@ -74,7 +80,9 @@ class YandexCollectionLifecycleTest {
                 player.tick()
                 val playbackGeneration = player.playbackGeneration
                 if (mode == "replacement") authority.updateTokens(YandexTokens("replacement"),newSignIn=true)
-                else assertEquals(mode == "rotate",authority.refreshSession("fixture-old"))
+                else assertEquals(mode == "rotate",withContext(Dispatchers.Default) {
+                    authority.refreshSession("fixture-old")
+                })
                 runCurrent()
                 if (mode == "rotate") {
                     assertEquals(generation,authority.signInGeneration)
