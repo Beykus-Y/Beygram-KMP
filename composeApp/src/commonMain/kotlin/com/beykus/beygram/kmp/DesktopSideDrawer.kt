@@ -10,7 +10,6 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,8 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -50,9 +47,6 @@ import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
 import com.beykus.beygram.kmp.ui.DesktopIconButton
-import com.beykus.beygram.kmp.ui.DesktopMetrics
-import com.beykus.beygram.kmp.ui.UiChat
-import com.beykus.beygram.kmp.ui.UiChatKind
 import com.beykus.beygram.kmp.ui.UiMediaRef
 import com.beykus.beygram.kmp.ui.WorkspaceAvatar
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -253,105 +247,5 @@ private fun DrawerMenuItem(
     ) {
         DesktopGlyphIcon(glyph, p.text, Modifier.size(18.dp), strokeScale = 1f)
         Text(label, color = p.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
-
-/** Contacts pane opened from the drawer; lists private chats and opens the chosen chat. */
-@Composable
-fun DesktopContactsPane(
-    chats: List<UiChat>,
-    onSelect: (UiChat) -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val p = workspaceColors()
-    val geometry = workspaceGeometry()
-    val contacts = remember(chats) {
-        chats.filter { it.kind == UiChatKind.Private }.ifEmpty { chats }
-    }
-    Column(modifier.fillMaxHeight().background(p.panel).testTag("contactsPane")) {
-        Row(
-            Modifier.fillMaxWidth().height(DesktopMetrics.listHeaderHeight).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DesktopIconButton(
-                glyph = DesktopGlyph.Back,
-                contentDescription = "Закрыть контакты",
-                onClick = onClose,
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Назад",
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                "Контакты",
-                color = p.text,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                contacts.size.toString(),
-                color = p.muted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(end = 10.dp),
-            )
-        }
-        if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-        if (contacts.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Контактов пока нет", color = p.muted, fontSize = 13.sp)
-            }
-        } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
-                items(contacts, key = { it.id }) { chat ->
-                    val interaction = remember(chat.id) { MutableInteractionSource() }
-                    val hovered by interaction.collectIsHoveredAsState()
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(58.dp)
-                            .padding(horizontal = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (hovered) p.hover else Color.Transparent)
-                            .hoverable(interaction)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = { onSelect(chat) },
-                            )
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        WorkspaceAvatar(chat.title, chat.avatar, 40.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                chat.title,
-                                color = p.text,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val subtitle = when {
-                                chat.isOnline -> "в сети"
-                                chat.statusText.isNotBlank() -> chat.statusText
-                                chat.lastMessage.isNotBlank() -> chat.lastMessage
-                                else -> "личный чат"
-                            }
-                            Text(
-                                subtitle,
-                                color = if (chat.isOnline) p.accentInk else p.muted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
