@@ -36,7 +36,8 @@ test -z "$(find "$a" -name embedded.mobileprovision -o -name _CodeSignature -o -
   if grep -Eq 'SimulatorWorkspaceFixture|BeyGramSimulatorFixtureViewController' "$stage/td-symbols"; then
     echo "Simulator test fixture leaked into device framework" >&2; exit 1
   fi
-  if LC_ALL=C grep -aFq -- '--beygram-ui-test-fixture' "$a/BeyGram"; then
+  if LC_ALL=C grep -aFq -- '--beygram-ui-test-fixture' "$a/BeyGram" ||
+     LC_ALL=C grep -aFq -- '--beygram-ui-test-background-tone' "$a/BeyGram"; then
     echo "Simulator fixture launch argument leaked into device host" >&2; exit 1
   fi
   echo "Simulator fixture excluded from device host and framework"

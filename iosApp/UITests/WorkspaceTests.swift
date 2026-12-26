@@ -9,19 +9,19 @@ final class WorkspaceTests: XCTestCase {
         app.launch() // No fixture argument: the production app-private TDLib host must be used.
         defer { app.terminate() }
 
-        let id = app.textFields.matching(fieldPredicate("loginField", "Telegram API ID")).firstMatch
-        let hash = app.secureTextFields.matching(fieldPredicate("loginHashField", "Хэш API Telegram")).firstMatch
-        let plainHash = app.textFields.matching(fieldPredicate("loginHashField", "Хэш API Telegram")).firstMatch
-        let idLabel = app.staticTexts["Telegram API ID"]
-        let hashLabel = app.staticTexts["Хэш API Telegram"]
-        // Compose accessibility versions can export either a field identifier/label or a separate
-        // visible label. Require the exact login semantics before using positional input fallback.
-        XCTAssertTrue(waitFor(timeout: 45) { id.exists || idLabel.exists }, app.debugDescription)
-        XCTAssertTrue(waitFor(timeout: 15) { hash.exists || plainHash.exists || hashLabel.exists }, app.debugDescription)
-        let idField = id.exists ? id : app.textFields.firstMatch
-        let hashField: XCUIElement = hash.exists ? hash : plainHash.exists ? plainHash :
-            app.secureTextFields.firstMatch.exists ? app.secureTextFields.firstMatch : app.textFields.element(boundBy: 1)
-        XCTAssertTrue(idField.exists && hashField.exists, app.debugDescription)
+        // Compose exposes its inputs as TextView on the hosted simulator. Match the
+        // exact semantic identifier/label instead of guessing positional native fields.
+        let idView = app.textViews.matching(fieldPredicate("loginField", "Telegram API ID")).firstMatch
+        let idText = app.textFields.matching(fieldPredicate("loginField", "Telegram API ID")).firstMatch
+        let hashView = app.textViews.matching(fieldPredicate("loginHashField", "Хэш API Telegram")).firstMatch
+        let hashText = app.textFields.matching(fieldPredicate("loginHashField", "Хэш API Telegram")).firstMatch
+        let hashSecure = app.secureTextFields.matching(fieldPredicate("loginHashField", "Хэш API Telegram")).firstMatch
+        XCTAssertTrue(waitFor(timeout: 45) { idView.exists || idText.exists }, app.debugDescription)
+        XCTAssertTrue(waitFor(timeout: 15) { hashView.exists || hashText.exists || hashSecure.exists }, app.debugDescription)
+        let idField = idView.exists ? idView : idText
+        let hashField = hashView.exists ? hashView : hashSecure.exists ? hashSecure : hashText
+        XCTAssertTrue(waitHittable(idField, timeout: 10), app.debugDescription)
+        XCTAssertTrue(waitHittable(hashField, timeout: 10), app.debugDescription)
         XCTAssertNotEqual(idField, hashField, "API ID and hash must be separate input elements")
         let submit = button(app, "loginSubmit", fallback: "Продолжить")
         XCTAssertTrue(submit.waitForExistence(timeout: 10), app.debugDescription)
@@ -41,7 +41,7 @@ final class WorkspaceTests: XCTestCase {
 
     @MainActor func testReadyWorkspaceKeyboardAndBackgroundMusic() throws {
         continueAfterFailure = false
-        let app = try launchReadyWorkspace()
+        let app = try launchReadyWorkspace(backgroundTone: true)
         defer { app.terminate() }
         let chat = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS %@",
             "chatListRow-9001", "Offline workspace fixture")).firstMatch
@@ -68,16 +68,19 @@ final class WorkspaceTests: XCTestCase {
         back.tap() // In a compact workspace the music dock belongs to the chat-list branch.
         XCTAssertTrue(waitHittable(chat, timeout: 10), app.debugDescription)
 
-        let clock = try startOriginalDemo(in: app)
-        let before = try XCTUnwrap(clockSeconds(clock), clock.label)
-        XCTAssertLessThan(before, 10, "The generated demo should still have time left")
+        let clock = try startOriginalDemo(in: app, expectedDuration: "1:00")
+        let before = try XCTUnwrap(clockSeconds(clock, expectedDuration: "1:00"), clock.label)
+        XCTAssertLessThan(before, 45, "The generated background tone must have time left")
         XCUIDevice.shared.press(.home)
-        // A measured background dwell, not a readiness sleep. Audio should keep
-        // the application running and the native clock should advance.
+        // Home can return before the Springboard transition finishes. Wait for the
+        // actual lifecycle state, then measure the background dwell separately.
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8),
+                      "App never reached runningBackground after Home: \(app.state.rawValue)")
+        capture("running-background")
         Thread.sleep(forTimeInterval: 1.5)
         XCTAssertEqual(app.state, .runningBackground, "Playback did not keep the app running in background")
         app.activate()
-        XCTAssertTrue(waitFor(timeout: 8) { (self.clockSeconds(clock) ?? -1) > before },
+        XCTAssertTrue(waitFor(timeout: 8) { (self.clockSeconds(clock, expectedDuration: "1:00") ?? -1) > before },
                       "native music clock did not advance after Home/reactivate")
         let pause = button(app, "miniPlayPause", fallback: "Пауза")
         XCTAssertTrue(waitPlaybackLabel(pause, label: "Пауза", timeout: 6), app.debugDescription)
@@ -112,18 +115,20 @@ final class WorkspaceTests: XCTestCase {
         closeDemo(in: app, clock: clock)
     }
 
-    @MainActor private func launchReadyWorkspace() throws -> XCUIApplication {
+    @MainActor private func launchReadyWorkspace(backgroundTone: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--beygram-ui-test-fixture"]
+        if backgroundTone { app.launchArguments.append("--beygram-ui-test-background-tone") }
         app.launch()
         let marker = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS %@",
             "chatListRow-9001", "Offline workspace fixture")).firstMatch
         XCTAssertTrue(marker.waitForExistence(timeout: 30), app.debugDescription)
-        XCTAssertFalse(app.textFields["loginField"].exists, "Fixture must open the real Ready workspace")
+        XCTAssertFalse(app.textFields["loginField"].exists || app.textViews["loginField"].exists,
+                       "Fixture must open the real Ready workspace")
         return app
     }
 
-    @MainActor private func startOriginalDemo(in app: XCUIApplication) throws -> XCUIElement {
+    @MainActor private func startOriginalDemo(in app: XCUIApplication, expectedDuration: String = "0:12") throws -> XCUIElement {
         let music = button(app, "musicNavButton", fallback: "Музыка")
         XCTAssertTrue(waitHittable(music, timeout: 20), app.debugDescription)
         music.tap()
@@ -136,9 +141,9 @@ final class WorkspaceTests: XCTestCase {
         back.tap()
         let pause = button(app, "miniPlayPause", fallback: "Пауза")
         XCTAssertTrue(waitPlaybackLabel(pause, label: "Пауза", timeout: 20), app.debugDescription)
-        let clock = clockElement(app)
+        let clock = clockElement(app, expectedDuration: expectedDuration)
         XCTAssertTrue(clock.waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertNotNil(clockSeconds(clock), clock.label)
+        XCTAssertNotNil(clockSeconds(clock, expectedDuration: expectedDuration), clock.label)
         return clock
     }
 
@@ -159,17 +164,17 @@ final class WorkspaceTests: XCTestCase {
         app.buttons.matching(fieldPredicate(identifier, label)).firstMatch
     }
 
-    private func clockElement(_ app: XCUIApplication) -> XCUIElement {
+    private func clockElement(_ app: XCUIApplication, expectedDuration: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS %@",
-            "musicClock", " / 0:12")).firstMatch
+            "musicClock", " / " + expectedDuration)).firstMatch
     }
 
-    private func clockSeconds(_ clock: XCUIElement) -> Int? {
+    private func clockSeconds(_ clock: XCUIElement, expectedDuration: String = "0:12") -> Int? {
         guard clock.exists,
               let prefix = clock.label.split(separator: "/").first else { return nil }
         let parts = prefix.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
         guard parts.count == 2, let minutes = Int(parts[0]), let seconds = Int(parts[1]),
-              minutes >= 0, (0..<60).contains(seconds), clock.label.contains(" / 0:12") else { return nil }
+              minutes >= 0, (0..<60).contains(seconds), clock.label.contains(" / " + expectedDuration) else { return nil }
         return minutes * 60 + seconds
     }
 

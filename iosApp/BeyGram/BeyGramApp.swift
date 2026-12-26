@@ -12,7 +12,8 @@ final class AppSession: ObservableObject {
         #if BEYGRAM_UI_TEST_FIXTURE && DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--beygram-ui-test-fixture") {
             simulatorFixture = true
-            gateway = SimulatorWorkspaceFixtureKt.createBeyGramSimulatorWorkspaceFixture()
+            gateway = SimulatorWorkspaceFixtureKt.createBeyGramSimulatorWorkspaceFixture(
+                backgroundTone: ProcessInfo.processInfo.arguments.contains("--beygram-ui-test-background-tone"))
             return
         }
         #endif
