@@ -47,6 +47,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert len(names)==len(set(names))
     p=plistlib.loads(z.read("Payload/BeyGram.app/Info.plist"))
     assert p["CFBundleExecutable"]=="BeyGram"
+    assert p.get("CADisableMinimumFrameDurationOnPhone") is True
     assert z.getinfo("Payload/BeyGram.app/BeyGram").file_size > 10000
     assert z.getinfo("Payload/BeyGram.app/Frameworks/BeyGramKmp.framework/BeyGramKmp").file_size > 1_000_000
 PY
