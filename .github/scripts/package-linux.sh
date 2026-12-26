@@ -4,7 +4,7 @@ set -euo pipefail
 # Disposable GitHub-hosted CI only: the smoke must not access any actual user
 # session, host Java executable or network. Never run this privileged namespace
 # setup on the user's machine or production server.
-[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]]
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ "$(uname -m)" == x86_64 ]]
 commit="$(git rev-parse HEAD)"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
@@ -52,8 +52,8 @@ gid="$(id -g)"
 # Prefer a user-owned namespace if permitted by the hosted runner.
 if /usr/bin/unshare --map-current-user --net --fork /usr/bin/true >/dev/null 2>&1; then
     offline=(/usr/bin/unshare --map-current-user --net --fork)
-elif sudo -n /usr/bin/unshare --net --fork -- /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups /usr/bin/true; then
-    offline=(sudo -n /usr/bin/unshare --net --fork -- /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups)
+elif sudo -n /usr/bin/unshare --net --fork -- /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs /usr/bin/true; then
+    offline=(sudo -n /usr/bin/unshare --net --fork -- /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs)
 else
     echo "Offline network namespace unavailable; no package will be published." >&2
     exit 1
