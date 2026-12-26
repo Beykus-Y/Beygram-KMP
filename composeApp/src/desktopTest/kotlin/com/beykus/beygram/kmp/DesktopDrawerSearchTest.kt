@@ -1,5 +1,12 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.search.ChatSearchGateway
+import com.beykus.beygram.kmp.search.ChatSearchSession
+import com.beykus.beygram.kmp.search.ChatSearchCriteria
+import com.beykus.beygram.kmp.search.ChatSearchPage
+import com.beykus.beygram.kmp.search.ChatSearchHit
+import com.beykus.beygram.kmp.search.ChatSearchWindow
+
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -135,7 +142,7 @@ class DesktopDrawerSearchTest {
     }
 
     @Test
-    fun enterInListAndChatSearchOpensFirstResultAndEscClearsThenCloses() = runDesktopComposeUiTest(1280, 800) {
+    fun enterInGlobalListSearchAndScopedChatSearchNavigateAndEscClearsGlobalSearch() = runDesktopComposeUiTest(1280, 800) {
         val gateway = DrawerSearchFixture()
         setContent { App(gateway) }
         waitUntil(timeoutMillis = 4_000) { onAllNodesWithText("Inbox fixture").fetchSemanticsNodes().isNotEmpty() }
@@ -156,19 +163,31 @@ class DesktopDrawerSearchTest {
             assertTrue(77L in gateway.opened)
         }
 
-        // Chat-header search uses the same Enter handling to open the first result.
-        onNodeWithContentDescription("Поиск по сообщениям").performClick()
+        // Chat-header search is scoped to the currently opened chat, not a second
+        // global query. Selecting the result loads the real historical window.
+        onNodeWithContentDescription("Поиск по сообщениям").assertIsEnabled().performClick()
         waitUntil(timeoutMillis = 3_000) {
-            onAllNodesWithTag("globalSearchField").fetchSemanticsNodes().isNotEmpty()
+            onAllNodesWithTag("chatSearchQuery").fetchSemanticsNodes().isNotEmpty()
         }
-        onNodeWithTag("globalSearchField").performTextInput("again")
-        onNodeWithTag("globalSearchField").performKeyInput { pressKey(Key.Enter) }
+        onNodeWithTag("chatSearchQuery").performTextInput("again")
         waitUntil(timeoutMillis = 4_000) {
-            onAllNodesWithTag("globalSearchField").fetchSemanticsNodes().isEmpty()
+            onAllNodesWithTag("chatSearchResult-771").fetchSemanticsNodes().isNotEmpty()
         }
-        runOnIdle { assertTrue(gateway.chatQueries.any { it.contains("again") }, "chat search Enter must run with the typed query: ${gateway.chatQueries}") }
+        onNodeWithTag("chatSearchResult-771").performClick()
+        waitUntil(timeoutMillis = 4_000) {
+            onAllNodesWithTag("chatSearchPane").fetchSemanticsNodes().isEmpty() &&
+                onAllNodesWithText("Scoped search context").fetchSemanticsNodes().isNotEmpty()
+        }
+        runOnIdle {
+            assertEquals(listOf(77L to "again"), gateway.inChatQueries)
+            assertTrue(gateway.chatQueries.none { it.contains("again") }, "chat lookup must not invoke global search")
+        }
+        onNodeWithTag("chatSearchLatest").performClick()
+        waitUntil(timeoutMillis = 4_000) {
+            onAllNodesWithText("Enter opened the first result").fetchSemanticsNodes().isNotEmpty()
+        }
 
-        // Esc clears a non-empty search query, then a second Esc closes search.
+        // Esc clears a non-empty global search query, then a second Esc closes search.
         onNodeWithContentDescription("Поиск").performClick()
         waitUntil(timeoutMillis = 3_000) {
             onAllNodesWithTag("globalSearchField").fetchSemanticsNodes().isNotEmpty()
@@ -185,13 +204,16 @@ class DesktopDrawerSearchTest {
     }
 }
 
-private class DrawerSearchFixture : Telegram, GlobalSearchGateway {
+private class DrawerSearchFixture : Telegram, GlobalSearchGateway, ChatSearchGateway {
     override val login = MutableStateFlow(LoginStep.Ready)
     override val authEpoch = MutableStateFlow(0L)
     var profileGate: CompletableDeferred<SelfProfile>? = null
     override val changedChats = MutableSharedFlow<Long>(extraBufferCapacity = 1)
     val opened = mutableListOf<Long>()
     val chatQueries = mutableListOf<String>()
+    val inChatQueries = mutableListOf<Pair<Long, String>>()
+    override val chatSearchIdentityVerified = MutableStateFlow(true)
+    override val chatSearchOwnerRevision = authEpoch
 
     override suspend fun start() = "1.8.71"
     override suspend fun configure(apiId: Int, apiHash: String) = error("Offline fixture")
@@ -213,6 +235,24 @@ private class DrawerSearchFixture : Telegram, GlobalSearchGateway {
     override suspend fun send(chat: Long, text: String) = error("Offline fixture")
     override suspend fun shutdown() {}
     override fun close() {}
+
+    override suspend fun openChatSearch(chatId: Long): ChatSearchSession {
+        val requestedChat = chatId
+        val owner = authEpoch.value
+        return object : ChatSearchSession {
+            override val chatId = requestedChat
+            override val ownerRevision = owner
+            override fun isCurrent() = owner == authEpoch.value
+            override suspend fun search(criteria: ChatSearchCriteria, fromMessageId: Long): ChatSearchPage {
+                inChatQueries += requestedChat to criteria.query
+                return ChatSearchPage(listOf(ChatSearchHit(requestedChat, 771, "Scoped result", 0)), 0, 1)
+            }
+            override suspend fun window(messageId: Long): ChatSearchWindow? =
+                if (requestedChat == 77L && messageId == 771L)
+                    ChatSearchWindow(requestedChat, messageId, HistoryPage(listOf(TextRow(771, "Scoped search context", false))))
+                else null
+        }
+    }
 
     override suspend fun searchGlobalChats(
         query: String,

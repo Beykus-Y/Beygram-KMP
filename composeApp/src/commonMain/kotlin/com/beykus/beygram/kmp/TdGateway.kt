@@ -7,6 +7,13 @@ import com.beykus.beygram.kmp.folders.ChatListFilterTarget
 import com.beykus.beygram.kmp.folders.FolderChatItem
 import com.beykus.beygram.kmp.folders.TdChatFoldersController
 import com.beykus.beygram.kmp.ghost.*
+import com.beykus.beygram.kmp.search.ChatSearchGateway
+import com.beykus.beygram.kmp.search.ChatSearchOwnerChanged
+import com.beykus.beygram.kmp.search.ChatSearchSession
+import com.beykus.beygram.kmp.search.ChatSearchWindow
+import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_LIMIT
+import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_OFFSET
+import com.beykus.beygram.kmp.search.TdChatSearchSession
 import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
 import com.beykus.beygram.kmp.search.GlobalSearchFilter
@@ -48,7 +55,7 @@ class TdGateway internal constructor(
     private val native: TdLib,
     private val ghostController: GhostModeController,
     private val persistGhost: Boolean,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatSearchGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -123,6 +130,8 @@ class TdGateway internal constructor(
     private val identityProbeVersion = MutableStateFlow(0L)
     private val identityVerified = MutableStateFlow(true)
     override val notificationIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
+    override val chatSearchIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
+    override val chatSearchOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
     private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
@@ -959,7 +968,12 @@ class TdGateway internal constructor(
     override suspend fun sendDocument(chat: Long, document: LocalDocument) =
         sendDocument(chat, document, _authEpoch.value)
 
-    override suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) {
+    override suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) =
+        sendDocument(chat, document, expectedAuthEpoch) { true }
+
+    override suspend fun sendDocument(
+        chat: Long, document: LocalDocument, expectedAuthEpoch: Long?, canDispatch: () -> Boolean,
+    ) {
         val client = td
         val epoch = expectedAuthEpoch ?: _authEpoch.value
         val generation = mediaAccountRevision.value
@@ -967,7 +981,11 @@ class TdGateway internal constructor(
         val owner = documentOwner.value ?: throw DocumentNotQueuedException()
         fun current(): Boolean = !shuttingDown && documentOwner.value == owner && client === td && _authEpoch.value == epoch && currentMediaAccount(generation) &&
             _authorizationState.value is AuthorizationStateReady && client.authorizationState.value is AuthorizationStateReady
-        if (!current()) throw DocumentNotQueuedException()
+        // A temporary view gate is not owner authority. Its failure stops only
+        // new dispatch, never disposes the owner-bound file as a stale account.
+        fun mayDispatch(): Boolean = current() && caller?.isActive != false &&
+            runCatching { canDispatch() }.getOrDefault(false)
+        if (!mayDispatch()) throw DocumentNotQueuedException()
 
         var submission: DocumentUploads.Submission? = null
         var dispatched = false
@@ -978,12 +996,13 @@ class TdGateway internal constructor(
                         supervisorScope {
                             val request = identityLock.withLock {
                                 // Registry acquisition suspends: revalidate before marking and again before native dispatch.
-                                reserveCurrentDocumentOwner({ current() && caller?.isActive != false }) {
+                                reserveCurrentDocumentOwner(::mayDispatch) {
                                     submission = documents.beginSubmission(chat)
                                 }
+                                if (!mayDispatch()) throw DocumentNotQueuedException()
                                 try { document.markSubmission() }
                                 catch (_: Exception) { throw DocumentNotQueuedException() }
-                                if (!current() || caller?.isActive == false) throw DocumentNotQueuedException()
+                                if (!mayDispatch()) throw DocumentNotQueuedException()
                                 // Exact tdlib-kmp alpha05 SuspendTdClient.send synchronously invokes
                                 // TdLib.send before its first suspension (CompletableDeferred.await).
                                 // UNDISPATCHED starts that dispatch under the identity lock, then releases
@@ -1052,6 +1071,57 @@ class TdGateway internal constructor(
     override suspend fun loadMoreFolderChats(folderId: Int, limit: Int) = foldersController.loadMoreFolderChats(folderId, limit)
     override suspend fun loadMoreMainChats(limit: Int) = foldersController.loadMoreMainChats(limit)
     override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
+
+    override suspend fun openChatSearch(chatId: Long): ChatSearchSession? = identityLock.withLock {
+        if (chatId == 0L || shuttingDown || !identityVerified.value || mediaResetting.value ||
+            _authorizationState.value !is AuthorizationStateReady) return@withLock null
+        val ownerClient = td
+        val ownerEpoch = _authEpoch.value
+        val ownerProbe = identityProbeVersion.value
+        val generation = mediaAccountRevision.value
+        fun current(): Boolean = !shuttingDown && ownerClient === td &&
+            ownerEpoch == _authEpoch.value && ownerProbe == identityProbeVersion.value &&
+            currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady
+        suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = coroutineScope {
+            val pending = identityLock.withLock {
+                if (!current()) throw ChatSearchOwnerChanged()
+                async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
+            }
+            pending.await().also { if (!current()) throw ChatSearchOwnerChanged() }
+        }
+        TdChatSearchSession(chatId, ownerProbe, ::current, ::dispatch,
+            visibilityVersion = { mediaRevision.value },
+            stillVisible = { msg, requestedAt -> !isDeletedMessage(chatId, msg.id) && messageRevisionOf(chatId, msg.id) <= requestedAt },
+            contextWindow = { targetId ->
+                val requestedAt = mediaRevision.value
+                // Verify the exact selected message still exists. Do not silently jump
+                // to a nearby row when a search result was deleted or became unavailable.
+                val page = dispatch(GetChatHistory(chatId = chatId, fromMessageId = targetId,
+                    offset = CHAT_SEARCH_CONTEXT_OFFSET, limit = CHAT_SEARCH_CONTEXT_LIMIT, onlyLocal = false)) as Messages
+                val target = try { dispatch(GetMessage(chatId = chatId, messageId = targetId)) as Message }
+                catch (e: TdException) { if (e.code == 404) null else throw e }
+                if (target == null || target.id != targetId || target.chatId != chatId ||
+                    isDeletedMessage(chatId, targetId)) null
+                else {
+                    val nativeChat = dispatch(GetChat(chatId = chatId)) as Chat
+                    if (nativeChat.id != chatId || !current()) throw ChatSearchOwnerChanged()
+                    // Use the existing chat media permission path; protected/secret
+                    // chat policy is not relaxed to display a search context.
+                    identityLock.withLock {
+                        if (!current()) throw ChatSearchOwnerChanged()
+                        rememberChat(nativeChat)
+                    }
+                    val readThrough = nativeChat.lastReadOutboxMessageId.takeIf { it > 0 }
+                    val nativeMessages = (listOf(target) + page.messages.filterNotNull())
+                        .filter { it.chatId == chatId && it.id > 0 }.distinctBy { it.id }.sortedBy { it.id }
+                    val rows = nativeMessages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation) }
+                    if (!current()) throw ChatSearchOwnerChanged()
+                    if (rows.none { it.id == targetId }) null
+                    else ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size))
+                }
+            },
+        )
+    }
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
         searchController(mediaAccountRevision.value).searchGlobalChats(query, limit)

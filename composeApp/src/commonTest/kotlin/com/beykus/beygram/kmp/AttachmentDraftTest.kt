@@ -163,4 +163,62 @@ class AttachmentDraftTest {
         assertEquals(docs.map { it.displayName }, discarded)
         assertFalse(draft.canSend)
     }
+
+    @Test fun sameOwnerLateBatchSurvivesHistoryHoldAndNeedsExplicitLatestSend() = runTest {
+        val discarded = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        var latest = true
+        val draft = AttachmentDraft(canAct = { latest }) { true }
+        val waiting = CompletableDeferred<Unit>()
+        val result = CompletableDeferred<List<LocalDocument>>()
+        val picking = async {
+            draft.pick(object : DocumentChooser {
+                override suspend fun choose(): LocalDocument? = null
+                override suspend fun chooseMany(): List<LocalDocument> {
+                    waiting.complete(Unit)
+                    return result.await()
+                }
+            })
+        }
+        waiting.await()
+        latest = false
+        result.complete(listOf(file("a", discarded), file("b", discarded)))
+        picking.await()
+        assertEquals(listOf("a", "b"), draft.entries.map { it.document.displayName })
+        assertFalse(draft.canChoose)
+        assertFalse(draft.canSend)
+        draft.sendAll { sent += it.displayName }
+        assertTrue(sent.isEmpty())
+        assertTrue(discarded.isEmpty(), "historical navigation is not owner loss")
+        latest = true
+        assertTrue(draft.canSend)
+        assertTrue(sent.isEmpty(), "returning to latest must not auto-submit")
+        draft.sendAll { sent += it.displayName }
+        assertEquals(listOf("a", "b"), sent)
+        assertTrue(draft.entries.isEmpty())
+        assertTrue(discarded.isEmpty())
+    }
+
+    @Test fun enteringHistoryBetweenAcceptedItemsKeepsOnlyUnsubmittedTailReady() = runTest {
+        var latest = true
+        val discarded = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        val draft = AttachmentDraft(canAct = { latest }) { true }
+        draft.pick(chooser(file("a", discarded), file("b", discarded), file("c", discarded)))
+        draft.sendAll {
+            sent += it.displayName
+            latest = false // First native request accepted; no subsequent dispatch is allowed.
+        }
+        assertEquals(listOf("a"), sent)
+        assertEquals(listOf("b", "c"), draft.entries.map { it.document.displayName })
+        assertTrue(draft.entries.all { it.submission == AttachmentSubmission.Ready })
+        assertFalse(draft.canSend)
+        assertTrue(discarded.isEmpty())
+        latest = true
+        draft.sendAll { sent += it.displayName }
+        assertEquals(listOf("a", "b", "c"), sent)
+        assertTrue(draft.entries.isEmpty())
+        assertTrue(discarded.isEmpty())
+    }
+
 }

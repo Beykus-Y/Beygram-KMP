@@ -63,6 +63,8 @@ data class ChatWorkspaceState(
     val chatsPaginationError: Boolean = false,
     /** When set, the thread scrolls to this message id (voice/note bar "jump to message"). */
     val scrollToMessageId: Long? = null,
+    /** Explicit navigation between distant history windows, including a return to latest. */
+    val historyScrollRevision: Long = 0L,
 )
 
 data class ChatWorkspaceActions(
@@ -105,6 +107,7 @@ data class ChatWorkspaceHooks(
     /** Desktop right inspector panel (chat profile), rendered beside the message feed. */
     val rightInspectorSlot: (@Composable () -> Unit)? = null,
     val onOpenSearch: (() -> Unit)? = null,
+    val historyContextSlot: (@Composable () -> Unit)? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */

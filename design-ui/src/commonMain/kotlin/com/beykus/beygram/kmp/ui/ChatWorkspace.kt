@@ -610,6 +610,7 @@ private fun ThreadPane(
                 glyph = DesktopGlyph.Search,
                 contentDescription = "Поиск по сообщениям",
                 onClick = { searchChat?.invoke() },
+                enabled = searchChat != null,
                 size = 36.dp,
                 glyphSize = 18.dp,
                 tooltip = "Поиск",
@@ -633,6 +634,8 @@ private fun ThreadPane(
         }
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
 
+        hooks.historyContextSlot?.invoke()
+
         // Slim 36dp flat player strip directly under the header.
         val player: (@Composable () -> Unit)? = chatTopPlayer ?: trackPlayer
         if (player != null) player()
@@ -652,12 +655,16 @@ private fun ThreadPane(
         }
         val atNewest = scroll.firstVisibleItemIndex == 0
         LaunchedEffect(grouped.firstOrNull()?.message?.id) {
-            if (atNewest && grouped.isNotEmpty()) scroll.scrollToItem(0)
+            if (hooks.historyContextSlot == null && atNewest && grouped.isNotEmpty()) scroll.scrollToItem(0)
         }
-        LaunchedEffect(state.scrollToMessageId) {
-            val target = state.scrollToMessageId ?: return@LaunchedEffect
-            val index = grouped.indexOfFirst { it.message.id == target }
-            if (index >= 0) scroll.animateScrollToItem(index)
+        LaunchedEffect(state.scrollToMessageId, state.historyScrollRevision, grouped.isNotEmpty()) {
+            val target = state.scrollToMessageId
+            if (target == null) {
+                if (state.historyScrollRevision > 0 && grouped.isNotEmpty()) scroll.scrollToItem(0)
+            } else {
+                val index = grouped.indexOfFirst { it.message.id == target }
+                if (index >= 0) scroll.scrollToItem(index)
+            }
         }
         if (grouped.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {

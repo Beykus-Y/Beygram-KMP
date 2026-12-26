@@ -95,11 +95,38 @@ internal class ChatTimeline {
     }
 
     fun completeEdit(id: Long,revision: Long,row: TextRow?) {
-        if (edited[id] != revision || id in removed) return
+        if (edited[id] != revision || id in removed || id !in pendingEdits) return
         pendingEdits.remove(id)
         if (row?.id == id && visible(row)) assign(rows + row)
         else assign(rows)
         // Unavailable/denied leaves stale snapshots below this content revision hidden.
+    }
+
+    /** Discard a disjoint window without forgetting delete/edit tombstones for this chat. */
+    fun resetWindow() {
+        // An authoritative-edit RPC for the previous window cannot insert
+        // a disjoint row into this window. Keep its revision tombstone.
+        pendingEdits.clear()
+        rows = emptyList()
+        nativeOlderCursor = null
+        windowCapped = false
+        reachedStart = false
+        hasGap = false
+    }
+
+    /** Replace rather than concatenate a distant history context with the latest page. */
+    fun replaceWindow(page: HistoryPage, targetId: Long): Boolean {
+        // A pending edit from the old window is not permission for an older
+        // snapshot in this replacement. Reject before modifying visible rows.
+        val accepted = page.rows.filter { it.id !in removed && it.contentRevision >= (edited[it.id] ?: 0L) }
+        if (accepted.none { it.id == targetId }) return false
+        resetWindow()
+        nativeOlderCursor = page.nativeIds.minOrNull()
+        page.rows.mapNotNull { it.outboxReadThrough }.maxOrNull()?.let { read ->
+            if (outboxReadThrough == null || read > outboxReadThrough!!) outboxReadThrough = read
+        }
+        assign(accepted)
+        return rows.any { it.id == targetId }
     }
 
     fun refresh(latest: List<TextRow>) {
