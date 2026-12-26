@@ -32,3 +32,7 @@ internal actual suspend fun decodeChatMedia(image: ByteArray): ImageBitmap? = wi
         null
     }
 }
+
+// Telegram music restore is deliberately unavailable in the lower-priority Apple host.
+internal actual val supportsTelegramMusicFiles = false
+internal actual suspend fun checkedTelegramMusicPath(root: String,path: String,limit: Int): String? = null

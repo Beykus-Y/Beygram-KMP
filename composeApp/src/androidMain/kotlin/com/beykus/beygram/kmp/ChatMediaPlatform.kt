@@ -12,11 +12,7 @@ internal actual val canReadChatMediaFiles = true
 
 internal actual suspend fun checkedChatMediaBytes(accountRoot: String, path: String, limit: Int, read: Boolean): ByteArray? =
     withContext(Dispatchers.IO) {
-        require(path.isNotBlank() && limit > 0)
-        val root = File(accountRoot).canonicalFile
-        val target = File(path).canonicalFile
-        require(root.isAbsolute && target.path.startsWith(root.path + File.separator) && target.isFile)
-        require(target.length() in 1..limit.toLong())
+        val target = checkedChatMediaFile(accountRoot,path,limit)
         if (!read) return@withContext null
         target.inputStream().use { input ->
             val out = ByteArrayOutputStream()
@@ -30,6 +26,19 @@ internal actual suspend fun checkedChatMediaBytes(accountRoot: String, path: Str
             out.toByteArray().also { require(it.isNotEmpty()) }
         }
     }
+
+private fun checkedChatMediaFile(accountRoot: String,path: String,limit: Int): File {
+    require(path.isNotBlank() && limit > 0)
+    val root = File(accountRoot).canonicalFile
+    val target = File(path).canonicalFile
+    require(root.isAbsolute && target.path.startsWith(root.path+File.separator) && target.isFile)
+    require(target.length() in 1..limit.toLong())
+    return target
+}
+
+internal actual val supportsTelegramMusicFiles = true
+internal actual suspend fun checkedTelegramMusicPath(root: String,path: String,limit: Int): String? =
+    withContext(Dispatchers.IO) { runCatching { android.net.Uri.fromFile(checkedChatMediaFile(root,path,limit)).toString() }.getOrNull() }
 
 internal actual suspend fun decodeChatMedia(image: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

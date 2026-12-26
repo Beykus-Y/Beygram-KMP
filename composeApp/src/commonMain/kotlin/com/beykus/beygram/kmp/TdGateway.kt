@@ -97,6 +97,20 @@ class TdGateway internal constructor(
     private val documentOwner = MutableStateFlow<Long?>(null)
     /** A positive GetMe identity, never an inferred login state. */
     val verifiedDocumentOwner: StateFlow<Long?> = documentOwner.asStateFlow()
+    // Music owns no anonymous session. A positive actual GetMe is required, not just Ready.
+    private val verifiedMusicAuthority = MutableStateFlow<MusicAuthority?>(null)
+    private data class MusicAuthority(val identity: TelegramMusicIdentity,val client: TdClient,val generation: Long) {
+        val owner get() = identity.owner
+    }
+    private val deniedMusic = MutableStateFlow<Set<TelegramMusicDenial>>(emptySet())
+    private class MusicTransfer(val grant: MusicGrant) {
+        val authority get() = grant.authority
+        val update = MutableStateFlow<ChatMediaFile?>(null)
+    }
+    private val musicTransfers = MutableStateFlow<Map<Int,MusicTransfer>>(emptyMap())
+    private class MusicGrant(val authority: MusicAuthority,val origin: TelegramMusicOrigin,val ref: ChatMediaRef)
+    private val musicGrants = MutableStateFlow<Set<MusicGrant>>(emptySet())
+    private val musicFactsRevision = MutableStateFlow(0L)
 
     private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }) { ghostController.config }
     private val archive = GhostMessageArchive()
@@ -336,6 +350,212 @@ class TdGateway internal constructor(
         return next
     }
 
+    private fun musicAuthorityNow(): MusicAuthority? = verifiedMusicAuthority.value?.takeIf {
+        supportsTelegramMusicFiles && !shuttingDown && identityVerified.value && !mediaResetting.value &&
+            _authorizationState.value is AuthorizationStateReady && it.client === td &&
+            it.client.authorizationState.value is AuthorizationStateReady &&
+            currentMediaAccount(it.generation) && it.identity.epoch == _authEpoch.value &&
+            it.identity.probe == identityProbeVersion.value
+    }
+
+    private fun musicCurrent(authority: MusicAuthority): Boolean = musicAuthorityNow() === authority
+    private fun musicAllowed(grant: MusicGrant): Boolean =
+        musicCurrent(grant.authority) && grant in musicGrants.value && mediaAllowed(grant.ref)
+
+    private fun retireMusicAuthority() {
+        verifiedMusicAuthority.value = null
+        musicFactsRevision.update { it+1L }
+        musicGrants.value = emptySet()
+        musicTransfers.value = emptyMap()
+        deniedMusic.value = emptySet()
+    }
+
+    private fun recordMusicDenial(authority: MusicAuthority,chat: Long,message: Long? = null) {
+        if (!musicCurrent(authority)) return
+        val denial = TelegramMusicDenial(authority.identity,chat,message)
+        deniedMusic.update { if (musicCurrent(authority)) (it.toList().takeLast(159)+denial).toSet() else it }
+    }
+
+    private data class MusicInvalidation(val chat: Long,val messages: Collection<Long>? = null,val denied: Boolean)
+
+    // Caller holds identityLock and checks the immutable receipt authority.
+    private fun invalidateMusic(authority: MusicAuthority,chat: Long, messages: Collection<Long>? = null, denied: Boolean = false) {
+        musicFactsRevision.update { it+1L }
+        musicGrants.update { grants -> grants.filterNot {
+            it.authority === authority && it.origin.chat == chat && (messages == null || it.origin.message in messages)
+        }.toSet() }
+        if (denied) {
+            if (messages == null) recordMusicDenial(authority,chat)
+            else messages.forEach { recordMusicDenial(authority,chat,it) }
+        }
+    }
+
+    // tdlib-kmp SuspendTdClient.send synchronously dispatches TdLib.send before its first
+    // suspension. Start under the identity lock, await outside it; never dispatch using dynamic td.
+    private suspend fun <T> musicRequest(authority: MusicAuthority, allowed: () -> Boolean = { true },
+                                          send: suspend (TdClient) -> T): T? = supervisorScope {
+        val request = identityLock.withLock {
+            if (!musicCurrent(authority) || !allowed()) null
+            else async(start = CoroutineStart.UNDISPATCHED) { send(authority.client) }
+        } ?: return@supervisorScope null
+        val result = request.await()
+        if (musicCurrent(authority) && allowed()) result else null
+    }
+
+    internal val telegramMusicGateway: TelegramMusicGateway = object : TelegramMusicGateway {
+        override val supported get() = supportsTelegramMusicFiles
+        override val identity: Flow<TelegramMusicIdentity?> = verifiedMusicAuthority.map { musicAuthorityNow()?.identity }.distinctUntilChanged()
+        override val denials: Flow<Set<TelegramMusicDenial>> = deniedMusic.asStateFlow()
+        override val connected: Flow<Boolean> = connectionState.map { it == TdConnectionStatus.Ready }.distinctUntilChanged()
+        override val authorityChanges: Flow<Unit> = merge(
+            identity.map { Unit },musicGrants.map { Unit },issuedMedia.map { Unit },
+            mediaRevision.map { Unit },revokedMediaChats.map { Unit },
+        )
+        override fun currentIdentity() = musicAuthorityNow()?.identity
+        override fun connectedNow() = connectionState.value == TdConnectionStatus.Ready
+        override fun validClick(identity: TelegramMusicIdentity,ref: com.beykus.beygram.kmp.ui.UiMediaRef): Boolean {
+            val authority = musicAuthorityNow() ?: return false
+            if (authority.identity != identity || ref.musicProbe != identity.probe ||
+                ref.kind != com.beykus.beygram.kmp.ui.UiMediaKind.Audio || !ref.allowed) return false
+            val grant = ChatMediaRef(ref.chat,ref.file,ChatMediaKind.Audio,ref.bytes,ref.width,ref.height,
+                ref.allowed,ref.message,ref.revision,ref.musicProbe)
+            return mediaAllowed(grant)
+        }
+        override suspend fun inspect(origin: TelegramMusicOrigin,identity: TelegramMusicIdentity): TelegramMusicLookup {
+            val authority = identityLock.withLock {
+                musicAuthorityNow()?.takeIf { it.identity == identity && origin.valid && origin.owner == it.owner }
+            } ?: return TelegramMusicLookup.Unavailable
+            val resolved = when (val result = currentMusicAudio(authority,origin)) {
+                is MusicAudioResult.Found -> result.audio
+                MusicAudioResult.Denied -> return TelegramMusicLookup.Denied
+                MusicAudioResult.Unavailable -> return TelegramMusicLookup.Unavailable
+            }
+            val grant = MusicGrant(authority,origin,resolved.ref)
+            val added = identityLock.withLock {
+                if (!musicCurrent(authority) || resolved.factsRevision != musicFactsRevision.value || !mediaAllowed(resolved.ref)) false
+                else {
+                    musicGrants.update { previous ->
+                        (previous.toList().takeLast(MAX_TELEGRAM_MUSIC_ITEMS*2-1)+grant).toSet()
+                    }
+                    true
+                }
+            }
+            if (!added || !musicAllowed(grant)) return TelegramMusicLookup.Unavailable
+            val audio = resolved.audio
+            return TelegramMusicLookup.Found(TelegramMusicTrack(origin,resolved.ref.fileId,
+                audio.title.ifBlank { audio.fileName.ifBlank { "Аудио" } },
+                audio.performer.orEmpty(), audio.duration.takeIf { it > 0 }?.times(1_000L),
+                allowed = { musicAllowed(grant) },
+                prepare = { prepareMusicFile(grant) }))
+        }
+    }
+
+    private data class MusicAudio(val audio: Audio,val ref: ChatMediaRef,val factsRevision: Long)
+    private sealed interface MusicAudioResult {
+        data class Found(val audio: MusicAudio) : MusicAudioResult
+        data object Denied : MusicAudioResult
+        data object Unavailable : MusicAudioResult
+    }
+
+    /** Authoritative negative facts clear only the same verified owner's matching saved origin. */
+    private suspend fun currentMusicAudio(authority: MusicAuthority, origin: TelegramMusicOrigin): MusicAudioResult {
+        val unavailable = MusicAudioResult.Unavailable
+        if (!musicCurrent(authority) || origin.owner != authority.owner) return unavailable
+        val version = musicFactsRevision.value
+        fun current() = musicCurrent(authority) && musicFactsRevision.value == version
+        suspend fun denied(): MusicAudioResult = identityLock.withLock {
+            if (!current()) return@withLock unavailable
+            recordMusicDenial(authority,origin.chat,origin.message)
+            musicGrants.update { grants -> grants.filterNot { it.authority === authority && it.origin == origin }.toSet() }
+            MusicAudioResult.Denied
+        }
+        val chat = try { musicRequest(authority,{ current() }) { it.send(GetChat(chatId = origin.chat)) } ?: return unavailable }
+            catch (e: CancellationException) { throw e }
+            catch (e: TdException) { return if (e.code == 404) denied() else unavailable }
+            catch (_: Exception) { return unavailable }
+        if (!current() || chat.id != origin.chat) return unavailable
+        if (!chat.canEnterGhostArchive() || origin.chat in revokedMediaChats.value) return denied()
+        val revision = effectiveRevision(origin.chat,origin.message)
+        fun fresh() = current() && revision == effectiveRevision(origin.chat,origin.message)
+        val message = try { musicRequest(authority,{ fresh() }) {
+            it.send(GetMessage(chatId = origin.chat,messageId = origin.message))
+        } ?: return unavailable }
+            catch (e: CancellationException) { throw e }
+            catch (e: TdException) { return if (e.code == 404 && fresh()) denied() else unavailable }
+            catch (_: Exception) { return unavailable }
+        if (!fresh() || message.chatId != origin.chat || message.id != origin.message) return unavailable
+        if (isDeletedMessage(origin.chat,origin.message) || message.sendingState != null ||
+            message.schedulingState != null || !message.canEnterGhostArchive()) return denied()
+        val audio = (message.content as? MessageAudio)?.audio ?: return denied()
+        val ref = message.mediaSummary(allowed = true)?.file?.copy(messageId = origin.message,revision = revision,
+            musicProbe = authority.identity.probe) ?: return denied()
+        if (!ref.canDownload || ref.kind != ChatMediaKind.Audio || ref.sizeBytes?.let { it > ref.byteLimit } == true) return denied()
+        return identityLock.withLock {
+            if (!fresh()) return@withLock unavailable
+            allowedChats.update { it+(origin.chat to true) }
+            val issuedRef = issued(ref,authority.generation) ?: return@withLock unavailable
+            if (!fresh() || !mediaAllowed(issuedRef)) unavailable
+            else MusicAudioResult.Found(MusicAudio(audio,issuedRef,version))
+        }
+    }
+
+    // A music request cannot use the generic scheduler's dynamic-client callback. Share its
+    // existing exclusive native-file lock; a current captured authority owns each dispatch.
+    // UpdateFile is only a wake-up signal; no event path can become a playback source.
+    private suspend fun downloadMusic(grant: MusicGrant): Boolean = mediaFileLocks.withLock(grant.ref.fileId) {
+        if (!musicAllowed(grant)) return@withLock false
+        val current = (currentMusicAudio(grant.authority,grant.origin) as? MusicAudioResult.Found)?.audio ?: return@withLock false
+        if (current.ref.fileId != grant.ref.fileId || current.ref.revision != grant.ref.revision || !musicAllowed(grant)) return@withLock false
+        if (current.audio.audio.local.isDownloadingCompleted) return@withLock true
+        val transfer = MusicTransfer(grant)
+        val id = grant.ref.fileId
+        musicTransfers.update { it+(id to transfer) }
+        var dispatched = false
+        var completed = false
+        try {
+            completed = withTimeoutOrNull(20_000) {
+                val initial = musicRequest(grant.authority,{ musicAllowed(grant) }) { client ->
+                    dispatched = true
+                    client.send(DownloadFile(fileId = id,priority = TdDownloadPriority.forKind(ChatMediaKind.Audio),
+                        limit = grant.ref.byteLimit.toLong()+1,synchronous = false)).mediaEvent()
+                } ?: return@withTimeoutOrNull false
+                transfer.update.compareAndSet(null,initial)
+                combine(transfer.update,verifiedMusicAuthority,musicGrants,issuedMedia) { file,_,_,_ ->
+                    if (!musicAllowed(grant)) false
+                    else if (file == null) null
+                    else if (file.id != id || file.bytes?.let { it > grant.ref.byteLimit } == true ||
+                        file.downloaded > grant.ref.byteLimit) false
+                    else if (file.complete) true
+                    else if (!file.active) false
+                    else null
+                }.filterNotNull().first()
+            } == true
+            completed && musicAllowed(grant)
+        } finally {
+            musicTransfers.update { if (it[id] === transfer) it-id else it }
+            if (dispatched && !completed) withContext(NonCancellable) {
+                withTimeoutOrNull(3_000) {
+                    try { musicRequest(grant.authority) { it.send(CancelDownloadFile(fileId = id,onlyIfPending = false)) } }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    private suspend fun prepareMusicFile(grant: MusicGrant): MusicMedia.Local? {
+        if (!musicAllowed(grant)) return null
+        if (!downloadMusic(grant)) return null
+        val fresh = (currentMusicAudio(grant.authority,grant.origin) as? MusicAudioResult.Found)?.audio ?: return null
+        if (fresh.ref.fileId != grant.ref.fileId || fresh.ref.revision != grant.ref.revision || !musicAllowed(grant)) return null
+        val file = try { musicRequest(grant.authority,{ musicAllowed(grant) }) { it.send(GetFile(fileId = grant.ref.fileId)) } ?: return null }
+             catch (e: CancellationException) { throw e } catch (_: Exception) { return null }
+        if (file.id != grant.ref.fileId || !file.local.isDownloadingCompleted || !musicAllowed(grant)) return null
+        if (file.mediaEvent().let { it.bytes?.let { size -> size > grant.ref.byteLimit } == true || it.downloaded > grant.ref.byteLimit }) return null
+        val path = checkedTelegramMusicPath(databaseDirectory,file.local.path,grant.ref.byteLimit) ?: return null
+        if (!musicAllowed(grant)) return null
+        return MusicMedia.Local(path)
+    }
+
     override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = downloads.observe(ref)
 
     /** Low-priority background warm-up for visible chat avatars and message thumbnails. */
@@ -412,6 +632,32 @@ class TdGateway internal constructor(
 
     private suspend fun handleUpdate(source: TdClient, update: Update) {
         if (source !== td) return
+        // Capture at receipt, before any suspension. An event from a retired native
+        // source/probe may not invalidate the same numeric chat/message in a newer session.
+        val receivedGeneration = mediaAccountRevision.value
+        val receivedMusic = musicAuthorityNow()?.takeIf { it.client === source }
+        val receivedTransfer = (update as? UpdateFile)?.file?.id?.let { id ->
+            musicTransfers.value[id]?.takeIf { it.authority === receivedMusic }
+        }
+        fun sameMediaSource() = source === td && mediaAccountRevision.value == receivedGeneration && !shuttingDown
+        if (receivedMusic != null) {
+            val event = when (update) {
+                is UpdateNewChat -> if (!update.chat.canEnterGhostArchive())
+                    MusicInvalidation(update.chat.id,denied = true) else null
+                is UpdateNewMessage -> if (!update.message.canEnterGhostArchive() || update.message.schedulingState != null || update.message.sendingState != null)
+                    MusicInvalidation(update.message.chatId,listOf(update.message.id),true) else null
+                is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) MusicInvalidation(update.chatId,denied = true) else null
+                is UpdateChatMessageAutoDeleteTime -> if (update.messageAutoDeleteTime > 0) MusicInvalidation(update.chatId,denied = true) else null
+                is UpdateMessageEphemeralContent -> MusicInvalidation(update.chatId,listOf(update.messageId),true)
+                is UpdateMessageContent -> MusicInvalidation(update.chatId,listOf(update.messageId),update.newContent !is MessageAudio)
+                is UpdateDeleteMessages -> if (!update.fromCache) MusicInvalidation(update.chatId,update.messageIds.toList(),true) else null
+                else -> null
+            }
+            if (event != null) identityLock.withLock {
+                if (sameMediaSource() && musicCurrent(receivedMusic))
+                    invalidateMusic(receivedMusic,event.chat,event.messages,event.denied)
+            }
+        }
         // Apply privacy revocations before emitting a chat-change event or processing
         // any related timeline update. No disk or network call runs inside this lock.
         when (update) {
@@ -435,6 +681,7 @@ class TdGateway internal constructor(
             }
             else -> Unit
         }
+        if (source !== td || mediaAccountRevision.value != receivedGeneration) return
         var restartClosedClient: TdClient? = null
         var resetUnsupportedClient: TdClient? = null
         when (update) {
@@ -455,12 +702,23 @@ class TdGateway internal constructor(
             else -> Unit
         }
         when (update) {
-            is UpdateFile -> downloads.update(update.file.mediaEvent())
+            is UpdateFile -> identityLock.withLock {
+                if (!sameMediaSource()) return@withLock
+                val file = update.file.mediaEvent()
+                downloads.update(file)
+                if (receivedTransfer != null && receivedMusic != null && musicCurrent(receivedMusic) &&
+                    musicTransfers.value[file.id] === receivedTransfer && musicAllowed(receivedTransfer.grant)) {
+                    receivedTransfer.update.value = file
+                }
+            }
             is UpdateConnectionState -> _connectionState.value = update.state.toConnectionStatus()
-            is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) {
-                revokedMediaChats.update { it + update.chatId }
-                denyMediaChat(update.chatId)
-            } else revokedMediaChats.update { it - update.chatId }
+            is UpdateChatHasProtectedContent -> identityLock.withLock {
+                if (!sameMediaSource()) return@withLock
+                if (update.hasProtectedContent) {
+                    revokedMediaChats.update { it + update.chatId }
+                    denyMediaChat(update.chatId)
+                } else revokedMediaChats.update { it - update.chatId }
+            }
             is UpdateAuthorizationState -> {
                 val next = update.authorizationState
                 handleAuthorizationUpdate(source,next)
@@ -479,8 +737,11 @@ class TdGateway internal constructor(
                 }
             }
             is UpdateMessageContent -> {
-                revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
-                    timelineEdits.tryEmit(TimelineEdited(update.chatId, update.messageId, revision))
+                identityLock.withLock {
+                    if (!sameMediaSource()) return@withLock
+                    revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
+                        timelineEdits.tryEmit(TimelineEdited(update.chatId, update.messageId, revision))
+                    }
                 }
                 // This update carries only content, not current canBeSaved/ephemeral
                 // metadata. Keep the previously eligible copy, but take new text only
@@ -498,7 +759,9 @@ class TdGateway internal constructor(
             }
             is UpdateDeleteMessages -> if (!update.fromCache) {
                 // Non-permanent here can mean the chat no longer has access to the message.
-                revokeMessages(update.chatId, update.messageIds, deleted = true)
+                identityLock.withLock {
+                    if (sameMediaSource()) revokeMessages(update.chatId, update.messageIds, deleted = true)
+                }
                 archiveLock.withLock {
                     if (update.isPermanent && mayArchive(update.chatId) && ghostController.config.preserveDeletedMessages) {
                         archive.onDeleted(update.chatId, update.messageIds, nowMillis())
@@ -540,6 +803,7 @@ class TdGateway internal constructor(
         documentOwner.value = null
         val previous = _authorizationState.value
         val probe = identityProbeVersion.updateAndGet { it + 1L }
+        retireMusicAuthority()
         // A duplicate Ready may precede an identity change. Suspend media authority
         // immediately, before the asynchronous identity RPC can return.
         if (previous is AuthorizationStateReady && next is AuthorizationStateReady) identityVerified.value = false
@@ -576,6 +840,8 @@ class TdGateway internal constructor(
             if (changed) _authEpoch.update { it + 1L }
             identityVerified.value = true
             documentOwner.value = me.id
+            verifiedMusicAuthority.value = if (me.id > 0L) MusicAuthority(
+                TelegramMusicIdentity(me.id,_authEpoch.value,probe),client,mediaAccountRevision.value) else null
         }
     }
 
@@ -584,6 +850,8 @@ class TdGateway internal constructor(
         try {
             // Keep the authority floor monotonic even when native numeric ids are reused.
             mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
+            musicFactsRevision.update { it+1L }
+            musicGrants.value = emptySet()
             revokedMediaChats.value = emptySet()
             allowedChats.value = emptyMap()
             issuedMedia.value = emptySet()
@@ -615,6 +883,7 @@ class TdGateway internal constructor(
         resetAccountMedia(identityChanged = false)
         documentOwner.value = null
         lastSelfUserId = null
+        retireMusicAuthority()
         _connectionState.value = TdConnectionStatus.Unknown
         archiveLock.withLock {
             archiveRevision++
@@ -868,6 +1137,7 @@ class TdGateway internal constructor(
     }
 
     private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
+        val musicProbe = identityProbeVersion.value.takeIf { identityVerified.value && _authorizationState.value is AuthorizationStateReady }
         val generation = mediaAccountRevision.value
         if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
@@ -899,7 +1169,7 @@ class TdGateway internal constructor(
         val nativeChat = loadMediaChat(chat, generation)
         if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
-        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation) }.asReversed()
+        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe) }.asReversed()
         val snapshots = currentRows.map { it.toGhostSnapshot() }
         val visibleRows = archiveLock.withLock {
             if (!currentMediaAccount(generation)) return@withLock emptyList()
@@ -947,6 +1217,7 @@ class TdGateway internal constructor(
     }
 
     override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
+        val musicProbe = identityProbeVersion.value.takeIf { identityVerified.value && _authorizationState.value is AuthorizationStateReady }
         val generation = mediaAccountRevision.value
         if (!currentMediaAccount(generation)) return null
         val requestedAt = mediaRevision.value
@@ -955,10 +1226,10 @@ class TdGateway internal constructor(
         catch (_: Exception) { return null }
         if (message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
         val nativeChat = loadMediaChat(chat, generation)
-        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation)
+        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe)
     }
 
-    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long): TextRow? {
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?): TextRow? {
         if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
@@ -972,7 +1243,8 @@ class TdGateway internal constructor(
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
         val revision = effectiveRevision(chat, message.id)
         val media = message.mediaSummary(allowed && !isDeletedMessage(chat, message.id) && revision <= requestedAt)?.let { summary ->
-            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision), generation)
+            fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision,
+                musicProbe = musicProbe?.takeIf { ref.kind == ChatMediaKind.Audio && it == identityProbeVersion.value && currentMediaAccount(generation) }), generation)
             summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
         }
         if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
@@ -1180,7 +1452,7 @@ class TdGateway internal constructor(
         else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
 
     override suspend fun shutdown() {
-        shuttingDown = true
+        identityLock.withLock { shuttingDown = true; retireMusicAuthority() }
         try {
             runCatchingExceptCancellation { td.close() }
         } finally {
@@ -1191,6 +1463,7 @@ class TdGateway internal constructor(
 
     override fun close() {
         shuttingDown = true
+        retireMusicAuthority()
         val client = td
         lifetime.cancel()
         shutdownScope.launch { runCatchingExceptCancellation { client.close() } }

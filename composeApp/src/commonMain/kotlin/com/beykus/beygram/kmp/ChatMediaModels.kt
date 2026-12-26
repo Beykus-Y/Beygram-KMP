@@ -16,6 +16,7 @@ data class ChatMediaRef(
     val canDownload: Boolean = false,
     val messageId: Long? = null,
     val revision: Long = 0,
+    val musicProbe: Long? = null,
 ) {
     internal val byteLimit: Int get() = when (kind) {
         ChatMediaKind.Avatar, ChatMediaKind.Thumbnail -> 2 * 1024 * 1024

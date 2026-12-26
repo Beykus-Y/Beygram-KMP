@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
@@ -106,6 +107,19 @@ internal fun Telegram.observeHistory(chat: Long): Flow<List<TextRow>> = channelF
     val refresh = Channel<Unit>(Channel.CONFLATED)
     launch(start = CoroutineStart.UNDISPATCHED) {
         changedChats.filter { it == chat }.collect { refresh.trySend(Unit) }
+    }
+    // Only the live observer refreshes stale audio capabilities after a verified
+    // same-account Ready probe; do not re-open old chat IDs after an identity change.
+    val music = (this@observeHistory as? TdGateway)?.telegramMusicGateway?.takeIf { it.supported }
+    if (music != null) {
+        val initial = music.currentIdentity()
+        val epoch = this@observeHistory.authEpoch.value
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            music.identity.filterNotNull().collect { fresh ->
+                if (fresh != initial && fresh.epoch == epoch && (initial == null || fresh.owner == initial.owner))
+                    refresh.trySend(Unit)
+            }
+        }
     }
     refresh.trySend(Unit)
     for (request in refresh) send(history(chat))
