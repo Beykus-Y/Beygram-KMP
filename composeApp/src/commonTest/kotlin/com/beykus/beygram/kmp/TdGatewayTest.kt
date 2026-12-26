@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.ghost.GhostModeConfig
+import com.beykus.beygram.kmp.ghost.GhostModeController
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.TdLogMessageHandler
 import io.xbot.tdlib.TdLibUnavailableException
@@ -132,7 +134,7 @@ internal class ScriptedTd(
                     put("@type","messages")
                     put("messages",buildJsonArray { if (7L !in deletedIds) add(message(outbox.value)) })
                 }
-                "sendMessage" -> if (fullLogin) {
+                "sendMessage" -> if (fullLogin && !queueSends) {
                     val input = json.getValue("input_message_content").jsonObject
                     if (input.getValue("@type").jsonPrimitive.content != "inputMessageDocument") {
                         message(null).forEach { (name,value) -> put(name,value) }
@@ -306,22 +308,38 @@ class TdGatewayTest {
 
     private fun verifyOutbox(result: TextStatus, finalId: Long) = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
-            val native = ScriptedTd(queueSends = true)
-            val gateway = TdGateway("fixture-only",native)
+            val native = ScriptedTd(queueSends = true, fullLogin = true)
+            val gateway = TdGateway("fixture-outbox", native, GhostModeController(GhostModeConfig.Normal))
             val exactText = "  line one\n    line two  "
             val snapshots = Channel<List<TextRow>>(Channel.UNLIMITED)
             try {
                 suspend fun nextSnapshot(label: String) =
                     withTimeoutOrNull(4_000) { snapshots.receive() } ?: fail("No history snapshot after $label")
-                gateway.start()
+                // The native GetOption response can precede its asynchronous
+                // WaitTdlibParameters update. Sending before login is not a
+                // valid TDLib outbox scenario: account resets can legitimately
+                // invalidate an in-flight history snapshot. Finish real auth.
+                assertEquals("1.8.71", gateway.start())
+                gateway.login.first { it == LoginStep.AppKeys }
+                gateway.configure(123, "fake-app-key")
+                gateway.login.first { it == LoginStep.Phone }
+                gateway.authenticate(LoginStep.Phone, "+10000000000")
+                gateway.login.first { it == LoginStep.Code }
+                gateway.authenticate(LoginStep.Code, "12345")
+                gateway.login.first { it == LoginStep.Ready }
                 gateway.open(42)
                 val observing = launch { gateway.observeHistory(42).collect { snapshots.send(it) } }
                 try {
-                    assertEquals(listOf(TextRow(7,"fixture",false)), nextSnapshot("initial load"))
+                    assertEquals(listOf(TextRow(7,"fixture",false)), nextSnapshot("initial load"),
+                        "Initial history after authorization")
                     gateway.send(42,exactText)
-                    assertEquals(listOf(TextRow(21,exactText,true,TextStatus.Pending)),nextSnapshot("TDLib enqueue"))
+                    assertEquals(listOf(TextRow(21,exactText,true,TextStatus.Pending)),nextSnapshot("TDLib enqueue"),
+                        "Pending message must retain the local id and exact text before server confirmation")
                     native.resolveQueuedSend(result)
-                    assertEquals(listOf(TextRow(finalId,exactText,true,result)),nextSnapshot("TDLib $result update"))
+                    assertEquals(listOf(TextRow(finalId,exactText,true,result)),nextSnapshot("TDLib $result update"),
+                        "Terminal update must replace the local id/status with the exact server result")
+                    assertEquals(1, native.requests.count { it["@type"]?.jsonPrimitive?.content == "sendMessage" },
+                        "Refreshing after server confirmation must not resend")
                 } finally {
                     observing.cancelAndJoin()
                     gateway.leave(42)
