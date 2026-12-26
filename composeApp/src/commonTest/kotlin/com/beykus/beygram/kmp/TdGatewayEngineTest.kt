@@ -206,7 +206,7 @@ class TdGatewayEngineTest {
             val gateway = TdGateway("fixture-engine-qr", fixture, GhostModeController())
             try {
                 loginEngineGatewayToReady(gateway)
-                fixture.emitAuth("authorizationStateWaitOtherDeviceConfirmation")
+                fixture.emitAuth("authorizationStateWaitEmailAddress")
                 gateway.login.first { it == LoginStep.Unsupported }
                 fixture.awaitRequest("logOut")
                 awaitCondition(label = "close fallback") { fixture.closeRequests.isNotEmpty() }
