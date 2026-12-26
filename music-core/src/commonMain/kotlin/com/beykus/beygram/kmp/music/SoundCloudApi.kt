@@ -39,6 +39,8 @@ private val CLIENT_ID_REGEX = Regex(
     "\"hydratable\"\\s*:\\s*\"apiClient\"\\s*,\\s*\"data\"\\s*:\\s*\\{\\s*\"id\"\\s*:\\s*\"([^\"]+)\"",
 )
 private val NUMERIC_ID = Regex("[0-9]{1,20}")
+private val SYSTEM_PLAYLIST_URN = Regex("soundcloud:system-playlists:[A-Za-z0-9:_-]{1,160}")
+private data class PlaylistTrackEntry(val id: String, val track: SoundCloudTrack?)
 
 data class SoundCloudTrack(
     /** Numeric SoundCloud track id. */
@@ -211,53 +213,45 @@ class SoundCloudClient(
         }
     }
 
-    /** Full playlist (`/playlists/{id}`) with defensive hydration of reference-only track entries. */
+    /** Full playlist or system playlist, with authored positions preserved while hydrating stubs. */
     suspend fun playlist(playlistId: String): Lookup<SoundCloudPlaylist> {
-        val id = numericPlaylistId(playlistId) ?: return Lookup.Invalid(null)
-        val response = apiRead("/playlists/$id", emptyMap())
-        val json = when (response) {
-            is Lookup.Found -> response.value
+        val system = SYSTEM_PLAYLIST_URN.matches(playlistId)
+        val route = if (system) "/system-playlists/$playlistId" else {
+            val id = numericPlaylistId(playlistId) ?: return Lookup.Invalid(null)
+            "/playlists/$id"
+        }
+        val root = when (val response = apiRead(route, emptyMap())) {
+            is Lookup.Found -> response.value as? JsonObject ?: return Lookup.Invalid(null)
             is Lookup.Missing -> return response
             is Lookup.Unauthorized -> return response
             is Lookup.Retry -> return response
             is Lookup.Invalid -> return response
         }
-        val root = json as? JsonObject ?: return Lookup.Invalid(null)
-        val tracksArray = root.arrayOrNull("tracks") ?: JsonArray(emptyList())
-        val parsed = ArrayList<SoundCloudTrack?>(tracksArray.size)
-        val missingIds = LinkedHashSet<String>()
-        for (entry in tracksArray) {
+        return hydratePlaylist(root, system)
+    }
+
+    private suspend fun hydratePlaylist(root: JsonObject, system: Boolean): Lookup<SoundCloudPlaylist> {
+        val base = parsePlaylist(root, includeTracks = false, system = system) ?: return Lookup.Invalid(null)
+        // Each authored position may contain a full track, a numeric id or a nested track stub.
+        val entries = root.arrayOrNull("tracks").orEmpty().mapNotNull { entry ->
             val obj = entry as? JsonObject
-            val parsedTrack = obj?.let(::parseTrack)
-            if (parsedTrack != null) {
-                parsed.add(parsedTrack)
-            } else {
-                parsed.add(null)
-                extractTrackId(entry)?.let(missingIds::add)
-            }
+            val candidate = obj?.objOrNull("track") ?: obj
+            val inline = parseTrack(candidate)
+            val id = inline?.id ?: candidate?.let(::extractTrackId) ?: extractTrackId(entry)
+            id?.takeIf { value -> value.any { it != '0' } }?.let { PlaylistTrackEntry(it, inline) }
         }
-        if (missingIds.isNotEmpty()) {
-            val fetched = when (val hydrated = fetchTracksByIds(missingIds.toList())) {
-                is Lookup.Found -> hydrated.value
-                is Lookup.Missing -> return hydrated
-                is Lookup.Unauthorized -> return hydrated
-                is Lookup.Retry -> return hydrated
-                is Lookup.Invalid -> return hydrated
-            }
-            val iterator = parsed.listIterator()
-            while (iterator.hasNext()) {
-                if (iterator.next() == null) {
-                    val originalIndex = iterator.previousIndex()
-                    val raw = tracksArray[originalIndex]
-                    val idFromRaw = extractTrackId(raw)
-                    val replacement = idFromRaw?.let(fetched::get)
-                    if (replacement != null) iterator.set(replacement)
-                }
-            }
+        val inline = entries.mapNotNull { it.track }.associateBy { it.id }
+        val missing = entries.map { it.id }.distinct().filterNot(inline::containsKey)
+        val fetched = when (val result = fetchTracksByIds(missing)) {
+            is Lookup.Found -> result.value
+            is Lookup.Missing -> return result
+            is Lookup.Unauthorized -> return result
+            is Lookup.Retry -> return result
+            is Lookup.Invalid -> return result
         }
-        val tracks = parsed.filterNotNull().filter { it.playable }
-        val base = parsePlaylist(root, includeTracks = false) ?: return Lookup.Invalid(null)
-        return Lookup.Found(base.copy(tracks = tracks))
+        val ordered = entries.mapNotNull { it.track ?: inline[it.id] ?: fetched[it.id] }
+            .filter { it.playable }.distinctBy { it.id }
+        return Lookup.Found(base.copy(tracks = ordered))
     }
 
     /** Resolves a SoundCloud URL through `/resolve?url=`. */
@@ -274,10 +268,19 @@ class SoundCloudClient(
         val root = json as? JsonObject ?: return Lookup.Invalid(null)
         return when (root.textOrNull("kind")?.lowercase()) {
             "track" -> parseTrack(root)?.let { Lookup.Found(SoundCloudResolved.Track(it)) } ?: Lookup.Invalid(null)
-            "playlist" -> parsePlaylist(root, includeTracks = true)
-                ?.let { Lookup.Found(SoundCloudResolved.Playlist(it)) } ?: Lookup.Invalid(null)
-            "system-playlist" -> parsePlaylist(root, includeTracks = true, system = true)
-                ?.let { Lookup.Found(SoundCloudResolved.SystemPlaylist(it)) } ?: Lookup.Invalid(null)
+            "playlist", "system-playlist" -> {
+                val system = root.textOrNull("kind")?.lowercase() == "system-playlist"
+                when (val hydrated = hydratePlaylist(root, system)) {
+                    is Lookup.Found -> Lookup.Found(
+                        if (system) SoundCloudResolved.SystemPlaylist(hydrated.value)
+                        else SoundCloudResolved.Playlist(hydrated.value),
+                    )
+                    is Lookup.Missing -> hydrated
+                    is Lookup.Unauthorized -> hydrated
+                    is Lookup.Retry -> hydrated
+                    is Lookup.Invalid -> hydrated
+                }
+            }
             "user" -> parseUser(root)?.let { Lookup.Found(SoundCloudResolved.User(it)) } ?: Lookup.Invalid(null)
             else -> Lookup.Missing
         }
@@ -469,9 +472,11 @@ class SoundCloudClient(
                 is JsonObject -> json.arrayOrNull("collection") ?: return Lookup.Invalid(null)
                 else -> return Lookup.Invalid(null)
             }
+            val requested = chunk.toSet()
             for (entry in array) {
-                val track = parseTrack(entry as? JsonObject) ?: continue
-                result[track.id] = track
+                val obj = entry as? JsonObject ?: continue
+                val track = parseTrack(obj.objOrNull("track") ?: obj) ?: continue
+                if (track.id in requested) result[track.id] = track
             }
         }
         return Lookup.Found(result)
@@ -575,8 +580,9 @@ private fun parseTrack(obj: JsonObject?): SoundCloudTrack? {
     val id = obj.textOrNull("id")?.let(::numericTrackId)
         ?: urn?.substringAfterLast(':')?.takeIf { NUMERIC_ID.matches(it) }
         ?: return null
-    // Playlist/system-playlist entries may be references without a title; they are hydrated later.
-    val title = obj.textOrNull("title") ?: return null
+    // A blank title is still a reference-only playlist entry, not playable metadata.
+    // Hydrate its ID rather than keeping a nameless row; reject blank batch results as well.
+    val title = obj.textOrNull("title")?.takeIf { it.isNotBlank() } ?: return null
     val user = obj.objOrNull("user")
     val publisherArtist = obj.objOrNull("publisher_metadata")?.textOrNull("artist")
     val artist = user?.textOrNull("username") ?: publisherArtist.orEmpty()

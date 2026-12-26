@@ -72,6 +72,11 @@ interface Telegram : AutoCloseable {
     suspend fun send(chat: Long, text: String)
     /** Sends a user-selected document only after a distinct explicit send action. */
     suspend fun sendDocument(chat: Long, document: LocalDocument): Unit = throw UnsupportedOperationException("Documents unavailable")
+    /** Explicit attachment owner captured when the chat draft was created. Legacy gateways retain their contract. */
+    suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) {
+        if (expectedAuthEpoch != null && authEpoch?.value != expectedAuthEpoch) throw DocumentNotQueuedException()
+        sendDocument(chat, document)
+    }
     /**
      * Ghost Mode settings hook: the live controller backed by the TDLib gateway, or null for fixtures/gateways
      * without privacy controls. Settings UI can collect [GhostModeController.state] and mutate it here.
