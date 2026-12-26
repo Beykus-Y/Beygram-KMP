@@ -4,6 +4,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
@@ -13,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -97,6 +99,56 @@ class YandexLibraryTest {
         } finally {
             transport.close()
         }
+    }
+
+    @Test fun playlistAddressesKeepOwnersDistinctAndAuthoredOrderWithoutViewerFallback() = runTest {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get,request.method)
+            assertEquals("OAuth fixture-token",request.headers[HttpHeaders.Authorization])
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/users/123/playlists/list" -> json("""{"result":[{"kind":77,"title":"Synthetic own"},{"kind":88,"title":"Explicit own","owner":{"uid":123}}]}""")
+                "/users/123/likes/playlists" -> json("""{"result":[
+                    {"playlist":{"kind":77,"title":"Synthetic followed","owner":{"uid":999}}},
+                    {"playlist":{"kind":77,"title":"Missing owner"}},
+                    {"playlist":{"kind":78,"title":"Conflicting owner","owner":{"uid":999},"uid":888}},
+                    {"playlist":{"kind":79,"title":"Malformed owner","owner":{"uid":true}}}
+                ]}""")
+                "/users/999/playlists/77" -> json("""{"result":{"kind":77,"owner":{"uid":999},"tracks":[
+                    {"track":{"id":2,"title":"Synthetic B"}},{"id":1,"title":"Synthetic A"},
+                    {"id":4,"title":"Blocked fixture","available":false},{"track":{"id":2,"title":"Synthetic B"}}
+                ]}}""")
+                "/users/123/playlists/77" -> json("""{"result":{"kind":77,"owner":{"uid":123},"tracks":[{"id":10,"title":"Synthetic own track"}]}}""")
+                "/users/999/playlists/78" -> json("""{"result":{"kind":78,"owner":{"uid":123},"tracks":[{"id":99,"title":"Wrong owner"}]}}""")
+                else -> error("Unexpected synthetic request " + request.url.encodedPath)
+            }
+        }
+        val transport = MusicTransport(engine)
+        try {
+            val api = YandexMusic(transport) { "fixture-token" }
+            val own = assertIs<Lookup.Found<List<YandexPlaylist>>>(api.playlists("123")).value
+            val follows = assertIs<Lookup.Found<List<YandexPlaylist>>>(api.likedPlaylists("123")).value
+            assertEquals(YandexPlaylistAddress("123","77"),own.first().address)
+            assertTrue(own.first().isOwn)
+            assertEquals(YandexPlaylistAddress("999","77"),follows.first().address)
+            assertFalse(follows.first().isOwn)
+            assertNotEquals(own.first().address,follows.first().address)
+            assertNull(follows[1].address)
+            assertNull(follows[2].address)
+            assertNull(follows[3].address)
+            val foreign = assertNotNull(follows.first().address)
+            val rows = assertIs<Lookup.Found<List<Track>>>(api.playlistTracks(foreign.ownerUid,foreign.kind)).value
+            assertEquals(listOf("2","1","2"),rows.map { it.id.id })
+            val mine = assertNotNull(own.first().address)
+            assertEquals(listOf("10"),assertIs<Lookup.Found<List<Track>>>(api.playlistTracks(mine.ownerUid,mine.kind)).value.map { it.id.id })
+            assertIs<Lookup.Invalid>(api.playlistTracks("999","78"))
+            val count = paths.size
+            for ((owner,kind) in listOf("" to "77",".." to "77","123" to "..","123/999" to "77")) {
+                assertIs<Lookup.Invalid>(api.playlistTracks(owner,kind))
+            }
+            assertEquals(count,paths.size,"Malformed addresses must not dispatch")
+        } finally { transport.close() }
     }
 
     @Test fun searchParsesCoversAndAlbumFallback() = runTest {
@@ -199,5 +251,42 @@ class YandexLibraryTest {
         } finally {
             transport.close()
         }
+    }
+
+    @Test fun presentMalformedPlaylistOwnersNeverFallBackToViewer() = runTest {
+        val paths = mutableListOf<String>()
+        val net = MusicTransport(MockEngine { request ->
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/users/123/playlists/list" -> json("""{"result":[
+                    {"kind":1,"title":"Omitted owner"},
+                    {"kind":2,"title":"Literal owner","owner":{"uid":"null"}},
+                    {"kind":3,"title":"Null owner","owner":null},
+                    {"kind":4,"title":"Array owner","owner":[]},
+                    {"kind":5,"title":"Missing owner UID","owner":{}},
+                    {"kind":6,"title":"Malformed flat UID","uid":null},
+                    {"kind":7,"title":"Conflicting owner","owner":{"uid":123},"uid":999},
+                    {"kind":"null","title":"Literal kind"}
+                ]}""")
+                "/users/123/playlists/2" -> json("""{"result":{"kind":2,"owner":"malformed","tracks":[{"id":99,"title":"Wrong owner"}]}}""")
+                "/users/123/playlists/3" -> json("""{"result":{"kind":3,"owner":null,"tracks":[]}}""")
+                "/users/123/playlists/4" -> json("""{"result":{"kind":4,"owner":{},"tracks":[]}}""")
+                "/users/123/playlists/5" -> json("""{"result":{"kind":5,"uid":"null","tracks":[]}}""")
+                "/users/123/playlists/6" -> json("""{"result":{"kind":"null","tracks":[]}}""")
+                else -> error("Unexpected synthetic request")
+            }
+        })
+        try {
+            val api = YandexMusic(net) { "fixture-token" }
+            val rows = assertIs<Lookup.Found<List<YandexPlaylist>>>(api.playlists("123")).value
+            assertEquals(7,rows.size)
+            assertEquals(YandexPlaylistAddress("123","1"),rows.first().address)
+            assertTrue(rows.drop(1).all { it.address == null })
+            for (kind in 2..6) assertIs<Lookup.Invalid>(api.playlistTracks("123",kind.toString()))
+            val count = paths.size
+            for ((owner,kind) in listOf("null" to "1","123" to "null","NULL" to "1"))
+                assertIs<Lookup.Invalid>(api.playlistTracks(owner,kind))
+            assertEquals(count,paths.size)
+        } finally { net.close() }
     }
 }

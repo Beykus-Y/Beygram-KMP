@@ -9,6 +9,11 @@ import com.beykus.beygram.kmp.music.YandexTokens
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -144,6 +149,112 @@ class YandexMusicControllerTest {
         assertEquals(generationBefore + 1, controller.signInGeneration)
     }
 
+    @Test fun delayedCatalog401NeverRetriesOldPlaylistWithReplacementOAuth() = runTest {
+        withContext(Dispatchers.Default) {
+            coroutineScope {
+                val started = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val requests = mutableListOf<Pair<String,String?>>()
+                val engine = MockEngine { request ->
+                    val path = request.url.encodedPath
+                    val token = request.headers[HttpHeaders.Authorization]
+                    requests += path to token
+                    if (path == "/users/999/playlists/77" && token == "OAuth old-access") {
+                        started.complete(Unit)
+                        release.await()
+                        respond("{}",HttpStatusCode.Unauthorized)
+                    } else if (path == "/users/555/playlists/77" && token == "OAuth replacement") {
+                        respond("""{"result":{"tracks":[]}}""",HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+                    } else error("Unexpected synthetic catalog path or session")
+                }
+                val net = MusicTransport(engine)
+                try {
+                    val auth = FakeAuth()
+                    val controller = YandexMusicController(net,config,MemoryTokensStore(initial),this,auth)
+                    val old = controller.signInGeneration
+                    val pending = async { controller.authorizedCatalogRead(old) { it.playlistTracks("999","77") } }
+                    started.await()
+                    controller.updateTokens(YandexTokens("replacement",refreshToken="fixture-replacement"),newSignIn=true)
+                    release.complete(Unit)
+                    assertEquals(Lookup.Unauthorized,pending.await())
+                    assertEquals(0,auth.refreshCalls)
+                    assertEquals(listOf("/users/999/playlists/77" to "OAuth old-access"),requests)
+                    assertEquals(Lookup.Unauthorized,controller.authorizedCatalogRead(old) { it.playlistTracks("999","77") })
+                    assertTrue(controller.authorizedCatalogRead(controller.signInGeneration) { it.playlistTracks("555","77") } is Lookup.Found)
+                    assertEquals(2,requests.size)
+                } finally { net.close() }
+            }
+        }
+    }
+
+    @Test fun refreshedCatalogTokenMustProveSameViewerBeforePlaylistRetry() = runTest {
+        for (afterUid in listOf("123","555")) {
+            val requests = mutableListOf<Pair<String,String?>>()
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val token = request.headers[HttpHeaders.Authorization]
+                requests += path to token
+                when {
+                    path == "/account/status" -> {
+                        val uid = if (token == "OAuth old-access") "123" else afterUid
+                        respond("""{"result":{"account":{"uid":$uid,"displayName":"Fixture"},"plus":{"has_plus":true}}}""",
+                            HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+                    }
+                    path == "/users/999/playlists/77" && token == "OAuth old-access" ->
+                        respond("{}",HttpStatusCode.Unauthorized)
+                    path == "/users/999/playlists/77" && token == "OAuth new-access" && afterUid == "123" ->
+                        respond("""{"result":{"tracks":[]}}""",HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+                    else -> error("Unexpected synthetic request")
+                }
+            }
+            val net = MusicTransport(engine)
+            try {
+                val auth = FakeAuth().apply { refreshResult = Lookup.Found(YandexTokens("new-access",refreshToken="fixture-new")) }
+                val controller = YandexMusicController(net,config,MemoryTokensStore(initial),backgroundScope,auth)
+                val generation = controller.signInGeneration
+                assertTrue(controller.catalogAccountStatus(generation) { true } is Lookup.Found)
+                val result = controller.authorizedCatalogRead(generation,expectedUid="123") {
+                    it.playlistTracks("999","77")
+                }
+                val expected = listOf("/account/status" to "OAuth old-access",
+                    "/users/999/playlists/77" to "OAuth old-access","/account/status" to "OAuth new-access")
+                if (afterUid == "123") {
+                    assertTrue(result is Lookup.Found)
+                    assertEquals(expected + ("/users/999/playlists/77" to "OAuth new-access"),requests)
+                } else {
+                    assertEquals(Lookup.Unauthorized,result)
+                    assertNull(controller.tokens,"A contradictory positive identity revokes the old workspace")
+                    assertEquals(Lookup.Unauthorized,controller.authorizedCatalogRead(generation,expectedUid="123") { it.playlistTracks("999","77") })
+                    assertEquals(expected,requests,"Mismatched refreshed viewer must never fetch the playlist")
+                }
+                assertEquals(1,auth.refreshCalls)
+                assertEquals(generation + if (afterUid == "123") 0 else 1,controller.signInGeneration)
+            } finally { net.close() }
+        }
+    }
+
+    @Test fun lateRefreshCannotReviveLogoutOrClobberNewSignIn() = runTest {
+        for (replacement in listOf<YandexTokens?>(null,YandexTokens("replacement",refreshToken="fixture-replacement"))) {
+            val store = MemoryTokensStore(initial)
+            val auth = FakeAuth().apply {
+                gate = CompletableDeferred()
+                refreshResult = Lookup.Found(YandexTokens("late-refresh",refreshToken="late"))
+            }
+            val net = transport()
+            try {
+                val controller = YandexMusicController(net,config,store,backgroundScope,auth)
+                val old = async { controller.refreshSession("old-access") }
+                runCurrent()
+                assertEquals(1,auth.refreshCalls)
+                if (replacement == null) controller.logout() else controller.updateTokens(replacement,newSignIn=true)
+                auth.gate!!.complete(Unit)
+                assertFalse(old.await())
+                assertEquals(replacement,controller.tokens)
+                assertEquals(replacement,store.stored)
+            } finally { net.close() }
+        }
+    }
+
     @Test fun tokenRefreshDoesNotIncrementSignInGeneration() = runTest {
         val store = MemoryTokensStore(initial)
         val auth = FakeAuth().apply {
@@ -154,5 +265,85 @@ class YandexMusicControllerTest {
         assertTrue(controller.refreshSession("old-access"))
         // Silent refresh must not reset openPage / wave UI keyed on signInGeneration.
         assertEquals(generation, controller.signInGeneration)
+    }
+
+    @Test fun delayedCollectionLikeAndResolveCannotCommitAfterReplacement() = runTest {
+        for (like in listOf(true,false)) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val requests = mutableListOf<String>()
+            val net = MusicTransport(MockEngine { request ->
+                val path = request.url.encodedPath
+                requests += path
+                assertEquals("OAuth old-access",request.headers[HttpHeaders.Authorization])
+                when {
+                    path == "/account/status" -> respond(
+                        """{"result":{"account":{"uid":123,"displayName":"Fixture"},"plus":{"has_plus":true}}}""",
+                        HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+                    like && path == "/users/123/likes/tracks/add-multiple" -> {
+                        entered.complete(Unit); release.await(); respond("{}",HttpStatusCode.OK)
+                    }
+                    !like && path == "/tracks/10/download-info" -> {
+                        entered.complete(Unit); release.await(); respond("""{"result":[{"codec":"mp3","bitrateInKbps":192,"direct":true,"url":"https://storage.music.yandex.net/fixture.mp3"}]}""",HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+                    }
+                    else -> error("Unexpected synthetic request")
+                }
+            })
+            try {
+                val controller = YandexMusicController(net,config,MemoryTokensStore(initial),backgroundScope,FakeAuth())
+                val generation = controller.signInGeneration
+                assertTrue(controller.catalogAccountStatus(generation) { true } is Lookup.Found)
+                var commits = 0
+                val result = async {
+                    if (like) controller.authorizedCatalogRead(generation,expectedUid="123",onFound={ commits++ }) {
+                        it.setLiked("123","10",true)
+                    } else controller.authorizedCatalogRead(generation,expectedUid="123",onFound={ commits++ }) {
+                        it.resolve(com.beykus.beygram.kmp.music.TrackId(com.beykus.beygram.kmp.music.Provider.YANDEX,"10"))
+                    }
+                }
+                entered.await()
+                controller.updateTokens(YandexTokens("replacement"),newSignIn=true)
+                release.complete(Unit)
+                assertEquals(Lookup.Unauthorized,result.await())
+                assertEquals(0,commits)
+                assertEquals(2,requests.size)
+                assertEquals(Lookup.Unauthorized,controller.authorizedCatalogRead(generation,expectedUid="123",onFound={ commits++ }) {
+                    Lookup.Found(Unit)
+                })
+                assertEquals(0,commits)
+            } finally { release.complete(Unit); net.close() }
+        }
+    }
+
+    @Test fun closedCollectionTicketCannotCommitAnOtherwiseSuccessfulLike() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val net = MusicTransport(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/account/status" -> respond("""{"result":{"account":{"uid":123,"displayName":"Fixture"}}}""",
+                    HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
+                "/users/123/likes/tracks/add-multiple" -> {
+                    entered.complete(Unit); release.await(); respond("{}",HttpStatusCode.OK)
+                }
+                else -> error("Unexpected synthetic request")
+            }
+        })
+        try {
+            val controller = YandexMusicController(net,config,MemoryTokensStore(initial),backgroundScope,FakeAuth())
+            val generation = controller.signInGeneration
+            assertTrue(controller.catalogAccountStatus(generation) { true } is Lookup.Found)
+            var wanted = true
+            var committed = false
+            val call = async {
+                controller.authorizedCatalogRead(generation,{ wanted },"123",onFound={ committed=true }) {
+                    it.setLiked("123","10",true)
+                }
+            }
+            entered.await()
+            wanted = false
+            release.complete(Unit)
+            assertEquals(Lookup.Unauthorized,call.await())
+            assertFalse(committed)
+        } finally { release.complete(Unit); net.close() }
     }
 }
