@@ -1,6 +1,8 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.*
 import androidx.compose.runtime.*
@@ -145,6 +147,8 @@ private fun TelegramSurface(
     onOpenProfile: () -> Unit = {},
 ) {
     var nativeVersion by remember { mutableStateOf("") }
+    val qrState by (gateway.qrLogin?.collectAsState() ?: remember { mutableStateOf<QrLoginState>(QrLoginState.None) })
+    val qrVisible = login == LoginStep.Qr || qrState != QrLoginState.None
     var selected by remember { mutableStateOf<ChatRow?>(null) }
     var rows by remember { mutableStateOf(emptyList<ChatRow>()) }
     var messages by remember { mutableStateOf(emptyList<TextRow>()) }
@@ -790,6 +794,7 @@ private fun TelegramSurface(
                     .align(androidx.compose.ui.Alignment.Center)
                     .widthIn(max = 440.dp)
                     .fillMaxWidth()
+                    .then(if (qrVisible) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(16.dp)
                     .then(
                         if (loginGeometry.panelGap > 0.dp) androidx.compose.ui.Modifier.workspaceSurface(loginShape, loginPalette.panel, elevated = loginGeometry.glass)
@@ -812,6 +817,7 @@ private fun TelegramSurface(
                     val label = when (login) {
                         LoginStep.AppKeys -> "Telegram API ID"
                         LoginStep.Phone -> "Номер телефона с кодом страны"
+                        LoginStep.Qr -> "Вход по QR-коду"
                         LoginStep.Code -> "Код входа"
                         LoginStep.Password -> "Пароль двухэтапной аутентификации"
                         LoginStep.Loading -> "Запуск TDLib"
@@ -820,7 +826,10 @@ private fun TelegramSurface(
                     }
                     val preparing = login == LoginStep.AppKeys && appIdentity != null &&
                         (!triedIdentity || applyingIdentity)
-                    if (preparing) Text("Подготовка входа в Telegram")
+                    if (qrVisible) {
+                        QrLoginPanel(qrState, busy, onRetry = { operation { gateway.requestQrLogin() } },
+                            onCancel = { operation { gateway.cancelQrLogin() } })
+                    } else if (preparing) Text("Подготовка входа в Telegram")
                     else if (login in setOf(LoginStep.AppKeys, LoginStep.Phone, LoginStep.Code, LoginStep.Password)) {
                         OutlinedTextField(field, { field = it }, label = { Text(label) }, singleLine = true,
                             shape = fieldShape,
@@ -836,6 +845,12 @@ private fun TelegramSurface(
                             modifier = Modifier.testTag("loginSubmit"),
                             onClick = { operation { if (login == LoginStep.AppKeys) gateway.configure(field.toInt(), hash)
                                 else gateway.authenticate(login, field) } }) { Text("Продолжить") }
+                        if (login == LoginStep.Phone && gateway.qrLogin != null && supportsLoginQrRendering) {
+                            TextButton(enabled = !busy, modifier = Modifier.testTag("loginQrStart"),
+                                onClick = { operation { gateway.requestQrLogin() } }) {
+                                Text("Войти по QR-коду")
+                            }
+                        }
                     } else Text(label)
                 }
                 val proxyGateway = tdGateway

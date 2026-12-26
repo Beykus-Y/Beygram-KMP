@@ -206,7 +206,7 @@ class TdGatewayEngineTest {
             val gateway = TdGateway("fixture-engine-qr", fixture, GhostModeController())
             try {
                 loginEngineGatewayToReady(gateway)
-                fixture.emitAuth("authorizationStateWaitOtherDeviceConfirmation")
+                fixture.emitAuth("authorizationStateWaitEmailAddress")
                 gateway.login.first { it == LoginStep.Unsupported }
                 fixture.awaitRequest("logOut")
                 awaitCondition(label = "close fallback") { fixture.closeRequests.isNotEmpty() }
@@ -217,6 +217,37 @@ class TdGatewayEngineTest {
                     }
                 }
                 gateway.login.first { it == LoginStep.AppKeys }
+            } finally {
+                gateway.shutdown()
+                fixture.finish()
+            }
+        } }
+    }
+
+    @Test fun unsupportedResetRejectedAfterReadyDoesNotCloseNewlyAuthorizedSession() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fixture = EngineTdFixture().apply { deferLogOut = true }
+            val gateway = TdGateway("fixture-engine-unsupported-ready-race", fixture, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val clientId = fixture.currentClientId
+                fixture.emitAuth("authorizationStateWaitEmailAddress")
+                gateway.login.first { it == LoginStep.Unsupported }
+                awaitCondition { fixture.deferredLogOut != null }
+                fixture.emitAuth("authorizationStateReady", clientId)
+                gateway.login.first { it == LoginStep.Ready }
+                fixture.completeLogOut(fail = true)
+                // A new ordinary phone/code flow may start in the same client.
+                // The old rejected LogOut must not force-close that authorized session.
+                fixture.emitAuth("authorizationStateWaitPhoneNumber", clientId)
+                gateway.login.first { it == LoginStep.Phone }
+                gateway.authenticate(LoginStep.Phone, "+10000000000")
+                gateway.login.first { it == LoginStep.Code }
+                gateway.authenticate(LoginStep.Code, "12345")
+                gateway.login.first { it == LoginStep.Ready }
+                assertEquals(clientId, fixture.currentClientId)
+                assertEquals(1, fixture.requestsOf("logOut").size)
+                assertTrue(fixture.requestsOf("close").isEmpty())
             } finally {
                 gateway.shutdown()
                 fixture.finish()

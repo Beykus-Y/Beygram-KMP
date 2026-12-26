@@ -4,12 +4,16 @@ on:
     paths:
       - 'iosApp/**'
       - '**/src/iosMain/**'
+      - '**/src/iosSimulatorArm64Main/**'
+      - 'composeApp/build.gradle.kts'
       - '.github/workflows/ios-ipa.yml'
   push:
     branches: [main]
     paths:
       - 'iosApp/**'
       - '**/src/iosMain/**'
+      - '**/src/iosSimulatorArm64Main/**'
+      - 'composeApp/build.gradle.kts'
       - '.github/workflows/ios-ipa.yml'
   workflow_dispatch:
 permissions:
@@ -48,9 +52,20 @@ jobs:
           xcrun --sdk ${{ matrix.sdk }} --show-sdk-version
       - name: Link Compose and TDLib for this platform
         run: |
-          bash gradlew :composeApp:link${{ matrix.config }}Framework${{ matrix.target }} --stacktrace
+          fixture_args=()
+          if [[ '${{ matrix.sdk }}' == 'iphonesimulator' ]]; then fixture_args+=(-PbeygramSimulatorUiTestFixture=true); fi
+          bash gradlew :composeApp:link${{ matrix.config }}Framework${{ matrix.target }} "${fixture_args[@]}" --stacktrace
           folder="$PWD/composeApp/build/bin/${{ matrix.targetDir }}/$(echo '${{ matrix.config }}' | tr '[:upper:]' '[:lower:]')Framework"
           test -s "$folder/BeyGramKmp.framework/BeyGramKmp"
+          header="$folder/BeyGramKmp.framework/Headers/BeyGramKmp.h"
+          if [[ '${{ matrix.sdk }}' == 'iphonesimulator' ]]; then
+            grep -q 'createBeyGramSimulatorWorkspaceFixture' "$header"
+            grep -q 'BeyGramSimulatorFixtureViewController' "$header"
+          else
+            if grep -Eq 'SimulatorWorkspaceFixture|BeyGramSimulatorFixtureViewController' "$header"; then
+              echo "Simulator fixture exported by device framework" >&2; exit 1
+            fi
+          fi
           printf 'KMP_FRAMEWORK_DIR=%s\n' "$folder" >> "$GITHUB_ENV"
       - name: Build unsigned device host
         if: matrix.sdk == 'iphoneos'
@@ -79,6 +94,7 @@ jobs:
           xcodebuild -project iosApp/BeyGram.xcodeproj -scheme BeyGram -configuration Debug \
             -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/sim-build" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/BeyGramOffline.xcresult" "KMP_FRAMEWORK_DIR=$KMP_FRAMEWORK_DIR" \
+            BEYGRAM_SIM_UI_TEST_SWIFT_CONDITIONS=BEYGRAM_UI_TEST_FIXTURE \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO test
       - name: Preserve simulator test summary and full-screen evidence
         if: always() && matrix.sdk == 'iphonesimulator'
