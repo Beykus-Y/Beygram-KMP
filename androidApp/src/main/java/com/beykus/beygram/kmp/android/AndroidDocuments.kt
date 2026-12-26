@@ -12,11 +12,11 @@ import com.beykus.beygram.kmp.DocumentChooser
 import com.beykus.beygram.kmp.DocumentError
 import com.beykus.beygram.kmp.DocumentSelectionException
 import com.beykus.beygram.kmp.LocalDocument
+import com.beykus.beygram.kmp.MAX_PENDING_DOCUMENTS
 import com.beykus.beygram.kmp.TdGateway
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,30 +25,52 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-private class Choice { var current: CompletableDeferred<Uri?>? = null }
+private class Choice { var current: CompletableDeferred<List<Uri>>? = null }
 
 @Composable
 internal fun rememberDocuments(context: Context): DocumentChooser {
     val appContext = remember(context) { context.applicationContext }
     val choice = remember { Choice() }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val request = choice.current
         choice.current = null
-        request?.complete(uri)
+        request?.complete(uris)
     }
     return remember(launcher, appContext) {
-        DocumentChooser {
-            check(choice.current == null) { "Выбор документа уже открыт" }
-            val request = CompletableDeferred<Uri?>()
-            choice.current = request
-            try { launcher.launch(arrayOf("*/*")) }
-            catch (e: Exception) { choice.current = null; throw e }
-            val uri = request.await() ?: return@DocumentChooser null
-            var staged: LocalDocument? = null
-            try { stageDocument(appContext, uri) { staged = it } }
-            catch (e: CancellationException) {
-                staged?.discardUnsubmittedCopy()
-                throw e
+        object : DocumentChooser {
+            override suspend fun choose(): LocalDocument? = chooseMany().let { selected ->
+                if (selected.size > 1) {
+                    selected.forEach { it.discardUnsubmittedCopy() }
+                    throw DocumentSelectionException(DocumentError.TooMany)
+                }
+                selected.singleOrNull()
+            }
+
+            override suspend fun chooseMany(): List<LocalDocument> {
+                check(choice.current == null) { "Выбор документа уже открыт" }
+                val request = CompletableDeferred<List<Uri>>()
+                choice.current = request
+                try { launcher.launch(arrayOf("*/*")) }
+                catch (e: Exception) { choice.current = null; throw e }
+                // A cancelled owner leaves this request reserved until Android delivers its
+                // result; it can never be mistaken for the next chat's chooser result.
+                val uris = request.await().distinct()
+                if (uris.size > MAX_PENDING_DOCUMENTS) throw DocumentSelectionException(DocumentError.TooMany)
+                val staged = mutableListOf<LocalDocument>()
+                try {
+                    // Preserve Android's returned URI order, and transfer ownership only after
+                    // the entire batch has been safely staged. The callback also covers prompt
+                    // cancellation at the IO→UI dispatcher boundary.
+                    for (uri in uris) {
+                        currentCoroutineContext().ensureActive()
+                        stageDocument(appContext, uri) { staged += it }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    return staged.toList()
+                } catch (e: Exception) {
+                    staged.forEach { runCatching { it.discardUnsubmittedCopy() } }
+                    throw e
+                }
             }
         }
     }

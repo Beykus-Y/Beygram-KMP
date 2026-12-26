@@ -5,25 +5,28 @@ import kotlinx.coroutines.sync.withLock
 
 internal data class UploadKey(val chat: Long, val message: Long)
 
+/** Reserve may suspend on the registry mutex. Never treat a pre-reservation owner check as authority to dispatch. */
+internal suspend fun reserveCurrentDocumentOwner(isCurrent: () -> Boolean, reserve: suspend () -> Unit) {
+    if (!isCurrent()) throw DocumentNotQueuedException()
+    reserve()
+    if (!isCurrent()) throw DocumentNotQueuedException()
+}
+
 /** Terminal updates can arrive on TDLib's receiver before send() resumes its caller. */
 internal class DocumentUploads {
     private val lock = Mutex()
     private val pending = mutableMapOf<UploadKey, LocalDocument>()
     private val earlyTerminal = linkedSetOf<UploadKey>()
-    private val inFlightSubmissions = mutableMapOf<Long, Int>()
+    /** Unique lease: a cancelled old account submission cannot end the new account's same-chat submission. */
+    internal class Submission(val chat: Long)
+    private val inFlightSubmissions = mutableSetOf<Submission>()
 
     /** Marks a document send as in flight for [chat] so terminal updates for other messages do not pollute state. */
-    suspend fun beginSubmission(chat: Long) {
-        lock.withLock {
-            inFlightSubmissions[chat] = (inFlightSubmissions[chat] ?: 0) + 1
-        }
-    }
+    suspend fun beginSubmission(chat: Long): Submission =
+        lock.withLock { Submission(chat).also { inFlightSubmissions.add(it) } }
 
-    suspend fun endSubmission(chat: Long) {
-        lock.withLock {
-            val count = inFlightSubmissions[chat] ?: 0
-            if (count <= 1) inFlightSubmissions.remove(chat) else inFlightSubmissions[chat] = count - 1
-        }
+    suspend fun endSubmission(submission: Submission) {
+        lock.withLock { inFlightSubmissions.remove(submission) }
     }
 
     suspend fun bind(key: UploadKey, file: LocalDocument) {
@@ -46,7 +49,7 @@ internal class DocumentUploads {
     private suspend fun completeInternal(key: UploadKey, requireInFlight: Boolean) {
         val file = lock.withLock {
             pending.remove(key) ?: run {
-                if (requireInFlight && (inFlightSubmissions[key.chat] ?: 0) <= 0) return@withLock null
+                if (requireInFlight && inFlightSubmissions.none { it.chat == key.chat }) return@withLock null
                 earlyTerminal.add(key)
                 if (earlyTerminal.size > MAX_EARLY_TERMINALS) earlyTerminal.remove(earlyTerminal.first())
                 null

@@ -929,32 +929,80 @@ class TdGateway internal constructor(
         td.send(SendMessage(chatId = chat,
             inputMessageContent = InputMessageText(text = FormattedText(text = text))))
     }
-    override suspend fun sendDocument(chat: Long, document: LocalDocument) {
-        try { document.markSubmission() }
-        catch (_: Exception) { throw DocumentNotQueuedException() }
-        documents.beginSubmission(chat)
+    override suspend fun sendDocument(chat: Long, document: LocalDocument) =
+        sendDocument(chat, document, _authEpoch.value)
+
+    override suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) {
+        val client = td
+        val epoch = expectedAuthEpoch ?: _authEpoch.value
+        val generation = mediaAccountRevision.value
+        val caller = currentCoroutineContext()[Job]
+        fun current(): Boolean = client === td && _authEpoch.value == epoch && currentMediaAccount(generation) &&
+            _authorizationState.value is AuthorizationStateReady && client.authorizationState.value is AuthorizationStateReady
+        if (!current()) throw DocumentNotQueuedException()
+
+        var submission: DocumentUploads.Submission? = null
+        var dispatched = false
         try {
             withContext(NonCancellable) {
                 val queued = try {
-                    withTimeout(15_000) { td.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
-                        document = InputDocument(document = InputFileLocal(path = document.path),
-                            disableContentTypeDetection = true),
-                    ))) }
+                    withTimeout(15_000) {
+                        supervisorScope {
+                            val request = identityLock.withLock {
+                                // Registry acquisition suspends: revalidate before marking and again before native dispatch.
+                                reserveCurrentDocumentOwner({ current() && caller?.isActive != false }) {
+                                    submission = documents.beginSubmission(chat)
+                                }
+                                try { document.markSubmission() }
+                                catch (_: Exception) { throw DocumentNotQueuedException() }
+                                if (!current() || caller?.isActive == false) throw DocumentNotQueuedException()
+                                // Exact tdlib-kmp alpha05 SuspendTdClient.send synchronously invokes
+                                // TdLib.send before its first suspension (CompletableDeferred.await).
+                                // UNDISPATCHED starts that dispatch under the identity lock, then releases
+                                // the lock before awaiting the asynchronous native response.
+                                dispatched = true
+                                async(start = CoroutineStart.UNDISPATCHED) {
+                                    client.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
+                                        document = InputDocument(document = InputFileLocal(path = document.path),
+                                            disableContentTypeDetection = true),
+                                    )))
+                                }
+                            }
+                            request.await()
+                        }
+                    }
+                } catch (_: DocumentNotQueuedException) {
+                    try { document.resetSubmission() } catch (_: Exception) {}
+                    throw DocumentNotQueuedException()
                 } catch (_: TdException) {
                     try { document.resetSubmission() } catch (_: Exception) {}
                     throw DocumentNotQueuedException()
                 } catch (_: TimeoutCancellationException) {
+                    if (!dispatched) {
+                        try { document.resetSubmission() } catch (_: Exception) {}
+                        throw DocumentNotQueuedException()
+                    }
                     throw IllegalStateException("The file submission result is unknown")
                 }
                 if (queued.sendingState is MessageSendingStatePending) {
-                    try { document.recordPending(chat, queued.id) } catch (_: Exception) {}
-                    documents.bind(UploadKey(chat,queued.id),document)
+                    // A late old-account response must never register its input in a new account's
+                    // same-numbered message. Retain the attempted outbox file if ownership changed.
+                    // Do not wait indefinitely in NonCancellable if identity reconciliation has stalled.
+                    // Absence of an authoritative receipt simply retains the attempted input.
+                    withTimeoutOrNull(2_000) {
+                        identityLock.withLock {
+                            if (current()) {
+                                try { document.recordPending(chat, queued.id) } catch (_: Exception) {}
+                                documents.bind(UploadKey(chat,queued.id),document)
+                            }
+                        }
+                    }
                 } else {
                     try { document.discardUnsubmittedCopy() } catch (_: Exception) {}
                 }
             }
         } finally {
-            withContext(NonCancellable) { documents.endSubmission(chat) }
+            withContext(NonCancellable) { submission?.let { documents.endSubmission(it) } }
         }
     }
     override val ghost: GhostModeController get() = ghostController

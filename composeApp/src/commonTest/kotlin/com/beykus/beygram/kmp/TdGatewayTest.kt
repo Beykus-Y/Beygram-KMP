@@ -23,6 +23,15 @@ internal class ScriptedTd(
     private val rejectFirstDocument: Boolean = false,
 ) : TdLib {
     private var documentSubmissions = 0
+    private val holdDocument = MutableStateFlow(false)
+    private val deferredDocument = MutableStateFlow<String?>(null)
+    fun deferNextDocument() { check(holdDocument.compareAndSet(false,true)) }
+    suspend fun awaitDeferredDocument() { deferredDocument.first { it != null } }
+    fun answerDeferredDocument() {
+        val response = requireNotNull(deferredDocument.value)
+        deferredDocument.value = null
+        check(events.trySend(response).isSuccess)
+    }
     private var fixtureText = "fixture"
     private val deletedIds = mutableSetOf<Long>()
     private data class Outbox(val id: Int, val text: String, val status: TextStatus)
@@ -162,7 +171,11 @@ internal class ScriptedTd(
                 else -> put("@type","ok")
             }
         }
-        events.trySend(answer.toString())
+        if (kind == "sendMessage" &&
+            json["input_message_content"]?.jsonObject?.get("@type")?.jsonPrimitive?.content == "inputMessageDocument" &&
+            holdDocument.compareAndSet(true,false)) {
+            check(deferredDocument.compareAndSet(null,answer.toString()))
+        } else events.trySend(answer.toString())
         when (kind) {
             "getOption" -> emitAuth("authorizationStateWaitTdlibParameters")
             "setTdlibParameters" -> emitAuth("authorizationStateWaitPhoneNumber")
@@ -269,7 +282,7 @@ class TdGatewayTest {
             )
             fun sends() = fake.requests.filter { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
             try {
-                gateway.start()
+                loginDocumentFixture(gateway)
                 val rejectedSend = assertFailsWith<DocumentNotQueuedException> { gateway.sendDocument(42,file) }
                 assertFalse(rejectedSend.message.orEmpty().contains("report.pdf"))
                 assertEquals(1,rejected)
@@ -283,6 +296,85 @@ class TdGatewayTest {
                 withTimeout(4_000) { releases.receive() }
                 assertTrue(releases.tryReceive().isFailure)
                 assertEquals(2,sends().size)
+            } finally { gateway.shutdown() }
+        } }
+    }
+
+    private suspend fun loginDocumentFixture(gateway: TdGateway) {
+        assertEquals("1.8.71",gateway.start())
+        gateway.login.first { it == LoginStep.AppKeys }
+        gateway.configure(123,"fake-app-key")
+        gateway.login.first { it == LoginStep.Phone }
+        gateway.authenticate(LoginStep.Phone,"+10000000000")
+        gateway.login.first { it == LoginStep.Code }
+        gateway.authenticate(LoginStep.Code,"12345")
+        gateway.login.first { it == LoginStep.Ready }
+    }
+
+    @Test fun delayedOldDocumentCannotBindNewOwnersSameNumberedMessage() = runTest {
+        withContext(Dispatchers.Default.limitedParallelism(1)) { withTimeout(20_000) {
+            val fake = ScriptedTd(fullLogin = true)
+            val gateway = TdGateway("fixture-document-owner",fake)
+            val released = Channel<String>(Channel.UNLIMITED)
+            val accepted = Channel<String>(Channel.UNLIMITED)
+            fun document(name: String) = LocalDocument("/fixture/$name",name,
+                accepted = { chat,id -> check(chat == 42L && id == 71L); accepted.trySend(name) },
+                discardCopy = { released.trySend(name) })
+            fun sends() = fake.requests.count { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
+            try {
+                loginDocumentFixture(gateway)
+                val oldEpoch = gateway.authEpoch.value
+                fake.deferNextDocument()
+                val old = async { gateway.sendDocument(42,document("old.txt"),oldEpoch) }
+                fake.awaitDeferredDocument()
+                fake.emitAuth("authorizationStateClosing")
+                gateway.login.first { it == LoginStep.Closed }
+                gateway.authEpoch.first { it != oldEpoch }
+                fake.emitAuth("authorizationStateReady")
+                gateway.login.first { it == LoginStep.Ready }
+                val newEpoch = gateway.authEpoch.value
+                assertFailsWith<DocumentNotQueuedException> { gateway.sendDocument(42,document("stale.txt"),oldEpoch) }
+                assertEquals(1,sends())
+                gateway.sendDocument(42,document("new.txt"),newEpoch)
+                assertEquals("new.txt",accepted.receive())
+                fake.answerDeferredDocument()
+                old.await()
+                assertTrue(accepted.tryReceive().isFailure)
+                assertTrue(released.tryReceive().isFailure)
+                fake.resolveQueuedSend(TextStatus.Sent)
+                assertEquals("new.txt",withTimeout(4_000) { released.receive() })
+                assertTrue(released.tryReceive().isFailure)
+                assertEquals(2,sends())
+            } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun nativeDocumentTimeoutRetainsAttemptedInputAndDoesNotSendTail() = runTest {
+        withContext(Dispatchers.Default.limitedParallelism(1)) { withTimeout(25_000) {
+            val fake = ScriptedTd(fullLogin = true)
+            val gateway = TdGateway("fixture-document-timeout",fake)
+            val discarded = mutableListOf<String>()
+            fun document(name: String) = LocalDocument("/fixture/$name",name, discardCopy = { discarded += name })
+            val first = document("attempted.txt")
+            val tail = document("untouched.txt")
+            val draft = AttachmentDraft { true }
+            val picker = object : DocumentChooser {
+                override suspend fun choose(): LocalDocument? = first
+                override suspend fun chooseMany() = listOf(first,tail)
+            }
+            try {
+                loginDocumentFixture(gateway)
+                val epoch = gateway.authEpoch.value
+                draft.pick(picker)
+                fake.deferNextDocument()
+                draft.sendAll { gateway.sendDocument(42,it,epoch) }
+                assertEquals(listOf(AttachmentSubmission.Uncertain,AttachmentSubmission.Ready),draft.entries.map { it.submission })
+                assertFalse(draft.canSend)
+                draft.sendAll { fail("Ambiguous send must block retries and the tail") }
+                assertEquals(1,fake.requests.count { it["@type"]?.jsonPrimitive?.content == "sendMessage" })
+                fake.answerDeferredDocument()
+                draft.dispose()
+                assertEquals(listOf("untouched.txt"),discarded)
             } finally { gateway.shutdown() }
         } }
     }

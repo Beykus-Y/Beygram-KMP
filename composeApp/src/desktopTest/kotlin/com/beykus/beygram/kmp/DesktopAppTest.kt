@@ -113,6 +113,42 @@ class DesktopAppTest {
         onNodeWithText("report.pdf").assertIsDisplayed()
     }
 
+    @Test fun twoLocalFilesAreReviewedAndSentInSelectionOrderWithoutDeletingOriginals() =
+        runDesktopComposeUiTest(1120,720) {
+            val root = java.nio.file.Files.createTempDirectory("beygram-doc-fixture").toFile()
+            try {
+                val files = listOf("two.txt","one.txt").map { name ->
+                    root.resolve(name).apply { writeText("Synthetic content: $name") }
+                }
+                val documents = validateDesktopDocuments(files)
+                val gateway = DesktopFixture()
+                val picker = object : DocumentChooser {
+                    private var count = 0
+                    override suspend fun choose(): LocalDocument? = null
+                    override suspend fun chooseMany(): List<LocalDocument> =
+                        if (++count == 1) emptyList() else documents
+                }
+                setContent { App(gateway,picker) }
+                onNodeWithText("Inbox fixture").performClick()
+                onNodeWithContentDescription("Прикрепить файл").performClick()
+                onNodeWithTag("attachmentSendBatch").assertDoesNotExist()
+                onNodeWithContentDescription("Прикрепить файл").performClick()
+                onNodeWithText("two.txt").assertIsDisplayed()
+                onNodeWithText("one.txt").assertIsDisplayed()
+                runOnIdle { assertEquals(emptyList(),gateway.documents) }
+                onNodeWithTag("attachmentRemove-0").performClick()
+                onNodeWithText("two.txt").assertDoesNotExist()
+                onNodeWithTag("attachmentRemove-0").performClick()
+                runOnIdle { assertEquals(emptyList(),gateway.documents) }
+                onNodeWithContentDescription("Прикрепить файл").performClick()
+                onNodeWithText("Отправить файлы (2)").performClick()
+                runOnIdle {
+                    assertEquals(listOf(22L to "two.txt",22L to "one.txt"),gateway.documents)
+                    files.forEach { assertTrue(it.exists()) }
+                }
+            } finally { root.deleteRecursively() }
+        }
+
     @Test fun launchesWorkspaceWithGatewayAndDisplaysDelayedSendFailure() = runDesktopComposeUiTest(1120,720) {
         val gateway = DesktopFixture()
         setContent { App(gateway) }
