@@ -164,6 +164,14 @@ internal class EngineTdFixture(
     val cancelStarted = CompletableDeferred<Unit>()
     val pendingCancels = mutableListOf<Pending>()
     @Volatile var rejectLogOut = false
+    @Volatile var deferLogOut = false
+    @Volatile var deferredLogOut: Pending? = null
+    @Volatile var deferQr = false
+    @Volatile var deferredQr: Pending? = null
+    @Volatile var deferClose = false
+    @Volatile var deferredClose: Pending? = null
+    @Volatile var restoreReadyOnConfigure = false
+    @Volatile var restoreQrOnConfigure = false
     val openContentRequests = mutableListOf<JsonObject>()
     val logOutRequests = mutableListOf<JsonObject>()
     val closeRequests = mutableListOf<JsonObject>()
@@ -297,7 +305,7 @@ internal class EngineTdFixture(
         check(events.trySend(routed.toString()).isSuccess)
     }
 
-    fun emitAuth(state: String, clientId: Int = currentClientId) {
+    fun emitAuth(state: String, clientId: Int = currentClientId, qrLink: String = "tg://login?token=fixture") {
         val auth = buildJsonObject {
             put("@type", state)
             when (state) {
@@ -309,7 +317,7 @@ internal class EngineTdFixture(
                         put("length", 5)
                     })
                 })
-                "authorizationStateWaitOtherDeviceConfirmation" -> put("link", "tg://login?token=fixture")
+                "authorizationStateWaitOtherDeviceConfirmation" -> put("link", qrLink)
                 "authorizationStateWaitEmailAddress" -> {
                     put("allow_apple_id", false)
                     put("allow_google_id", false)
@@ -425,6 +433,25 @@ internal class EngineTdFixture(
         })
     }
 
+    fun completeQr(fail: Boolean) {
+        val pending = checkNotNull(deferredQr)
+        deferredQr = null
+        respond(pending.clientId, pending.extra, if (fail) error(400, "Fixture QR request rejected") else ok())
+    }
+
+    fun completeClose(fail: Boolean = false) {
+        val pending = checkNotNull(deferredClose)
+        deferredClose = null
+        respond(pending.clientId, pending.extra, if (fail) error(400, "Fixture Close rejected") else ok())
+        if (!fail) emitAuth("authorizationStateClosed", pending.clientId)
+    }
+
+    fun completeLogOut(fail: Boolean) {
+        val pending = checkNotNull(deferredLogOut)
+        deferredLogOut = null
+        respond(pending.clientId, pending.extra, if (fail) error(400, "Fixture LogOut rejected") else ok())
+    }
+
     fun removeHistoryMessage(chatId: Long, messageId: Long) {
         chatHistories[chatId]?.removeAll { it["id"]?.jsonPrimitive?.long == messageId }
     }
@@ -477,7 +504,15 @@ internal class EngineTdFixture(
             }
             "setTdlibParameters" -> {
                 answer(ok())
-                emitAuth("authorizationStateWaitPhoneNumber", clientId)
+                emitAuth(when {
+                    restoreReadyOnConfigure -> "authorizationStateReady"
+                    restoreQrOnConfigure -> "authorizationStateWaitOtherDeviceConfirmation"
+                    else -> "authorizationStateWaitPhoneNumber"
+                }, clientId)
+            }
+            "requestQrCodeAuthentication" -> {
+                if (deferQr) deferredQr = Pending(clientId, extra, json)
+                else answer(ok())
             }
             "setAuthenticationPhoneNumber" -> {
                 answer(ok())
@@ -493,13 +528,17 @@ internal class EngineTdFixture(
             }
             "logOut" -> {
                 logOutRequests += json
-                if (rejectLogOut) answer(error(400, "LogOut rejected")) else answer(ok())
+                if (deferLogOut) deferredLogOut = Pending(clientId, extra, json)
+                else if (rejectLogOut) answer(error(400, "LogOut rejected")) else answer(ok())
             }
             "close" -> {
                 closeRequests += json
-                answer(ok())
-                emitAuth("authorizationStateClosed", clientId)
-                if (closeChannelOnClose) events.close()
+                if (deferClose) deferredClose = Pending(clientId, extra, json)
+                else {
+                    answer(ok())
+                    emitAuth("authorizationStateClosed", clientId)
+                    if (closeChannelOnClose) events.close()
+                }
             }
             "getMe" -> {
                 val file = tdFileJson(selfAvatarFileId, size = 100, path = "self-avatar.jpg")

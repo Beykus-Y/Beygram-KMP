@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
-enum class LoginStep { Loading, AppKeys, Phone, Code, Password, Ready, Unsupported, Closed }
+enum class LoginStep { Loading, AppKeys, Phone, Qr, Code, Password, Ready, Unsupported, Closed }
 data class ChatRow(val id: Long, val title: String, val avatar: ChatMediaRef? = null)
 /** Signed-in user profile shown in the desktop navigation drawer. */
 data class SelfProfile(
@@ -55,6 +55,10 @@ interface Telegram : AutoCloseable {
     suspend fun start(): String
     suspend fun configure(apiId: Int, apiHash: String)
     suspend fun authenticate(step: LoginStep, value: String)
+    /** Optional QR authorization. Login tokens exist only in this transient state. */
+    val qrLogin: StateFlow<QrLoginState>? get() = null
+    suspend fun requestQrLogin() {}
+    suspend fun cancelQrLogin() {}
     suspend fun chats(): List<ChatRow>
     /** Signed-in account profile for the desktop side drawer; null when the gateway cannot provide it. */
     suspend fun selfProfile(): SelfProfile? = null

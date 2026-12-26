@@ -59,6 +59,31 @@ class MobileAppTest {
         onNodeWithTag("musicClock", useUnmergedTree = true).assertDoesNotExist()
     }
 
+    @Test fun phoneLoginOffersRealQrRenderingAndCanReturnToPhone(): Unit = with(compose) {
+        val state = MutableStateFlow(LoginStep.Phone)
+        val qr = MutableStateFlow<QrLoginState>(QrLoginState.None)
+        val gateway = object : Telegram by MobileFixture() {
+            override val login = state
+            override val qrLogin = qr
+            override suspend fun requestQrLogin() {
+                qr.value = QrLoginState.Code(checkNotNull(QrLoginToken.parse("tg://login?token=android_fixture")))
+                state.value = LoginStep.Qr
+            }
+            override suspend fun cancelQrLogin() {
+                qr.value = QrLoginState.None
+                state.value = LoginStep.Phone
+            }
+        }
+        setContent { App(gateway) }
+        onNodeWithTag("loginQrStart").performClick()
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("loginQrImage", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("loginQrImage", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        onNodeWithTag("loginField").assertDoesNotExist()
+        onNodeWithTag("loginQrCancel").performScrollTo().performClick()
+        onNodeWithTag("loginQrImage", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithTag("loginField").assertIsDisplayed()
+    }
+
     @Test fun launcherWorkspaceOpensChatAndUsesExplicitSend(): Unit = with(compose) {
         val gateway = MobileFixture()
         setContent { App(gateway) }

@@ -153,6 +153,14 @@ internal class TdChatFoldersController(
                 if (state == null || !state.loadedOnce) loadMorePage(resolved, limit = 100)
             }
         }
+        // Background preloading can commit the requested rows after the first
+        // flush but before the loadedOnce check (including a shared GetChat
+        // hydration from another folder). Even a no-op page load can observe
+        // those cached rows before its publisher runs. Flush the committed
+        // projection before returning, without another network request.
+        // publishListsInternal reads the CURRENT target, not this invocation's
+        // resolved target, so a newer selection is not overwritten.
+        publishListsNow(fullRebuild = false)
     }
 
     override suspend fun loadMoreFolderChats(folderId: Int, limit: Int): Result<Unit> = runCatchingExceptCancellation {
