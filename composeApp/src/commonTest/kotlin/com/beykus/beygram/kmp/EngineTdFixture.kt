@@ -151,6 +151,11 @@ internal class EngineTdFixture(
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
+    @Volatile var deferNextGetMessage = false
+    @Volatile var deferredGetMessage: Pair<Pending,JsonObject>? = null
+    @Volatile var deferNextMusicDownload = false
+    @Volatile var deferredMusicDownload: Pair<Pending,JsonObject>? = null
+    private val completeMusicFiles = MutableStateFlow<Map<Int,JsonObject>>(emptyMap())
     val deferredGetChatIds = mutableSetOf<Long>()
     val deferredGetChats = mutableMapOf<Long, Pending>()
     val downloadRequests = mutableListOf<JsonObject>()
@@ -248,6 +253,16 @@ internal class EngineTdFixture(
         respond(pending.clientId, pending.extra, if (fail) error(500, "Identity unavailable") else user)
     }
 
+    fun answerDeferredGetMessage() {
+        val (pending,body) = checkNotNull(deferredGetMessage)
+        deferredGetMessage = null
+        respond(pending.clientId,pending.extra,body)
+    }
+    fun answerDeferredMusicDownload() {
+        val (pending,body) = checkNotNull(deferredMusicDownload)
+        deferredMusicDownload = null
+        respond(pending.clientId,pending.extra,body)
+    }
     fun answerOk(pending: Pending) = respond(pending.clientId, pending.extra, ok())
 
     fun answerDeferredContacts() {
@@ -282,9 +297,9 @@ internal class EngineTdFixture(
     fun answerPendingCancel(pending: Pending = pendingCancels.removeAt(0)) =
         respond(pending.clientId, pending.extra, ok())
 
-    fun emitUpdate(update: JsonObject) {
+    fun emitUpdate(update: JsonObject,clientId: Int = currentClientId) {
         val routed = buildJsonObject {
-            put("@client_id", currentClientId)
+            put("@client_id", clientId)
             update.forEach { (key, value) -> put(key, value) }
         }
         check(events.trySend(routed.toString()).isSuccess)
@@ -411,6 +426,7 @@ internal class EngineTdFixture(
     }
 
     fun emitCompleteFile(fileId: Int, path: String, size: Int) {
+        completeMusicFiles.update { it + (fileId to tdFileJson(fileId,size=size,downloaded=size,complete=true,path=path)) }
         emitUpdate(buildJsonObject {
             put("@type", "updateFile")
             put("file", tdFileJson(fileId, size = size, downloaded = size, active = false, complete = true, path = path))
@@ -642,7 +658,11 @@ internal class EngineTdFixture(
                 val chatId = json.getValue("chat_id").jsonPrimitive.long
                 val id = json.getValue("message_id").jsonPrimitive.long
                 val found = chatHistories[chatId].orEmpty().firstOrNull { it["id"]?.jsonPrimitive?.long == id }
-                if (found != null) answer(found) else answer(error(404, "Message not found"))
+                val body = found ?: error(404,"Message not found")
+                if (deferNextGetMessage) {
+                    deferNextGetMessage = false
+                    deferredGetMessage = Pending(clientId,extra,json) to body
+                } else answer(body)
             }
             "openMessageContent" -> {
                 openContentRequests += json
@@ -659,8 +679,13 @@ internal class EngineTdFixture(
             "downloadFile" -> {
                 downloadRequests += json
                 val fileId = json.getValue("file_id").jsonPrimitive.content.toInt()
-                answer(tdFileJson(fileId, size = 100, downloaded = 0, active = true, complete = false))
+                val body = tdFileJson(fileId,size=100,downloaded=0,active=true,complete=false)
+                if (deferNextMusicDownload) {
+                    deferNextMusicDownload = false
+                    deferredMusicDownload = Pending(clientId,extra,json) to body
+                } else answer(body)
             }
+            "getFile" -> answer(completeMusicFiles.value[json.getValue("file_id").jsonPrimitive.int] ?: error(404,"File not found"))
             "cancelDownloadFile" -> {
                 cancelRequests += json
                 if (deferCancel) {
