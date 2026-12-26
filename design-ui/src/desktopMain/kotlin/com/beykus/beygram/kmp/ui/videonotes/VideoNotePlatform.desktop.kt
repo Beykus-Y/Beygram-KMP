@@ -90,7 +90,7 @@ actual fun VideoNotePlatformSurface(
     LaunchedEffect(session, prepared, playing) {
         if (prepared) {
             try {
-                session.setPlaying(playing)
+                session.setPlaying(currentPlaying)
             } catch (_: Exception) {
                 session.cancel()
                 currentOnError()
@@ -110,12 +110,22 @@ actual fun VideoNotePlatformSurface(
             prepared = true
             val declaredMs = durationSeconds * 1_000L
             var frameTime = 0L
+            suspend fun awaitFrameTime() {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val requested = currentPlaying
+                    // The separate playing effect pauses audio even while IO is blocked. Reassert
+                    // the latest request here as well, so pacing never waits on a stale intent.
+                    session.setPlaying(requested)
+                    if (requested && session.positionMs() >= frameTime) return
+                    delay(10)
+                }
+            }
             while (true) {
                 // At most one future frame is buffered. The native pipe blocks while paused.
                 val next = withContext(Dispatchers.IO) { runInterruptible { session.nextFrame() } }
                 frameTime += DesktopVideoNoteDecoder.FRAME_MS
-                while (!currentPlaying || session.positionMs() < frameTime) delay(10)
-                currentCoroutineContext().ensureActive()
+                awaitFrameTime()
                 if (next == null) {
                     check(declaredMs == 0L || declaredMs <= frameTime + 1_500L)
                     session.setPlaying(false)
@@ -123,11 +133,18 @@ actual fun VideoNotePlatformSurface(
                     currentOnEnded()
                     break
                 }
-                // Follow actual rendered audio position: drop stale frames rather than lag audio.
-                // With a silent MP4 the monotonic clock only paces real decoded frames.
-                if (session.positionMs() - frameTime < 120L) {
-                    frame = decodeDesktopVideoFrame(next)
-                    currentOnProgress(frameTime, maxOf(declaredMs, frameTime))
+                if (session.frameDecision(frameTime) == VideoFrameDecision.Drop) continue
+                val decoded = decodeDesktopVideoFrame(next)
+                // Frame conversion may suspend while the user pauses or the audio clock advances.
+                // Do not publish a stale frame/position or mark playback while paused.
+                awaitFrameTime()
+                when (session.frameDecision(frameTime)) {
+                    VideoFrameDecision.Drop -> Unit
+                    VideoFrameDecision.Render, VideoFrameDecision.RenderAndReanchor -> {
+                        frame = decoded
+                        session.onFramePresented(frameTime)
+                        currentOnProgress(frameTime, maxOf(declaredMs, frameTime))
+                    }
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -152,6 +169,18 @@ actual fun VideoNotePlatformSurface(
 private suspend fun decodeDesktopVideoFrame(bytes: ByteArray): ImageBitmap = withContext(Dispatchers.Default) {
     val image = Image.makeFromEncoded(bytes)
     try { image.toComposeImageBitmap() } catch (failure: Exception) { image.close(); throw failure }
+}
+
+internal enum class VideoFrameDecision { Render, RenderAndReanchor, Drop }
+
+/** Drop stale frames only with an external audio master. A silent video has no master to chase. */
+internal fun desktopVideoFrameDecision(audioMaster: Boolean, frameMs: Long, clockMs: Long): VideoFrameDecision {
+    val lateMs = clockMs - frameMs
+    return when {
+        audioMaster && lateMs >= 120L -> VideoFrameDecision.Drop
+        !audioMaster && lateMs >= DesktopVideoNoteDecoder.FRAME_MS -> VideoFrameDecision.RenderAndReanchor
+        else -> VideoFrameDecision.Render
+    }
 }
 
 /** Real Java Sound playback clock. Only an actually silent source (or end-of-audio tail) uses time. */
@@ -213,6 +242,24 @@ private class DesktopVideoPlayback {
     }
 
     fun positionMs(): Long = synchronized(lock) { check(!closed); positionLocked(System.nanoTime()) }
+
+    fun frameDecision(frameMs: Long): VideoFrameDecision = synchronized(lock) {
+        check(!closed)
+        val position = positionLocked(System.nanoTime())
+        desktopVideoFrameDecision(clip != null && !audioEnded, frameMs, position)
+    }
+
+    /** Slow decoding without an audio master must slow the note, not drop all of its real frames. */
+    fun onFramePresented(frameMs: Long): Unit = synchronized(lock) {
+        check(!closed)
+        val now = System.nanoTime()
+        val position = positionLocked(now)
+        if (running && desktopVideoFrameDecision(clip != null && !audioEnded, frameMs, position) ==
+            VideoFrameDecision.RenderAndReanchor) {
+            tailBaseMs = frameMs
+            startedNs = now
+        }
+    }
 
     private fun positionLocked(now: Long): Long {
         val audio = clip

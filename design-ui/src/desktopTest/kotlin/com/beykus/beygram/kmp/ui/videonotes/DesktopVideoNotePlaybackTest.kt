@@ -166,6 +166,15 @@ class DesktopVideoNotePlaybackTest {
         runOnIdle { assertEquals(0, requests); assertEquals(0, played) }
     }
 
+    @Test fun onlyAudioMasterCanDropLateDecodedFrames() {
+        // After a real dispatcher/decoder stall the silent master must wait for actual presentation.
+        assertEquals(VideoFrameDecision.RenderAndReanchor, desktopVideoFrameDecision(false, 120, 420))
+        assertEquals(VideoFrameDecision.Render, desktopVideoFrameDecision(false, 160, 160))
+        assertEquals(VideoFrameDecision.RenderAndReanchor, desktopVideoFrameDecision(false, 200, 300))
+        assertEquals(VideoFrameDecision.Drop, desktopVideoFrameDecision(true, 120, 420))
+        assertEquals(VideoFrameDecision.Render, desktopVideoFrameDecision(true, 160, 200))
+    }
+
     @Test fun actualSilentNoteRendersRedBlueAndRespectsCoordinatorPauseAndStop() {
         withFixture("red-blue-silent") { exerciseBubble(it, naturalEnd = false) }
     }
@@ -206,7 +215,9 @@ class DesktopVideoNotePlaybackTest {
         val bubble = onNodeWithTag("videoNoteBubble", useUnmergedTree = true)
         runOnIdle { assertEquals(0, requests) }
         bubble.performClick()
-        waitUntil(timeoutMillis = 12_000) { (coordinator.active?.positionMs ?: 0L) >= 120L }
+        waitUntil(conditionDescription = "first actual decoded video progress", timeoutMillis = 12_000) {
+            (coordinator.active?.positionMs ?: 0L) >= 120L
+        }
         runOnIdle { coordinator.toggle() } // The same callback used by the upper video-note bar.
         waitForIdle()
         assertEquals(false, coordinator.active?.playing)
@@ -222,16 +233,27 @@ class DesktopVideoNotePlaybackTest {
         checkColor(red = true)
         val pausePosition = assertNotNull(coordinator.active).positionMs
         val pausedAt = System.nanoTime()
-        waitUntil(timeoutMillis = 3_000) {
+        waitUntil(conditionDescription = "real playback position remains frozen after pause", timeoutMillis = 3_000) {
             assertEquals(pausePosition, coordinator.active?.positionMs)
             System.nanoTime() - pausedAt >= 350_000_000L
         }
         runOnIdle { coordinator.toggle() }
-        waitUntil(timeoutMillis = 6_000) { (coordinator.active?.positionMs ?: 0L) >= 2_200L }
+        var injectedStall = false
+        waitUntil(conditionDescription = "resumed video presents decoded blue frame", timeoutMillis = 6_000) {
+            val active = assertNotNull(coordinator.active, "Video retired before reaching its real blue frames")
+            if (!naturalEnd && !injectedStall && active.playing && active.positionMs > pausePosition) {
+                // The manual-stop silent-note test intentionally stalls the real composition
+                // dispatcher after resumed playback has advanced; no fake clock or decoder.
+                runOnIdle { Thread.sleep(300) }
+                injectedStall = true
+            }
+            active.positionMs >= 2_200L
+        }
         checkColor(red = false)
+        if (!naturalEnd) assertTrue(injectedStall)
         if (naturalEnd) {
             // Let the real decoded clip complete; do not close it from the test.
-            waitUntil(timeoutMillis = 6_000) { coordinator.active == null }
+            waitUntil(conditionDescription = "natural native EOF releases video owner", timeoutMillis = 6_000) { coordinator.active == null }
             onNodeWithText("Не удалось воспроизвести").assertDoesNotExist()
         } else {
             // The music/voice arbiter retires this native surface instead of allowing overlapping playback.

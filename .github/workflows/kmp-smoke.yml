@@ -30,6 +30,15 @@ jobs:
           path: composeApp/build/reports/chat-media-frames/*.png
           if-no-files-found: error
           retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: synthetic-regression-xml-windows
+          path: |
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+          if-no-files-found: warn
+          retention-days: 5
   desktop-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -44,6 +53,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Run all pure-Kotlin desktop test suites on Linux
         run: xvfb-run -a bash gradlew :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --stacktrace
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: synthetic-regression-xml-linux
+          path: |
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+          if-no-files-found: warn
+          retention-days: 5
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 42

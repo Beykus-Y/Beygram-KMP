@@ -22,7 +22,9 @@ make iOS video playback available.
   durations and longer/mislabelled audio streams cannot use a larger allowance; the video
   cap of 3000 actual frames remains independent. Actual Java Sound Clip position
   governs the video, with stale frames dropped when needed. A truly audio-less MP4 paces
-  decoded frames with a monotonic clock. Missing/failed audio device or failed PCM decode
+  decoded frames with a monotonic clock, retaining and re-anchoring to the actual presented
+  frame after a decoder/renderer stall rather than dropping all late frames. The same applies
+  to a real end-of-audio tail, where no external audio master remains. Missing/failed audio device or failed PCM decode
   reports a playback error rather than simulating audio. A longer declared clip is explicitly
   marked unavailable before full-file download; an untrusted longer stream also fails at
   the decoder cap. Long experimental recording/playback in Android is not Desktop parity yet.
@@ -58,3 +60,26 @@ Windows hosts without a mixer report the explicitly skipped audio-device UI test
 successful sound. Physical Telegram account/camera, iOS, long recording, advanced
 seek/scrubbing and device audio-quality/performance are not verified. Do not mark the
 entire M-22 closed.
+
+### CI5 and the silent-video timing follow-up
+
+Native voice workflow [51933935318](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/51933935318)
+passed on Windows and Linux for head `8d2e46a`. Native report artifacts: Windows
+[17906657392](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/51933935318/artifacts/17906657392),
+six video tests passed, two skipped (POSIX stall fixture and Java Sound mixer unavailable);
+Linux [17906217968](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/51933935318/artifacts/17906217968),
+eight video tests passed, including the actual configured Java Sound Clip path. The Windows
+voice suite passed three tests and skipped the audio-device UI test; the Linux voice suite
+passed four. This is native Linux mixer / Windows decode and silent rendering evidence,
+not a physical Windows audio-device claim.
+
+The broad Windows KMP job
+[160569033604](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/51933935300/job/160569033604)
+on that same head failed both silent-video UI cases with Compose timeouts. Its failed test
+XML was not uploaded, so the exact wait condition cannot be established from the available
+stack summary alone. Independently of the timeout, applying an audio-master late-frame
+drop policy to a silent stream can starve real frame presentation after a slow decoder
+or UI stall. The follow-up retains silent frames and re-anchors only after real frame
+presentation; the native audio-master drop behavior is unchanged. The new deterministic
+frame-decision assertion and existing silent real-native test with a 300 ms dispatcher
+stall, named wait conditions and unchanged timeout bounds require CI verification.
