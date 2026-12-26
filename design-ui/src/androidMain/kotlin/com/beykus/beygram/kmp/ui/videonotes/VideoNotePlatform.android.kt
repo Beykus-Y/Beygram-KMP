@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 actual fun videoNotePlaybackSupported(): Boolean = true
+actual fun videoNotePlaybackLimitSeconds(): Int? = null
 
 private val OvalOutlineProvider = object : ViewOutlineProvider() {
     override fun getOutline(view: View, outline: Outline) {

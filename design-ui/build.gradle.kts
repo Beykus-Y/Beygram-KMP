@@ -26,6 +26,21 @@ kotlin {
             dependsOn(skiaMain)
             dependencies {
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+                // Reuse the exact JAVE version already bundled by composeApp for desktop audio.
+                implementation(libs.jave.core)
+                runtimeOnly(libs.slf4j.nop)
+                val videoOs = System.getProperty("os.name").lowercase()
+                val videoArch = System.getProperty("os.arch").lowercase()
+                val videoNative = when {
+                    videoOs.contains("windows") && videoArch in setOf("amd64", "x86_64") -> "jave-nativebin-win64"
+                    videoOs.contains("windows") && videoArch == "aarch64" -> "jave-nativebin-win-arm64"
+                    videoOs.contains("linux") && videoArch in setOf("amd64", "x86_64") -> "jave-nativebin-linux64"
+                    videoOs.contains("linux") && videoArch == "aarch64" -> "jave-nativebin-linux-arm64"
+                    videoOs.contains("mac") && videoArch in setOf("amd64", "x86_64") -> "jave-nativebin-osx64"
+                    videoOs.contains("mac") && videoArch == "aarch64" -> "jave-nativebin-osxm1"
+                    else -> null
+                }
+                if (videoNative != null) runtimeOnly("ws.schild:$videoNative:${libs.versions.jave.get()}")
             }
         }
         val iosMain by getting { dependsOn(skiaMain) }

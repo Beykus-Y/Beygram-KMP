@@ -316,7 +316,7 @@ class StickersAndVideoNotesUiTest {
     }
 
     @Test
-    fun videoNoteBubbleOnDesktopShowsUnavailableWithoutFakePlayback() = runDesktopComposeUiTest(260, 260) {
+    fun videoNoteBubbleOnDesktopRejectsInvalidMediaWithoutFakePlayback() = runDesktopComposeUiTest(260, 260) {
         val videoRef = UiMediaRef(1L, 77, UiMediaKind.Document, 1024L, 360, 360, allowed = true)
         var downloadRequests = 0
         var playedCount = 0
@@ -354,13 +354,15 @@ class StickersAndVideoNotesUiTest {
         onNodeWithContentDescription("Видеосообщение, 0:12").performClick()
         repeat(5) { mainClock.advanceTimeBy(40) }
 
-        // Desktop has no video decoder: thumbnail bytes may be fetched, but playback is never faked
-        // and the message is never marked as played.
+        // Invalid bytes without a validated account path must never produce fake playback.
+        // On unsupported hosts the explicit unavailable state remains.
+        val expected = if (com.beykus.beygram.kmp.ui.videonotes.videoNotePlaybackSupported())
+            "Не удалось воспроизвести" else "Недоступно"
         assertEquals(1, downloadRequests)
         assertEquals(0, playedCount)
-        onNodeWithText("Недоступно").assertIsDisplayed()
+        onNodeWithText(expected).assertIsDisplayed()
         repeat(30) { mainClock.advanceTimeBy(33) }
-        onNodeWithText("Недоступно").assertIsDisplayed()
+        onNodeWithText(expected).assertIsDisplayed()
         // Second click does not re-download nor start a fake timer.
         onNodeWithContentDescription("Видеосообщение, 0:12").performClick()
         mainClock.advanceTimeByFrame()

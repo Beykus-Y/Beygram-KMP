@@ -4,6 +4,9 @@ on:
     paths:
       - 'composeApp/src/**/ChatVoice*'
       - 'composeApp/src/desktopTest/resources/chat-voice.ogg.b64'
+      - 'design-ui/src/**/videonotes/**'
+      - 'design-ui/src/desktopTest/resources/video-note/**'
+      - 'design-ui/build.gradle.kts'
       - '.github/workflows/chat-voice-smoke.yml'
   workflow_dispatch:
 permissions:
@@ -18,7 +21,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 22
+    timeout-minutes: 25
     env:
       BEYGRAM_VOICE_SOUND_PROOF: '1'
     steps:
@@ -53,10 +56,19 @@ jobs:
       - name: Actual Linux Workspace playback and decoded PCM
         if: runner.os == 'Linux'
         run: xvfb-run -a bash gradlew :composeApp:desktopTest --tests '*ChatVoiceNativeTest*' --stacktrace
+      - name: Actual Windows video-note decode, frame rendering and audio where available
+        if: runner.os == 'Windows'
+        env: { BEYGRAM_ALLOW_HEADLESS_WINDOWS: '1' }
+        run: .\gradlew.bat :design-ui:desktopTest --tests '*DesktopVideoNotePlaybackTest*' --stacktrace
+      - name: Actual Linux video-note decode, frame rendering and Java Sound playback
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash gradlew :design-ui:desktopTest --tests '*DesktopVideoNotePlaybackTest*' --stacktrace
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: chat-voice-${{ runner.os }}
-          path: composeApp/build/test-results/desktopTest/*ChatVoiceNativeTest*.xml
+          path: |
+            composeApp/build/test-results/desktopTest/*ChatVoiceNativeTest*.xml
+            design-ui/build/test-results/desktopTest/*DesktopVideoNotePlaybackTest*.xml
           if-no-files-found: error
           retention-days: 5

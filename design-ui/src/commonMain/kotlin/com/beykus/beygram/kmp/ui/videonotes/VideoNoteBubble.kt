@@ -80,7 +80,11 @@ fun VideoNoteMessageBubble(
     val p = workspacePalette.current
     val chatMediaLoader = LocalChatMediaLoader.current
     val rawMediaLoader = LocalRawMediaLoader.current
-    val playbackSupported = videoNotePlaybackSupported()
+    val limitSeconds = videoNotePlaybackLimitSeconds()
+    val durationLimited = limitSeconds != null && videoNote.durationSeconds > limitSeconds
+    val playbackSupported = videoNotePlaybackSupported() && !durationLimited
+    val unavailableLabel = if (durationLimited && limitSeconds != null)
+        "${labels.durationLimit}: ${formatDuration(limitSeconds)}" else labels.unavailable
     val coordinator = LocalVideoNotePlaybackCoordinator.current
     val chatPlaybackActive = LocalChatPlaybackActiveUi.current
     val owner = remember(videoNote.file) { Any() }
@@ -152,10 +156,10 @@ fun VideoNoteMessageBubble(
     }
 
     DisposableEffect(owner, coordinator) { onDispose { coordinator?.detach(owner) } }
-    LaunchedEffect(chatPlaybackActive, videoNote.file?.allowed, videoNote.isSecret, readyMedia) {
-        if (!chatPlaybackActive || videoNote.file?.allowed != true || videoNote.isSecret || readyMedia == null) {
+    LaunchedEffect(chatPlaybackActive, videoNote.file?.allowed, videoNote.isSecret, readyMedia, playbackSupported) {
+        if (!chatPlaybackActive || !playbackSupported || videoNote.file?.allowed != true || videoNote.isSecret || readyMedia == null) {
             if (activeSession) { coordinator?.detach(owner); resetPlayback() }
-            if (!chatPlaybackActive || videoNote.file?.allowed != true || videoNote.isSecret) {
+            if (!chatPlaybackActive || !playbackSupported || videoNote.file?.allowed != true || videoNote.isSecret) {
                 coordinator?.cancelPending(owner)
                 pendingPlayAfterDownload = false
             }
@@ -176,9 +180,9 @@ fun VideoNoteMessageBubble(
     fun handleClick() {
         if (!canDownload || !chatPlaybackActive) return
         if (!playbackSupported) {
-            // Desktop/iOS have no video decoder yet: never mark as played or fake playback.
+            // Unsupported platform or an explicitly bounded native decoder: never fake playback.
             unavailableNoticed = true
-            if (readyMedia == null && !isDownloading) downloadAttempt++
+            if (!durationLimited && readyMedia == null && !isDownloading) downloadAttempt++
             return
         }
         if (activeSession) {
@@ -199,7 +203,7 @@ fun VideoNoteMessageBubble(
     }
 
     val stateDesc = when {
-        !playbackSupported && unavailableNoticed -> labels.unavailable
+        !playbackSupported && unavailableNoticed -> unavailableLabel
         playing -> labels.playingState
         activeSession -> labels.pausedState
         isDownloading -> labels.loadingState
@@ -290,7 +294,7 @@ fun VideoNoteMessageBubble(
                 // Center status overlay
                 when {
                     !playbackSupported && unavailableNoticed -> Text(
-                        text = labels.unavailable,
+                        text = unavailableLabel,
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center,
@@ -304,7 +308,7 @@ fun VideoNoteMessageBubble(
                         strokeWidth = 3.dp,
                     )
                     (downloadFailed && downloadAttempt > 0) || playbackFailed -> Text(
-                        text = labels.downloadFailed,
+                        text = if (playbackFailed) labels.playbackFailed else labels.downloadFailed,
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         textAlign = TextAlign.Center,

@@ -50,6 +50,8 @@ data class UiVideoNoteLabels(
     val playingState: String,
     val pausedState: String,
     val loadingState: String,
+    val playbackFailed: String = "Не удалось воспроизвести",
+    val durationLimit: String = "Максимальная длительность",
 ) {
     companion object {
         val English = UiVideoNoteLabels(
@@ -61,6 +63,8 @@ data class UiVideoNoteLabels(
             playingState = "Playing",
             pausedState = "Paused",
             loadingState = "Downloading",
+            playbackFailed = "Playback failed",
+            durationLimit = "Maximum duration",
         )
         val Russian = UiVideoNoteLabels(
             videoNoteDescription = "Видеосообщение",
@@ -78,13 +82,16 @@ data class UiVideoNoteLabels(
 /** Decodes TDLib's tiny JPEG minithumbnail bytes safely. */
 expect suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap?
 
-/** True only where a real video decoder surface exists (Android MediaPlayer today). */
+/** True only where a real video decoder surface exists (Android MediaPlayer or supported desktop FFmpeg build). */
 expect fun videoNotePlaybackSupported(): Boolean
+
+/** A platform-specific safe decoder limit; null means there is no additional SDK cap. */
+expect fun videoNotePlaybackLimitSeconds(): Int?
 
 /**
  * Platform-specific circular video playback surface.
  * - Android: `TextureView` with oval outline clip + `MediaPlayer`.
- * - Desktop/iOS: safe inline playback clock over circular poster with progress/completion callbacks.
+ * - Desktop: bounded native FFmpeg frames with Java Sound PCM; iOS: explicitly unavailable.
  */
 @Composable
 expect fun VideoNotePlatformSurface(

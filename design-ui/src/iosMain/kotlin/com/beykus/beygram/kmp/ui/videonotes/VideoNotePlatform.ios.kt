@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.jetbrains.skia.Image
 
 actual fun videoNotePlaybackSupported(): Boolean = false
+actual fun videoNotePlaybackLimitSeconds(): Int? = null
 
 actual suspend fun decodeVideoNoteMinithumbnail(bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
