@@ -1,6 +1,6 @@
 # M-37 renderer allocation and chat coexistence proof
 
-Status: **measurement pending**. Do not report a performance improvement until the paired proof actually runs successfully and the raw XML and summary are available.
+Status: **measurement pending**. Do not report a performance improvement until the paired proof actually runs successfully and the raw XML and summary are available. The [first hosted proof](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/51972552905) stopped before rendering at standalone ImageBitmap creation (Skiko platform registration); no A/B measurements were produced.
 
 ## Renderer allocation A/B
 
@@ -15,10 +15,10 @@ Optional: pass an existing output directory as argument, or set `M37_GRADLE_OFFL
 - A = exact PR #42 original head `87f676190d1907b9180fb902da999f105c0e4de9`: `drawLayers` constructs the layer index and each ancestor chain while drawing frames and precompositions.
 - B = merged Stage 0 main `7fcdc9d8f1172d486bff44b2d411e8ac573f9f28`: the parsed animation prepares layer/ancestor relationships once; drawing still allocates other objects and also bounds malformed recursive graphs.
 - The script creates an isolated detached B worktree, retrieves exact A engine source into the generated test-only package (package declaration is the only change), then compiles both complete engine implementations against the **same B dependency set**. It disables the Gradle build cache for this fresh detached worktree and writes XML to a unique result directory, so cached test XML cannot be accepted as a fresh measurement. It does not modify any existing branch, replace dependencies, publish or open a PR.
-- One JDK 21/Skia raster canvas, one thread and an original 192×192 geometric Lottie fixture: 8 shape layers under nested parent chains, repeated precompositions and moving transforms. Five exact A/B raster frame comparisons must agree pixel-for-pixel and the fixture must visibly animate.
+- The isolated JDK test explicitly registers the real Skiko Compose implementation before creating graphics primitives, following the [Compose Skiko primitive-test initialization](https://github.com/JetBrains/compose-multiplatform-core/blob/jb-main/compose/ui/ui-skiko/src/nonAndroidTest/kotlin/androidx/compose/ui/text/SkikoComposeTestBase.kt). One JDK 21/Skia raster canvas, one thread and an original 192×192 geometric Lottie fixture: 8 shape layers under nested parent chains, repeated precompositions and moving transforms. Five exact A/B raster frame comparisons must agree pixel-for-pixel and the fixture must visibly animate.
 - Warm each variant 480 frames; five ABBA blocks, 180 frames per batch. Java ThreadMXBean reports allocation bytes of this thread only. Wall time is batch elapsed time, not individual device frame latency. Parsing, printing and pixel readback are outside the measured batches.
 - Report median and min/max of batch-normalized bytes/frame and ns/frame, worst within-block A/A spread; flag clear allocation gain only if greater than max(10%, twice A/A spread). Wall-time regression signal uses max(5%, twice time A/A spread). These are not measurements of native Skia allocation, total memory, actual device FPS or user-visible latency.
-- Preserve the generated local `source-proof.txt`, `allocation.xml`, and `summary.txt` as evidence. A failed/missing report is not a zero or a success. The optional proof is separate from required default tests and does not skip existing tests.
+- Preserve the generated local `source-proof.txt`, `allocation.xml`, `summary.txt`, and `exit-status.txt` as evidence. On Gradle failure the script preserves the exact fixture XML if produced, logs Gradle/tee statuses, and returns the failing exit code without computing a summary. A failed/missing report is not a zero or a success. The optional proof is separate from required default tests and does not skip existing tests.
 
 ## Simultaneous chat and local decoded audio
 

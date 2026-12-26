@@ -41,5 +41,6 @@ jobs:
             ${{ runner.temp }}/m37/m37-proof.*/summary.txt
             ${{ runner.temp }}/m37/m37-proof.*/allocation.xml
             ${{ runner.temp }}/m37/m37-proof.*/gradle.log
+            ${{ runner.temp }}/m37/m37-proof.*/exit-status.txt
           if-no-files-found: warn
           retention-days: 5

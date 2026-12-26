@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp.ui.m37proof
 
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.platform.registerSkikoComposeImplementation
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
@@ -22,8 +24,12 @@ import org.junit.Test
  * from the exact baseline, with only its package name changed, in an isolated worktree.
  */
 class TgsAllocationProofTest {
+    @OptIn(InternalComposeUiApi::class)
     @Test(timeout = 180_000L)
     fun sameSkiaSceneBeforeAndAfter() {
+        // A standalone JVM test has no Compose scene to register the platform graphics
+        // backend. Use the same real Skiko registration as Compose's own primitive tests.
+        registerSkikoComposeImplementation()
         val scene = sceneJson()
         val before = assertNotNull(parseBefore(scene))
         val after = assertNotNull(parseAfter(scene))

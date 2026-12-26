@@ -49,11 +49,19 @@ cp "$fixture" "$dest/TgsAllocationProofTest.kt"
 extra=()
 if [[ ${M37_GRADLE_OFFLINE:-0} == 1 ]]; then extra+=(--offline); fi
 cd "$work"
+# Preserve the exact synthetic test failure before returning its real exit status.
+# With pipefail + errexit the old command exited before copying the XML.
+set +e
 ./gradlew --no-daemon --no-build-cache --max-workers=2 "${extra[@]}" :design-ui:desktopTest --tests '*TgsAllocationProofTest' --stacktrace 2>&1 | tee "$out/gradle.log"
+pipeline_status=("${PIPESTATUS[@]}")
+set -e
+printf 'gradle_exit=%s\ntee_exit=%s\n' "${pipeline_status[0]}" "${pipeline_status[1]}" > "$out/exit-status.txt"
 report=design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.m37proof.TgsAllocationProofTest.xml
 # A fresh detached worktree plus disabled build cache prevents replayed test XML.
-test -s "$report"
-cp "$report" "$out/allocation.xml"
+if [[ -s "$report" ]]; then cp "$report" "$out/allocation.xml"; fi
+if (( pipeline_status[0] != 0 )); then exit "${pipeline_status[0]}"; fi
+if (( pipeline_status[1] != 0 )); then exit "${pipeline_status[1]}"; fi
+test -s "$out/allocation.xml"
 python3 - "$out/allocation.xml" <<'PY' | tee "$out/summary.txt"
 from statistics import median
 import sys
