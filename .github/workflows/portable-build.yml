@@ -15,6 +15,7 @@ on:
       - 'gradle.properties'
       - '.github/workflows/portable-build.yml'
       - '.github/scripts/package-windows.ps1'
+      - '.github/scripts/package-linux.sh'
       - '.github/scripts/prove-ota-launcher-version.ps1'
       - '.github/scripts/launch-android.sh'
       - '.github/scripts/prove-ota-android.sh'
@@ -22,6 +23,7 @@ on:
     paths:
       - .github/workflows/portable-build.yml
       - .github/scripts/package-windows.ps1
+      - .github/scripts/package-linux.sh
       - .github/scripts/prove-ota-launcher-version.ps1
       - .github/scripts/prove-ota-android.sh
       - docs/portable-builds.md
@@ -58,6 +60,28 @@ jobs:
         with:
           name: BeyGram-KMP-Windows-Portable
           path: out/windows/
+          retention-days: 7
+          if-no-files-found: error
+  linux-portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Build install-independent Linux x64 image
+        env:
+          BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
+        run: bash gradlew :composeApp:createDistributable --stacktrace
+      - name: Archive, extract and launch the actual Linux native package without network or host Java
+        run: bash .github/scripts/package-linux.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BeyGram-KMP-Linux-x64-Portable
+          path: out/linux/
           retention-days: 7
           if-no-files-found: error
   android-apk:
