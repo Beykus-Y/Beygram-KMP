@@ -142,7 +142,7 @@ class AttachmentDraftTest {
             dispatches++
         }
         assertEquals(0, dispatches)
-        registry.reset()
+        registry.abandon()
         val fresh = registry.beginSubmission(42)
         registry.endSubmission(assertNotNull(old))
         val discarded = mutableListOf<String>()

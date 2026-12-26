@@ -134,15 +134,17 @@ private fun ownedDocument(folder: File, content: File): LocalDocument {
     val receipt = File(folder,"receipt")
     return LocalDocument(content.absolutePath, content.name,
         started = { attempted.writeText("submitted") },
-        accepted = { chat, message ->
+        acceptedOwner = { owner, chat, message ->
             val temp = File(folder,"receipt.tmp")
-            temp.writeText("$chat $message")
+            temp.writeText("v2 $owner $chat $message")
             if (!temp.renameTo(receipt)) throw IOException("Не удалось сохранить отметку отправленного документа")
         },
         rejected = { attempted.delete() },
         discardCopy = { folder.deleteRecursively() },
     )
 }
+
+private data class OwnedReceipt(val owner: Long,val chat: Long,val message: Long,val document: LocalDocument)
 
 /** Restore only app-owned staged files. Never prune any attempted/unknown/pending upload by age. */
 internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway) = withContext(Dispatchers.IO) {
@@ -157,14 +159,17 @@ internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway)
                 folder.deleteRecursively()
                 return@mapNotNull null
             }
-            if (!receipt.isFile || receipt.length() !in 1L..64L) return@mapNotNull null
+            if (!receipt.isFile || receipt.length() !in 1L..96L) return@mapNotNull null
             val parts = runCatching { receipt.readText().trim().split(' ') }.getOrNull() ?: return@mapNotNull null
-            val chat = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-            val message = parts.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+            // Legacy receipts have no verified user identity. Retain them without restoring/deleting.
+            if (parts.size != 4 || parts[0] != "v2") return@mapNotNull null
+            val owner = parts[1].toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val chat = parts[2].toLongOrNull() ?: return@mapNotNull null
+            val message = parts[3].toLongOrNull() ?: return@mapNotNull null
             val content = File(folder,"content").listFiles()?.singleOrNull()?.takeIf { it.isFile }
                 ?: return@mapNotNull null
-            Triple(chat,message,ownedDocument(folder,content))
+            OwnedReceipt(owner,chat,message,ownedDocument(folder,content))
         }
     }
-    for ((chat,message,document) in pending) gateway.restoreDocument(chat,message,document)
+    for ((owner,chat,message,document) in pending) gateway.restoreDocument(owner,chat,message,document)
 }

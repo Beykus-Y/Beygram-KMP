@@ -64,16 +64,11 @@ internal class DocumentUploads {
         if (file != null) discardQuietly(file)
     }
 
-    /** Account change: drops every tracked upload and discards unsubmitted local copies. */
-    suspend fun reset() {
-        val files = lock.withLock {
-            val copy = pending.values.toList()
-            pending.clear()
-            earlyTerminal.clear()
-            inFlightSubmissions.clear()
-            copy
-        }
-        files.forEach(::discardQuietly)
+    /** Authority changed: forget keys and leases, but retain uncertain/pending input copies. */
+    suspend fun abandon() = lock.withLock {
+        pending.clear()
+        earlyTerminal.clear()
+        inFlightSubmissions.clear()
     }
 
     private fun discardQuietly(file: LocalDocument) {

@@ -23,10 +23,14 @@ class LocalDocument(
     private val accepted: (Long, Long) -> Unit = { _, _ -> },
     private val rejected: () -> Unit = {},
     private val discardCopy: () -> Unit = {},
+    private val acceptedOwner: (Long, Long, Long) -> Unit = { _, _, _ -> },
 ) {
     init { require(path.isNotBlank() && displayName.isNotBlank()) }
     internal fun markSubmission() = started()
-    internal fun recordPending(chat: Long, message: Long) = accepted(chat, message)
+    internal fun recordPending(owner: Long, chat: Long, message: Long) {
+        acceptedOwner(owner,chat,message)
+        accepted(chat,message)
+    }
     internal fun resetSubmission() = rejected()
     fun discardUnsubmittedCopy() = discardCopy()
     override fun toString(): String = "LocalDocument(redacted)"

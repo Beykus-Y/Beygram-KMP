@@ -23,6 +23,20 @@ internal class ScriptedTd(
     private val rejectFirstDocument: Boolean = false,
 ) : TdLib {
     private var documentSubmissions = 0
+    private val selfId = MutableStateFlow(5L)
+    private val holdIdentity = MutableStateFlow(false)
+    private val deferredIdentity = MutableStateFlow<String?>(null)
+    fun deferChangedIdentity(id: Long) {
+        selfId.value = id
+        check(holdIdentity.compareAndSet(false,true))
+        emitAuth("authorizationStateReady")
+    }
+    suspend fun awaitDeferredIdentity() { deferredIdentity.first { it != null } }
+    fun answerDeferredIdentity() {
+        val response = requireNotNull(deferredIdentity.value)
+        deferredIdentity.value = null
+        check(events.trySend(response).isSuccess)
+    }
     private val holdDocument = MutableStateFlow(false)
     private val deferredDocument = MutableStateFlow<String?>(null)
     fun deferNextDocument() { check(holdDocument.compareAndSet(false,true)) }
@@ -125,6 +139,12 @@ internal class ScriptedTd(
         val answer = buildJsonObject {
             put("@client_id", clientId); put("@extra", json.getValue("@extra"))
             when (kind) {
+                "getMe" -> {
+                    put("@type","user"); put("id",selfId.value); put("first_name","Fixture")
+                    put("last_name","Owner"); put("phone_number","+10000000001"); put("have_access",true)
+                    put("status",buildJsonObject { put("@type","userStatusEmpty") })
+                    put("type",buildJsonObject { put("@type","userTypeRegular") })
+                }
                 "getOption" -> { put("@type", "optionValueString"); put("value", "1.8.71") }
                 "loadChats" -> { put("@type","error"); put("code",404); put("message","No more chats") }
                 "getChats" -> {
@@ -171,7 +191,9 @@ internal class ScriptedTd(
                 else -> put("@type","ok")
             }
         }
-        if (kind == "sendMessage" &&
+        if (kind == "getMe" && holdIdentity.compareAndSet(true,false)) {
+            check(deferredIdentity.compareAndSet(null,answer.toString()))
+        } else if (kind == "sendMessage" &&
             json["input_message_content"]?.jsonObject?.get("@type")?.jsonPrimitive?.content == "inputMessageDocument" &&
             holdDocument.compareAndSet(true,false)) {
             check(deferredDocument.compareAndSet(null,answer.toString()))
@@ -242,6 +264,7 @@ class TdGatewayTest {
                     gateway.authenticate(LoginStep.Password,"fixture-password")
                 }
                 gateway.login.first { it == LoginStep.Ready }
+                gateway.verifiedDocumentOwner.first { it == 5L }
                 assertEquals(listOf(ChatRow(42,"Fixture chat")),gateway.chats())
                 gateway.open(42)
                 assertEquals(listOf(TextRow(7,"fixture",false)),gateway.history(42))
@@ -309,6 +332,7 @@ class TdGatewayTest {
         gateway.login.first { it == LoginStep.Code }
         gateway.authenticate(LoginStep.Code,"12345")
         gateway.login.first { it == LoginStep.Ready }
+        gateway.verifiedDocumentOwner.first { it == 5L }
     }
 
     @Test fun delayedOldDocumentCannotBindNewOwnersSameNumberedMessage() = runTest {
@@ -332,6 +356,7 @@ class TdGatewayTest {
                 gateway.authEpoch.first { it != oldEpoch }
                 fake.emitAuth("authorizationStateReady")
                 gateway.login.first { it == LoginStep.Ready }
+                gateway.verifiedDocumentOwner.first { it == 5L }
                 val newEpoch = gateway.authEpoch.value
                 assertFailsWith<DocumentNotQueuedException> { gateway.sendDocument(42,document("stale.txt"),oldEpoch) }
                 assertEquals(1,sends())
@@ -346,6 +371,60 @@ class TdGatewayTest {
                 assertTrue(released.tryReceive().isFailure)
                 assertEquals(2,sends())
             } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun changedReadyIdentityAbandonsOldBoundDocumentAndIgnoresHeldTerminal() = runTest {
+        withContext(Dispatchers.Default.limitedParallelism(1)) { withTimeout(20_000) {
+            val fake = ScriptedTd(fullLogin = true)
+            val gateway = TdGateway("fixture-document-identity",fake)
+            val accepted = Channel<Pair<Long,String>>(Channel.UNLIMITED)
+            val released = Channel<String>(Channel.UNLIMITED)
+            fun document(name: String) = LocalDocument("/fixture/$name",name,
+                acceptedOwner = { owner,chat,id ->
+                    check(chat == 42L && id == 71L); accepted.trySend(owner to name)
+                }, discardCopy = { released.trySend(name) })
+            try {
+                loginDocumentFixture(gateway)
+                val oldEpoch = gateway.authEpoch.value
+                gateway.sendDocument(42,document("old.txt"),oldEpoch)
+                assertEquals(5L to "old.txt",accepted.receive())
+                fake.deferChangedIdentity(9)
+                fake.awaitDeferredIdentity()
+                assertNull(gateway.verifiedDocumentOwner.value)
+                // Wait for a later update from the same collector before allowing the identity reply.
+                val barrier = async(start = CoroutineStart.UNDISPATCHED) { gateway.changedChats.first { it == 43L } }
+                fake.resolveQueuedSend(TextStatus.Sent)
+                fake.emitContent(chatId = 43L,id = 100L,text = "barrier")
+                barrier.await()
+                fake.answerDeferredIdentity()
+                gateway.verifiedDocumentOwner.first { it == 9L }
+                assertNotEquals(oldEpoch,gateway.authEpoch.value)
+                assertTrue(released.tryReceive().isFailure,"Old input must survive uncertainty")
+                // Even a persisted receipt for the former user cannot bind the same numeric key.
+                gateway.restoreDocument(5L,42L,71L,document("old-receipt.txt"))
+                gateway.sendDocument(42,document("new.txt"),gateway.authEpoch.value)
+                assertEquals(9L to "new.txt",accepted.receive())
+                fake.resolveQueuedSend(TextStatus.Sent)
+                assertEquals("new.txt",withTimeout(4_000) { released.receive() })
+                assertTrue(released.tryReceive().isFailure)
+            } finally { gateway.shutdown() }
+        } }
+    }
+
+    @Test fun shutdownClosesAdmissionBeforeNativeSend() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val fake = ScriptedTd(fullLogin = true)
+            val gateway = TdGateway("fixture-document-shutdown",fake)
+            try {
+                loginDocumentFixture(gateway)
+                val epoch = gateway.authEpoch.value
+                gateway.close()
+                assertFailsWith<DocumentNotQueuedException> {
+                    gateway.sendDocument(42,LocalDocument("/fixture/after-close.txt","after-close.txt"),epoch)
+                }
+                assertTrue(fake.requests.none { it["@type"]?.jsonPrimitive?.content == "sendMessage" })
+            } finally { gateway.close() }
         } }
     }
 
