@@ -2,9 +2,9 @@
 
 The repository is public. Read access is enough to [download its Actions artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts); signing an APK or restricting who can launch a workflow does not make the artifact confidential.
 
-## Anonymous public builds
+## Public test distribution and anonymous proof builds
 
-PR and normal main CI do not read secrets. The downloadable Windows image and debug APK still ask for the Telegram application ID and hash. These are engineering builds, not a production release. The Android package and storage are separate from BeyGram Android. Never uninstall or clear a package to get around an APK signature mismatch.
+PRs, synthetic verification workflows and other untrusted refs do not read secrets. The downloadable anonymous Windows/Linux images and debug APKs still ask for the Telegram application ID and hash. Trusted main distributables explicitly approved by the owner (main pushes and owner dispatches) embed only the six named application configuration values through `portable-build.yml` and the unsigned device `ios-ipa.yml`; their artifact names end in `-AppConfig`. These public values are extractable. No Android signing keys/passwords or user login/session/PAT credentials are supplied. Read [portable-builds.md](portable-builds.md) for details and the difference between actual distribution and anonymous CI tests. These are engineering builds, not a production release. The Android package and storage are separate from BeyGram Android. Never uninstall or clear a package to get around an APK signature mismatch.
 
 ## Owner-local builds with a Telegram application identity
 
@@ -23,9 +23,9 @@ Android local signing requires Android SDK `build-tools;36.0.0`. Remove `--embed
 
 Variable contract:
 
-- `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`: application identity only, optional on the explicit owner build. These never enter public CI packages.
+- `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`: application identity only, optional on the explicit owner build. These enter the explicitly owner-approved public main distributables only; anonymous CI packages remain credential-free.
 - `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`: only supplied during the signing operation. The keystore is decoded to a bounded, private temporary file, removed even on normal errors, and never cached, packaged or exported. Signing uses [Android apksigner](https://developer.android.com/tools/apksigner); its error output is suppressed in secret-bearing runs.
-- `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`, `MP3_SALT`, `SIGN_KEY`: reserved names only. This build has no access to them and does not embed or pass them to any job.
+- `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`, `MP3_SALT`, `SIGN_KEY`: public application-level Yandex configuration in the approved trusted main distributables. The owner-local identity-only script retains its narrower behavior. Personal user tokens must never be embedded.
 
 ## Hosted owner signing check (verification, not delivery)
 
