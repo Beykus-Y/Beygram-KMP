@@ -224,6 +224,7 @@ internal fun YandexMusicPanel(
         return
     }
     val p = workspaceColors()
+    val compact = LocalCompactMusicLayout.current
     val config = configOverride ?: remember { yandexMusicConfig() }
     if (!config.isOAuthConfigured) {
         ProviderWorkspaceCard(
@@ -380,25 +381,25 @@ internal fun YandexMusicPanel(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(
+                        .then(if (compact) Modifier else Modifier.background(
                             Brush.linearGradient(
                                 listOf(Color(0xff1a1410), Color(0xff33230f), Color(0xff6b4a0a)),
                             ),
-                        )
+                        ))
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         "ЯНДЕКС МУЗЫКА · ВХОД",
-                        color = Color(0xffffcc00),
+                        color = if (compact) p.accentInk else Color(0xffffcc00),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.1.sp,
                     )
-                    Text("Яндекс Музыка", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Яндекс Музыка", color = if (compact) p.text else Color.White, fontSize = if (compact) 19.sp else 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text(
                         "Войдите через Yandex ID, чтобы слушать «Мою волну», «Мне нравится» и свои плейлисты. Используйте только свой аккаунт.",
-                        color = Color.White.copy(alpha = 0.86f),
+                        color = if (compact) p.muted else Color.White.copy(alpha = 0.86f),
                         style = MaterialTheme.typography.body2,
                     )
                 }
@@ -1032,8 +1033,126 @@ internal fun YandexMusicPanel(
         return
     }
 
+    // Keep the existing debounced query, one immediate-submit path and result callbacks.
+    // Compact displays search first; wide keeps the existing provider layout.
+    val searchPanel: @Composable () -> Unit = {
+        if (compact) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                CompactMusicSearch(
+                    query = query,
+                    setQuery = { query = it },
+                    enabled = resolving == null,
+                    submit = {
+                        if (resolving == null && query.isNotBlank()) {
+                            immediateSearch = true
+                            searchNonce++
+                        }
+                    },
+                    tag = "yandexSearchField",
+                    onClear = { query = "" },
+                    ignoreShiftEnter = true,
+                )
+                if (searchBusy) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accentInk)
+                        Text("Ищем в Яндекс Музыке…", style = MaterialTheme.typography.caption, color = p.muted)
+                    }
+                }
+                if (searchNote.isNotBlank()) Text(searchNote, style = MaterialTheme.typography.body2)
+            }
+        } else {
+            // Search: debounced as you type, immediate by button.
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            enabled = resolving == null,
+                            label = { Text("Исполнитель или трек") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                if (resolving == null && query.isNotBlank()) {
+                                    immediateSearch = true
+                                    searchNonce++
+                                }
+                            }),
+                            shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("yandexSearchField")
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
+                                        if (resolving == null && query.isNotBlank()) {
+                                            immediateSearch = true
+                                            searchNonce++
+                                        }
+                                        true
+                                    } else false
+                                },
+                            trailingIcon = if (query.isNotEmpty()) {
+                                {
+                                    TextButton(onClick = { query = "" }) {
+                                        Text("✕", color = p.muted)
+                                    }
+                                }
+                            } else null,
+                        )
+                        Button(
+                            enabled = resolving == null && query.isNotBlank(),
+                            onClick = {
+                                immediateSearch = true
+                                searchNonce++
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                backgroundColor = Color(0xffffcc00),
+                                contentColor = Color(0xff1a1610),
+                            ),
+                        ) { Text(if (searchBusy) "Ищем…" else "Найти", fontWeight = FontWeight.Bold) }
+                    }
+                    if (searchBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accentInk)
+                            Text("Ищем в Яндекс Музыке…", style = MaterialTheme.typography.caption, color = p.muted)
+                        }
+                    }
+                    if (searchNote.isNotBlank()) Text(searchNote, style = MaterialTheme.typography.body2)
+                }
+            }
+        }
+    }
+    val searchResults: @Composable () -> Unit = {
+        if (results.isNotEmpty()) {
+            YandexTrackListCard(
+                title = "Результаты поиска · ${results.size}",
+                tracks = results,
+                likedIds = likedIds,
+                canPlay = session.streamSupported,
+                busy = session.busy || searchBusy,
+                resolvingId = resolving,
+                likingId = likingId,
+                activeTrackId = activeYandexTrackId,
+                activePlaying = activeYandexPlaying,
+                onPlay = { track -> playTrack(track, results) { note = it } },
+                onLike = { track -> toggleLike(track) },
+            )
+        }
+    }
+
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2, color = p.text)
+        if (compact) {
+            searchPanel()
+            searchResults()
+        }
         if (waveSettingsOpen) {
             YandexWaveSettingsCard(
                 initial = waveSettings,
@@ -1055,21 +1174,39 @@ internal fun YandexMusicPanel(
                 waveNote.isNotBlank() -> waveNote
                 else -> waveSummary(waveSettings, waveServerCatalog, waveServerChoice)
             }
-            YandexWaveHero(
-                starting = waveBusy && waveTracks.isEmpty(),
-                active = waveActive,
-                playing = wavePlaying,
-                subtitle = waveSubtitle,
-                accountName = accountName.ifBlank { "Яндекс Музыка" },
-                onPrimary = {
-                    when {
-                        waveActive -> session.toggle()
-                        else -> startWave(clearQueue = true)
-                    }
-                },
-                onSettings = { waveSettingsOpen = true },
-                onLogout = { logout() },
-            )
+            if (compact) {
+                CompactYandexWaveHero(
+                    starting = waveBusy && waveTracks.isEmpty(),
+                    active = waveActive,
+                    playing = wavePlaying,
+                    subtitle = waveSubtitle,
+                    accountName = accountName.ifBlank { "Яндекс Музыка" },
+                    onPrimary = {
+                        when {
+                            waveActive -> session.toggle()
+                            else -> startWave(clearQueue = true)
+                        }
+                    },
+                    onSettings = { waveSettingsOpen = true },
+                    onLogout = { logout() },
+                )
+            } else {
+                YandexWaveHero(
+                    starting = waveBusy && waveTracks.isEmpty(),
+                    active = waveActive,
+                    playing = wavePlaying,
+                    subtitle = waveSubtitle,
+                    accountName = accountName.ifBlank { "Яндекс Музыка" },
+                    onPrimary = {
+                        when {
+                            waveActive -> session.toggle()
+                            else -> startWave(clearQueue = true)
+                        }
+                    },
+                    onSettings = { waveSettingsOpen = true },
+                    onLogout = { logout() },
+                )
+            }
         }
 
         if (waveTracks.isNotEmpty()) {
@@ -1227,87 +1364,9 @@ internal fun YandexMusicPanel(
             }
         }
 
-        // Search: debounced as you type, immediate by button.
-        ProviderWorkspaceCard(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        enabled = resolving == null,
-                        label = { Text("Исполнитель или трек") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            if (resolving == null && query.isNotBlank()) {
-                                immediateSearch = true
-                                searchNonce++
-                            }
-                        }),
-                        shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("yandexSearchField")
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && !event.isShiftPressed) {
-                                    if (resolving == null && query.isNotBlank()) {
-                                        immediateSearch = true
-                                        searchNonce++
-                                    }
-                                    true
-                                } else false
-                            },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            {
-                                TextButton(onClick = { query = "" }) {
-                                    Text("✕", color = p.muted)
-                                }
-                            }
-                        } else null,
-                    )
-                    Button(
-                        enabled = resolving == null && query.isNotBlank(),
-                        onClick = {
-                            immediateSearch = true
-                            searchNonce++
-                        },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            backgroundColor = Color(0xffffcc00),
-                            contentColor = Color(0xff1a1610),
-                        ),
-                    ) { Text(if (searchBusy) "Ищем…" else "Найти", fontWeight = FontWeight.Bold) }
-                }
-                if (searchBusy) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accentInk)
-                        Text("Ищем в Яндекс Музыке…", style = MaterialTheme.typography.caption, color = p.muted)
-                    }
-                }
-                if (searchNote.isNotBlank()) Text(searchNote, style = MaterialTheme.typography.body2)
-            }
-        }
-
-        if (results.isNotEmpty()) {
-            YandexTrackListCard(
-                title = "Результаты поиска · ${results.size}",
-                tracks = results,
-                likedIds = likedIds,
-                canPlay = session.streamSupported,
-                busy = session.busy || searchBusy,
-                resolvingId = resolving,
-                likingId = likingId,
-                activeTrackId = activeYandexTrackId,
-                activePlaying = activeYandexPlaying,
-                onPlay = { track -> playTrack(track, results) { note = it } },
-                onLike = { track -> toggleLike(track) },
-            )
+        if (!compact) {
+            searchPanel()
+            searchResults()
         }
 
         if (!session.streamSupported) {
