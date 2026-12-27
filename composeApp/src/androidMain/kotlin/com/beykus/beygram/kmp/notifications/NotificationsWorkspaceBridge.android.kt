@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -13,7 +14,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.beykus.beygram.kmp.ChatMediaGateway
+import com.beykus.beygram.kmp.LocalAndroidAccountSlot
 import com.beykus.beygram.kmp.TdGateway
 import com.beykus.beygram.kmp.ChatMediaTransfer
 import kotlinx.coroutines.flow.firstOrNull
@@ -30,9 +35,22 @@ actual fun NotificationsWorkspaceHost(
     authEpoch: Long,
 ) {
     val context = LocalContext.current
+    val slot = LocalAndroidAccountSlot.current
+    val accountId = slot.id
     val runtime = remember(context) { AndroidNotificationRuntime.get(context) }
     val state by controller.notificationsState.collectAsState()
     val presentation by controller.notificationPresentation.collectAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var hostForeground by remember(lifecycle) { androidx.compose.runtime.mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ -> hostForeground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val effectivePresentation = presentation.copy(
+        foreground = presentation.foreground && hostForeground,
+        openedChats = if (hostForeground) presentation.openedChats else emptySet(),
+    )
     val verified by controller.notificationIdentityVerified?.collectAsState()
         ?: remember { mutableStateOf(true) }
     val owner by controller.notificationOwner?.collectAsState() ?: remember { mutableStateOf<NotificationOwner?>(null) }
@@ -45,8 +63,8 @@ actual fun NotificationsWorkspaceHost(
     val triggerState by triggers?.state?.collectAsState() ?: remember { mutableStateOf(TriggerWordsState()) }
     val triggerChanges by triggerGateway?.triggerMetadataChanges?.collectAsState()
         ?: remember { mutableStateOf(0L) }
-    val triggerRenderer = remember(context,controller,authEpoch) {
-        if (triggerGateway != null) AndroidTriggerAlerts(context) else null
+    val triggerRenderer = remember(context,controller,authEpoch,accountId,slot.hostToken) {
+        if (triggerGateway != null) AndroidTriggerAlerts(context,accountId) else null
     }
     val latestPreferences by rememberUpdatedState(preferences)
     val latestAuthorized by rememberUpdatedState(authorized)
@@ -56,29 +74,36 @@ actual fun NotificationsWorkspaceHost(
     val latestRetired by rememberUpdatedState(retired)
     DisposableEffect(triggerRenderer) {
         // Clear generic notifications surviving a dead prior host; no foreign prefix.
-        triggerRenderer?.cancelAll()
-        onDispose { triggerRenderer?.cancelAll() }
+        if (slot.hostCurrent()) triggerRenderer?.cancelAll()
+        onDispose {
+            if (slot.hostCurrent()) triggerRenderer?.cancelAll()
+            else triggerRenderer?.cancelOwnPosted()
+        }
     }
     LaunchedEffect(triggerState.pending,triggerState.identity,triggerState.revision,triggerChanges,
-        preferences,presentation,authorized,verified,authEpoch,owner,retired,bindingRevision) {
+        preferences,effectivePresentation,authorized,verified,authEpoch,owner,retired,bindingRevision) {
         if (triggerRenderer == null || triggerGateway == null || triggers == null) return@LaunchedEffect
+        if (!slot.hostCurrent()) { triggerRenderer.cancelOwnPosted(); return@LaunchedEffect }
         val triggerOwner = triggerState.identity
         val job = currentCoroutineContext()[Job]
         fun bindingCurrent(identity: TriggerIdentity): Boolean {
             val proof = latestNotificationOwner ?: return false
             return !latestRetired && proof.userId == identity.account && proof.authEpoch == identity.epoch &&
                 proof.generation == identity.probe &&
-                runtime.isActiveNotificationOwner(controller,proof)
+                slot.hostCurrent() && runtime.isActiveNotificationOwner(controller,proof,accountId,slot.hostToken)
         }
         fun allowed(alert: TriggerAlert): Boolean = job?.isActive == true && bindingCurrent(alert.identity) &&
-            mayDeliverTrigger(alert,latestPreferences,triggerGateway.notificationPresentation.value,
+            mayDeliverTrigger(alert,latestPreferences,triggerGateway.notificationPresentation.value.let { current ->
+                val foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                current.copy(foreground = current.foreground && foreground, openedChats = if (foreground) current.openedChats else emptySet())
+            },
                 latestAuthorized && latestVerified && alert.identity.epoch == latestEpoch) {
                 triggerGateway.triggerAlertStillAllowed(alert)
             }
         val bindingReady = triggerOwner?.let(::bindingCurrent) == true
         if (!latestAuthorized || !latestVerified || triggerOwner == null || triggerOwner.epoch != latestEpoch ||
             triggers.currentIdentity() != triggerOwner || !bindingReady || !latestPreferences.enabled) {
-            triggerRenderer.cancelAll()
+            if (slot.hostCurrent()) triggerRenderer.cancelAll() else triggerRenderer.cancelOwnPosted()
         } else {
             // Receipt-time invalidation makes already published Android alerts
             // retractable without touching unrelated notification channels.
@@ -101,9 +126,9 @@ actual fun NotificationsWorkspaceHost(
         mutableStateMapOf<NotificationAvatarKey, ByteArray>()
     }
 
-    DisposableEffect(runtime, controller, authEpoch) {
-        runtime.attachController(controller, authEpoch)
-        onDispose { runtime.detachController(controller, authEpoch) }
+    DisposableEffect(runtime, controller, authEpoch,accountId,slot.hostToken) {
+        runtime.attachController(controller, authEpoch,accountId,slot.hostToken,slot.hostCurrent)
+        onDispose { runtime.detachController(controller, authEpoch,accountId,slot.hostToken) }
     }
 
     // A changed file/revision or revoked grant cannot reuse the previous chat's bytes.
@@ -126,16 +151,18 @@ actual fun NotificationsWorkspaceHost(
         state.groups.map { notificationWithAvatar(it, visible, authEpoch, avatarBytes) }
     }
 
-    LaunchedEffect(enrichedGroups, state.initialized, state.snapshot, state.totalUnreadChats, preferences, presentation, authorized, verified, authEpoch, owner, retired, revision) {
+    LaunchedEffect(enrichedGroups, state.initialized, state.snapshot, state.totalUnreadChats, preferences, effectivePresentation, authorized, verified, authEpoch, owner, retired, revision) {
         runtime.render(
             state = state.copy(groups = enrichedGroups),
             config = preferences,
-            presentation = presentation,
+            presentation = effectivePresentation,
             authorized = authorized,
             identityVerified = verified,
             authEpoch = authEpoch,
             controller = controller,
             expectedOwner = owner,
+            accountId = accountId,
+            hostToken = slot.hostToken,
         )
     }
 }

@@ -74,6 +74,8 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     // Instrumented settings tests exercise the real Ghost controller exposed by Telegram.
     androidTestImplementation(project(":ghost-core"))
+    // Synthetic native account protocol fixture, not a production API dependency.
+    androidTestImplementation(libs.tdlib.kmp.client)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)

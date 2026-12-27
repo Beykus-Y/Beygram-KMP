@@ -11,14 +11,25 @@ import androidx.core.app.NotificationManagerCompat
 import java.util.UUID
 
 /** Separate local muted-chat channel; does not allocate or dismiss ordinary TDLib groups. */
-internal class AndroidTriggerAlerts(private val context: Context) {
+internal class AndroidTriggerAlerts(private val context: Context, private val accountId: String = "legacy") {
+    init { require(isValidNotificationAccountId(accountId)) }
+    private val prefix = if (accountId == "legacy") PREFIX else "$PREFIX${accountId}_"
+    private fun ownsTag(tag: String?): Boolean = tag != null && tag.startsWith(prefix) &&
+        TAG_UUID.matches(tag.removePrefix(prefix))
     private val manager get() = context.getSystemService(NotificationManager::class.java)
     // Only opaque tags are exposed to Android; the local map is bounded and
     // stores notification authority (no message, title, sender or matched word).
     private val posted = LinkedHashMap<String,TriggerAlert>()
     fun cancelAll() {
-        runCatching { manager?.activeNotifications?.filter { it.tag?.startsWith(PREFIX) == true }
+        runCatching { manager?.activeNotifications?.filter { ownsTag(it.tag) }
             ?.forEach { manager?.cancel(it.tag,it.id) } }
+        posted.clear()
+    }
+
+    /** A retired host may retract only the UUIDs it actually posted, never the
+     * whole slot prefix now owned by a newer composition. */
+    fun cancelOwnPosted() {
+        posted.keys.toList().forEach { tag -> runCatching { manager?.cancel(tag,0) } }
         posted.clear()
     }
 
@@ -57,7 +68,7 @@ internal class AndroidTriggerAlerts(private val context: Context) {
         }
         try {
             if (!stillAllowed() || !AndroidNotificationRenderer.canNotify(context)) return
-            nm.activeNotifications.filter { it.tag?.startsWith(PREFIX) == true }
+            nm.activeNotifications.filter { ownsTag(it.tag) }
                 .sortedByDescending { it.postTime }.drop(9)
                 .forEach { nm.cancel(it.tag,it.id); it.tag?.let(posted::remove) }
             while (posted.size >= 10) {
@@ -65,7 +76,7 @@ internal class AndroidTriggerAlerts(private val context: Context) {
                 nm.cancel(oldest,0)
                 posted.remove(oldest)
             }
-            val tag = PREFIX + UUID.randomUUID().toString()
+            val tag = prefix + UUID.randomUUID().toString()
             val notification = builder.build()
             if (!AndroidNotificationRenderer.canNotify(context) || !stillAllowed()) return
             NotificationManagerCompat.from(context).notify(tag,0,notification)
@@ -75,5 +86,8 @@ internal class AndroidTriggerAlerts(private val context: Context) {
         }
     }
 
-    private companion object { const val PREFIX = "beygram_trigger_" }
+    private companion object {
+        const val PREFIX = "beygram_trigger_"
+        val TAG_UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    }
 }
