@@ -1,6 +1,19 @@
 package com.beykus.beygram.kmp.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.skiaShader
@@ -93,6 +106,240 @@ class ChatWorkspaceTest {
         writeFrame("desktop-1120x700",onRoot().captureToImage())
     }
 
+
+    @Test fun compact320UsesWholeThreadRetainsFolderNavAndSecondaryActions() = runDesktopComposeUiTest(320,640) {
+        val chat = UiChat(42, "Inbox fixture", statusText = "был(а) недавно")
+        var selected by mutableStateOf<Long?>(null)
+        var profile by mutableStateOf(false)
+        var nav = 0
+        var searched = 0L
+        var called = 0L
+        var sends = 0
+        var voiceActive by mutableStateOf(false)
+        setContent {
+            BeyGramTheme(BeyGramThemeMode.Amoled, BeyGramStyle.LiquidGlass) {
+                CompositionLocalProvider(LocalDesktopChrome provides DesktopChromeSlots(
+                    railTop = { Text("Wide menu", Modifier.testTag("wideMenuFixture")) },
+                    compactNavigation = { TextButton(onClick = { nav++ }) { Text("Compact menu") } },
+                )) {
+                    ChatWorkspace(
+                        ChatWorkspaceState(listOf(chat, two), selected, listOf(UiMessage(1,"A synthetic message",false))),
+                        ChatWorkspaceActions(
+                            openChat = { selected = it }, closeChat = { selected = null }, sendMessage = { _, _ -> sends++ },
+                            searchInChat = { searched = it }, callChat = { called = it },
+                        ),
+                        hooks = ChatWorkspaceHooks(
+                            folderRailSlot = { Text("Wide folders") },
+                            folderTabsSlot = { Text("Compact folders") },
+                            onOpenProfile = { if (it == chat.id) profile = true },
+                            composerVoiceActive = voiceActive,
+                            rightInspectorSlot = if (profile) ({
+                                TextButton(onClick = { profile = false }, modifier = Modifier.testTag("closeCompactProfile")) {
+                                    Text("Close actual inspector slot")
+                                }
+                            }) else null,
+                        ),
+                    )
+                }
+            }
+        }
+        onNodeWithTag("workspaceCompactNavigation").assertIsDisplayed()
+        onNodeWithTag("workspaceDesktopRail").assertDoesNotExist()
+        onNodeWithText("Compact folders").assertIsDisplayed()
+        onNodeWithText("Compact menu").performClick()
+        runOnIdle { assertEquals(1, nav) }
+        writeFrame("phone-320x640-compact-list", onRoot().captureToImage())
+        onNodeWithText(chat.title).performClick()
+        onNodeWithTag("workspaceDesktopRail").assertDoesNotExist()
+        onNodeWithTag("workspaceCompactNavigation").assertDoesNotExist()
+        val rootWidth = onRoot(useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        val feedWidth = onNodeWithTag("chatTimeline", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        assertTrue(feedWidth >= rootWidth * 0.90f, "Compact thread must use >=90% of the viewport ($feedWidth/$rootWidth)")
+        writeFrame("phone-320x640-compact-chat", onRoot().captureToImage())
+        val normalHeader = onNodeWithTag("chatHeader", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(normalHeader.height in 48f..72f, "Normal 320dp header remains a single original-style row")
+        for (tag in listOf("chatHeaderTitle", "chatHeaderStatus")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(layouts)) }
+            assertTrue(layouts.isNotEmpty())
+            assertTrue(layouts.none { it.hasVisualOverflow }, "Short fixture title/status must fit: $tag " +
+                layouts.joinToString { "size=${it.size}, constraints=${it.layoutInput.constraints}, paragraphWidth=${it.multiParagraph.width}, lines=${it.lineCount}/${it.layoutInput.maxLines}, widthOverflow=${it.didOverflowWidth}, heightOverflow=${it.didOverflowHeight}" })
+        }
+        for (node in listOf(onNodeWithTag("chatBackButton", useUnmergedTree = true),
+            onNodeWithTag("chatHeaderOverflow", useUnmergedTree = true),
+            onNodeWithContentDescription("Поиск по сообщениям", useUnmergedTree = true))) {
+            val bounds = node.fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.width >= 48f && bounds.height >= 48f, "Compact header tap target must stay 48dp: $bounds")
+        }
+        onNodeWithContentDescription("Поиск по сообщениям").performClick()
+        runOnIdle { assertEquals(chat.id,searched) }
+        onNodeWithTag("chatHeaderOverflow").performClick()
+        onNodeWithTag("chatOverflowCall").assertIsEnabled().performClick()
+        runOnIdle { assertEquals(chat.id,called) }
+        onNodeWithTag("composerField").performClick().performTextInput("Retained draft")
+        onNodeWithTag("composerField").assertIsFocused()
+        val retainedSend = assertNotNull(onNodeWithTag("composerSend").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        onNodeWithTag("chatHeaderOverflow").performClick()
+        onNodeWithTag("chatOverflowProfile").assertIsEnabled().performClick()
+        onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
+        onNodeWithTag("chatHeader").assertIsNotDisplayed()
+        assertTrue(onAllNodes(hasTestTag("composerField") and isFocused(), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        // A callback captured before the compact cover may not dispatch now.
+        runOnIdle { retainedSend() }
+        waitForIdle()
+        runOnIdle { assertEquals(0, sends) }
+        onNodeWithTag("closeCompactProfile").performClick()
+        onNodeWithTag("composerField").assertTextContains("Retained draft").assertIsNotFocused()
+        // An active/sending voice state must never hide its composer behind a compact profile.
+        runOnIdle { voiceActive = true }
+        onNodeWithTag("chatHeaderOverflow").performClick()
+        onNodeWithTag("chatOverflowProfile").assertIsNotEnabled()
+        onNodeWithTag("chatOverflowCall").performClick()
+        onNodeWithTag("workspaceCompactProfile").assertDoesNotExist()
+        onNodeWithTag("chatHeader").assertIsDisplayed()
+        runOnIdle { voiceActive = false }
+        onNodeWithTag("composerField").assertTextContains("Retained draft")
+        runOnIdle { assertEquals(0, sends) }
+        onNodeWithContentDescription("Назад").performClick()
+        onNodeWithTag("workspaceCompactNavigation").assertIsDisplayed()
+        onNodeWithText("Compact folders").assertIsDisplayed()
+    }
+
+    @Test fun compactHeaderKeepsFullIdentityWidthAtNarrowAndAccessibleSizesAndBoundsLongNames() = runDesktopComposeUiTest(320,640) {
+        var fontScale by mutableStateOf(1f)
+        var widthDp by mutableStateOf(280)
+        var title by mutableStateOf("Inbox fixture")
+        var called = 0L
+        var searched = 0L
+        var profiled = 0L
+        setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+                BeyGramTheme(BeyGramThemeMode.Dark, BeyGramStyle.Material) {
+                    Box(Modifier.width(widthDp.dp).fillMaxHeight()) {
+                        val chat = UiChat(42, title, statusText = "был(а) недавно")
+                        ChatWorkspace(
+                            ChatWorkspaceState(listOf(chat), chat.id, listOf(UiMessage(1,"Fixture",false))),
+                            ChatWorkspaceActions({},{},{_,_->}, searchInChat = { searched = it }, callChat = { called = it }),
+                            hooks = ChatWorkspaceHooks(onOpenProfile = { profiled = it }),
+                        )
+                    }
+                }
+            }
+        }
+        fun layout(tag: String): TextLayoutResult {
+            val results = mutableListOf<TextLayoutResult>()
+            onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(results)) }
+            return results.single()
+        }
+        fun bounds(tag: String) = onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        for ((width, scale) in listOf(280 to 1f, 320 to 2f)) {
+            runOnIdle { widthDp = width; fontScale = scale; title = "Inbox fixture" }
+            val back = bounds("chatBackButton")
+            val overflow = bounds("chatHeaderOverflow")
+            val search = onNodeWithContentDescription("Поиск по сообщениям", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val profile = bounds("chatHeaderProfile")
+            for (hit in listOf(back, search, overflow, profile)) {
+                assertTrue(hit.width >= 48f && hit.height >= 48f, "All header actions retain 48dp hit targets: $hit")
+            }
+            assertTrue(profile.top >= maxOf(back.bottom, search.bottom, overflow.bottom) - 0.5f,
+                "Narrow/large-text identity occupies a separate full-width row")
+            assertEquals(width.toFloat(), profile.width, 1f)
+            for (tag in listOf("chatHeaderTitle","chatHeaderStatus")) {
+                val result = layout(tag)
+                assertTrue(!result.hasVisualOverflow, "Short identity fits at ${width}dp / ${scale}x: $tag")
+                assertTrue(result.size.width >= width - 60, "Identity text uses its allocated row, not intrinsic width")
+            }
+            writeFrame("compact-header-${width}dp-${scale}x", onRoot().captureToImage())
+            onNodeWithContentDescription("Поиск по сообщениям").performClick()
+            onNodeWithTag("chatHeaderProfile", useUnmergedTree = true).performClick()
+            onNodeWithTag("chatHeaderOverflow").performClick()
+            onNodeWithTag("chatOverflowCall").assertIsEnabled().performClick()
+            runOnIdle { assertEquals(42L,searched); assertEquals(42L,profiled); assertEquals(42L,called) }
+
+            runOnIdle { title = "Максимилиан Александрович ".repeat(12) }
+            val longTitle = layout("chatHeaderTitle")
+            assertEquals(2, longTitle.lineCount)
+            assertEquals(TextOverflow.Ellipsis, longTitle.layoutInput.overflow)
+            assertTrue(longTitle.isLineEllipsized(longTitle.lineCount - 1), "Long names must use bounded ellipsis")
+            assertTrue(!layout("chatHeaderStatus").hasVisualOverflow)
+            assertTrue(bounds("chatHeaderStatus").top >= bounds("chatHeaderTitle").bottom - 0.5f)
+            assertTrue(bounds("chatTimeline").top >= bounds("chatHeaderStatus").bottom - 0.5f)
+        }
+    }
+
+    @Test fun compactUsesOriginalWarmCanvasAndBottomAlignedThreadAcrossStyles() = runDesktopComposeUiTest(320,640) {
+        var mode by mutableStateOf(BeyGramThemeMode.Dark)
+        var style by mutableStateOf(BeyGramStyle.Material)
+        setContent {
+            BeyGramTheme(mode, style) {
+                ChatWorkspace(
+                    ChatWorkspaceState(listOf(one), one.id, listOf(UiMessage(1,"A synthetic short message",false))),
+                    ChatWorkspaceActions({},{},{_,_->}),
+                )
+            }
+        }
+        for (requestedStyle in BeyGramStyle.entries) for (requestedMode in listOf(
+            BeyGramThemeMode.Dark, BeyGramThemeMode.Light, BeyGramThemeMode.Amoled,
+        )) {
+            runOnIdle { style = requestedStyle; mode = requestedMode }
+            val composer = onNodeWithTag("compactComposerPill", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val timeline = onNodeWithTag("chatTimeline", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val message = onNodeWithText("A synthetic short message", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertEquals(320f, timeline.width, 1f, "No inset desktop panel on compact")
+            assertTrue(composer.top - message.bottom in 0f..64f, "Short history must be bottom-aligned")
+            val canvas = onRoot().captureToImage()
+            val pixel = IntArray(1)
+            canvas.readPixels(pixel, startX = 160, startY = timeline.top.toInt() + 8, width = 1, height = 1)
+            val expected = when(requestedMode) {
+                BeyGramThemeMode.Light -> Color(0xFFFAF8F5)
+                BeyGramThemeMode.Dark -> Color(0xFF161417)
+                else -> Color.Black
+            }
+            assertEquals(expected.toArgb(), pixel.single(), "Exact original warm canvas; AMOLED remains black")
+            writeFrame("compact-original-${requestedStyle.name.lowercase()}-${requestedMode.name.lowercase()}", canvas)
+        }
+    }
+
+    @Test fun wide1120RetainsDesktopRailAndDirectHeaderActions() = runDesktopComposeUiTest(1120,760) {
+        var selected by mutableStateOf<Long?>(null)
+        var called = 0L
+        var profiled = 0L
+        setContent {
+            BeyGramTheme {
+                CompositionLocalProvider(LocalDesktopChrome provides DesktopChromeSlots(
+                    railTop = { Text("Wide menu", Modifier.testTag("wideMenuFixture")) },
+                    compactNavigation = { Text("Compact menu") },
+                )) {
+                    ChatWorkspace(
+                        ChatWorkspaceState(listOf(one,two), selected, listOf(UiMessage(1,"Desktop synthetic message",false))),
+                        ChatWorkspaceActions({ selected = it }, { selected = null }, { _, _ -> },
+                            searchInChat = {}, callChat = { called = it }),
+                        hooks = ChatWorkspaceHooks(onOpenProfile = { profiled = it }),
+                    )
+                }
+            }
+        }
+        onNodeWithTag("workspaceDesktopRail").assertIsDisplayed()
+        val rail = onNodeWithTag("workspaceDesktopRail", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        assertEquals(68f, rail, 1f)
+        onNodeWithTag("workspaceCompactNavigation").assertDoesNotExist()
+        onNodeWithText(one.title).performClick()
+        onNodeWithText(two.title).assertIsDisplayed()
+        onNodeWithTag("workspaceDesktopRail").assertIsDisplayed()
+        onNodeWithTag("chatHeaderOverflow").assertDoesNotExist()
+        onNodeWithContentDescription("Позвонить").performClick()
+        onNodeWithContentDescription("Профиль").performClick()
+        runOnIdle { assertEquals(one.id,called); assertEquals(one.id,profiled) }
+        writeFrame("desktop-1120x760-wide-rail", onRoot().captureToImage())
+    }
+
     @Test fun rejectedSendKeepsDraftAndRetryClearsItOnlyAfterSuccess() = runDesktopComposeUiTest(390,844) {
         var attempts=0
         setContent {
@@ -181,7 +428,7 @@ class ChatWorkspaceTest {
             val background=onRoot().captureToImage()
             val id=variant.name.lowercase()+"-"+if(isPortable) "portable" else "skia"
             assertIconContrast(page,back,"$id Back")
-            assertGlyphContrast(page,background,placeholder,palette.muted.toArgb(),"$id placeholder")
+            assertGlyphContrast(page,background,placeholder,compactChatPalette(palette).muted.toArgb(),"$id placeholder")
             writeFrame("contrast-$id-390x844",page)
         }
     }
