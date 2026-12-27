@@ -82,6 +82,7 @@ data class UiSharedMediaItem(
     val url: String? = null,
     val isAudio: Boolean = false,
     val dateSeconds: Int = 0,
+    val previewVersion: Long = 0L,
 )
 
 data class UiSharedMediaTabState(

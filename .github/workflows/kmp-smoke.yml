@@ -77,6 +77,15 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: incoming-formatting-proof-windows
+          path: |
+            composeApp/build/reports/chat-media-frames/incoming-formatting-compact.png
+            composeApp/build/reports/chat-media-frames/incoming-formatting-wide.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: attachment-review-proof-windows
           path: |
             composeApp/build/reports/chat-media-frames/attachment-review-wide.png
@@ -118,6 +127,7 @@ jobs:
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.ChatWorkspaceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GhostTdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.OwnProfileNameDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkTest.xml
@@ -137,6 +147,11 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTimelineReplyTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NativeMessageTextTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.IncomingFormattingAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatTimelineTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
@@ -251,6 +266,15 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: incoming-formatting-proof-linux
+          path: |
+            composeApp/build/reports/chat-media-frames/incoming-formatting-compact.png
+            composeApp/build/reports/chat-media-frames/incoming-formatting-wide.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: attachment-review-proof-linux
           path: |
             composeApp/build/reports/chat-media-frames/attachment-review-wide.png
@@ -292,6 +316,7 @@ jobs:
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.ChatWorkspaceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GhostTdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.OwnProfileNameDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkTest.xml
@@ -311,6 +336,11 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTimelineReplyTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NativeMessageTextTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.IncomingFormattingAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatTimelineTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
