@@ -60,10 +60,12 @@ internal class HistoricalChatRoute {
         val revision = searchSession.ownerRevision
         suspend fun authorized(): Boolean = ownerCurrent() && searchSession.chatId == chatId &&
             searchSession.isCurrent() && window.chatId == chatId &&
+            ((searchSession as? PreviewConcealmentSource)?.previewConcealment?.value?.version ?: 0L) == window.previewVersion &&
             gateway.chatSearchIdentityVerified.value &&
             gateway.chatSearchOwnerRevision.value == revision && searchSession.isWindowCurrent(window) &&
             // isWindowCurrent may suspend; repeat the local and native identity gates.
             ownerCurrent() && searchSession.isCurrent() && gateway.chatSearchIdentityVerified.value &&
+            ((searchSession as? PreviewConcealmentSource)?.previewConcealment?.value?.version ?: 0L) == window.previewVersion &&
             gateway.chatSearchOwnerRevision.value == revision
         if (!authorized() || draftResumePending() || voiceBusy()) return false
         val draft = draftProvider()

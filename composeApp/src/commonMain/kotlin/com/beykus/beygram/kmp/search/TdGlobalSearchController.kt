@@ -4,6 +4,11 @@ import com.beykus.beygram.kmp.ChatMediaKind
 import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.runCatchingExceptCancellation
+import com.beykus.beygram.kmp.CONCEALED_MESSAGE_TEXT
+import com.beykus.beygram.kmp.hasConcealedDisplayText
+import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
+import com.beykus.beygram.kmp.SearchPreviewChanged
+import com.beykus.beygram.kmp.emptyPreviewConcealment
 import io.xbot.tdlib.api.Chat
 import io.xbot.tdlib.api.TdFunction
 import io.xbot.tdlib.api.TdObject
@@ -55,8 +60,11 @@ internal class TdGlobalSearchController(
     private val onChatLoaded: (Chat) -> Unit,
     private val issueAvatar: (Chat) -> ChatMediaRef?,
     private val loadChat: suspend (TdClient, Long) -> Chat,
+    private val current: () -> Boolean = { true },
+    private val concealment: () -> PreviewConcealmentSnapshot = { emptyPreviewConcealment },
     private val messageChatAllowed: ((Chat) -> Boolean)? = null,
     private val messageRowAllowed: ((Message) -> Boolean)? = null,
+    private val messagePlaceholderAllowed: ((Message) -> Boolean)? = null,
     private val messageDispatch: (suspend (TdFunction<out TdObject>) -> TdObject)? = null,
     private val messageMetadata: (suspend (Chat) -> ChatMediaRef?)? = null,
 ) : GlobalSearchGateway {
@@ -67,11 +75,11 @@ internal class TdGlobalSearchController(
     /** Global message search uses one immutable native receipt, including
      * enrichment RPCs. Generic chat searches retain the original dispatch. */
     @Suppress("UNCHECKED_CAST")
-    private suspend fun <T : TdObject> messageSend(request: TdFunction<T>): T =
-        messageDispatch?.invoke(request)?.let { it as T } ?: td.send(request)
+    private suspend fun <T : TdObject> messageSend(request: TdFunction<T>, client: TdClient = td): T =
+        messageDispatch?.invoke(request)?.let { it as T } ?: client.send(request)
 
-    private suspend fun messageChat(id: Long): Chat = if (messageDispatch != null) messageSend(GetChat(chatId = id))
-        else loadChat(td, id)
+    private suspend fun messageChat(client: TdClient, id: Long): Chat = if (messageDispatch != null) messageSend(GetChat(chatId = id), client)
+        else loadChat(client, id)
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
         runCatchingExceptCancellation {
@@ -120,6 +128,12 @@ internal class TdGlobalSearchController(
     ): Result<GlobalMessageSearchPage> = runCatchingExceptCancellation {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@runCatchingExceptCancellation GlobalMessageSearchPage(emptyList(), emptyMap(), "")
+        val client = td
+        val requestedAt = concealment().version
+        fun requireCurrent() {
+            if (!current() || client !== td || concealment().version != requestedAt) throw SearchPreviewChanged()
+        }
+        requireCurrent()
         val minDate = filter.period.minDate(currentEpochSeconds()) ?: 0
         val found = messageSend(
             SearchMessages(
@@ -131,24 +145,42 @@ internal class TdGlobalSearchController(
                 chatTypeFilter = filter.chatType?.toTdChatTypeFilter(),
                 minDate = minDate,
                 maxDate = 0,
-            )
+            ), client,
         )
+        requireCurrent()
         val rawMessages = found.messages
         val chatIds = rawMessages.map { it.chatId }.distinct()
-        val chatMap = loadChats(chatIds, isPublic = false, forMessages = true).associateBy { it.id }
+        val chatMap = loadChats(chatIds, isPublic = false, client = client, forMessages = true).associateBy { it.id }
+        requireCurrent()
         val visibleMessages = rawMessages.filter { chatMap[it.chatId]?.isSecret != true &&
-            (messageChatAllowed == null || chatMap[it.chatId] != null) && messageRowAllowed?.invoke(it) != false }
-        val senderNames = resolveSenders(visibleMessages, chatMap)
-        val hits = visibleMessages.filter { messageRowAllowed?.invoke(it) != false }.map { msg ->
+            (messageChatAllowed == null || chatMap[it.chatId] != null) &&
+            (messageRowAllowed?.invoke(it) != false || messagePlaceholderAllowed?.invoke(it) == true) }
+        val beforeEnrichment = concealment()
+        val senderNames = resolveSenders(visibleMessages.filter {
+            messageRowAllowed?.invoke(it) != false && !beforeEnrichment.masks(it.chatId, it.id, requestedAt) &&
+                !it.content.hasConcealedDisplayText()
+        }, chatMap, client)
+        requireCurrent()
+        val previews = concealment()
+        val hits = visibleMessages.mapNotNull { msg ->
+            val ordinaryAllowed = messageRowAllowed?.invoke(msg) != false
+            val placeholder = !ordinaryAllowed && messagePlaceholderAllowed?.invoke(msg) == true &&
+                previews.hasActiveConcealment(msg.chatId, msg.id)
+            if (!ordinaryAllowed && !placeholder) return@mapNotNull null
+            val concealed = placeholder || previews.masks(msg.chatId, msg.id, requestedAt) ||
+                msg.content.hasConcealedDisplayText()
+            val canNavigate = ordinaryAllowed && !concealed
             GlobalSearchMessageHit(
                 chatId = msg.chatId,
                 messageId = msg.id,
-                text = msg.chatBody(),
-                senderName = senderNames[msg.chatId to msg.id].orEmpty(),
-                dateSeconds = msg.date.toLong(),
-                mediaKind = msg.searchMediaKind(),
+                text = if (concealed) CONCEALED_MESSAGE_TEXT else msg.chatBody(),
+                senderName = if (concealed) "" else senderNames[msg.chatId to msg.id].orEmpty(),
+                dateSeconds = if (concealed) 0L else msg.date.toLong(),
+                mediaKind = if (concealed) null else msg.searchMediaKind(),
+                navigationAllowed = canNavigate,
             )
         }
+        requireCurrent()
         GlobalMessageSearchPage(
             messages = hits,
             chats = chatMap.filterValues { !it.isSecret },
@@ -156,18 +188,18 @@ internal class TdGlobalSearchController(
         )
     }
 
-    private suspend fun loadChats(ids: List<Long>, isPublic: Boolean, forMessages: Boolean = false): List<GlobalSearchChatItem> = coroutineScope {
+    private suspend fun loadChats(ids: List<Long>, isPublic: Boolean, client: TdClient = td, forMessages: Boolean = false): List<GlobalSearchChatItem> = coroutineScope {
         val result = mutableListOf<GlobalSearchChatItem>()
         for (chunk in ids.distinct().chunked(SEARCH_RPC_CONCURRENCY)) {
             val batch = chunk.map { id ->
                 async {
                     try {
-                        val chat = if (forMessages) messageChat(id) else loadChat(td, id)
+                        val chat = if (forMessages) messageChat(client, id) else loadChat(client, id)
                         if (forMessages && messageChatAllowed != null && (chat.id != id || !messageChatAllowed.invoke(chat))) return@async null
                         if (!forMessages || messageMetadata == null) onChatLoaded(chat)
                         val isBot = (chat.type as? ChatTypePrivate)?.let { priv ->
                             try {
-                                (if (forMessages) messageSend(GetUser(userId = priv.userId)) else td.send(GetUser(userId = priv.userId))).type is UserTypeBot
+                                (if (forMessages) messageSend(GetUser(userId = priv.userId), client) else client.send(GetUser(userId = priv.userId))).type is UserTypeBot
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -194,6 +226,7 @@ internal class TdGlobalSearchController(
     private suspend fun resolveSenders(
         messages: List<Message>,
         chats: Map<Long, GlobalSearchChatItem>,
+        client: TdClient,
     ): Map<Pair<Long, Long>, String> = coroutineScope {
         val userNames = mutableMapOf<Long, String>()
         val userIds = messages.mapNotNull { (it.senderId as? MessageSenderUser)?.userId }.distinct()
@@ -201,7 +234,7 @@ internal class TdGlobalSearchController(
             val resolved = chunk.map { uid ->
                 uid to async {
                     try {
-                        val user = messageSend(GetUser(userId = uid))
+                        val user = messageSend(GetUser(userId = uid), client)
                         listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -224,7 +257,7 @@ internal class TdGlobalSearchController(
             chunk.map { chatId ->
                 chatId to async {
                     try {
-                        messageChat(chatId).title
+                        messageChat(client, chatId).title
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

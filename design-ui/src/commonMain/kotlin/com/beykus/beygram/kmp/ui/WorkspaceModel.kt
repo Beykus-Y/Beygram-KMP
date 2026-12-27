@@ -45,6 +45,8 @@ data class UiMessage(
     val reactions: List<UiReaction> = emptyList(),
     val day: UiMessageDay? = null,
     val replyTargetId: Long? = null,
+    val textStyles: List<TimelineTextSpan> = emptyList(),
+    val hasConcealedText: Boolean = false,
 )
 
 data class UiTrack(
@@ -112,6 +114,18 @@ class UiTextDraftBinding(
     override fun toString() = "UiTextDraftBinding(chatId=$chatId, revision=$revision)"
 }
 
+/** Editing is a transient, separately authorized message operation, not a
+ * replacement for the chat's ordinary local or synchronized draft. */
+class UiMessageEditBinding(
+    val chatId: Long,
+    val sessionKey: Any,
+    val text: String,
+    val isCurrent: () -> Boolean,
+    val isUnchanged: () -> Boolean,
+    val edit: (String) -> Unit,
+    val submit: suspend (String) -> Unit,
+)
+
 /** The same composer action sends either text or the reviewed attachment snapshot. */
 class UiAttachmentComposerBinding(
     val active: Boolean,
@@ -178,6 +192,7 @@ data class ChatWorkspaceHooks(
     val compactCallsSelected: Boolean = false,
     /** Scope for closing a wide row context menu on real owner/list changes, including Archive. */
     val chatRowMenuScope: Any? = null,
+    val messageEdit: UiMessageEditBinding? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */

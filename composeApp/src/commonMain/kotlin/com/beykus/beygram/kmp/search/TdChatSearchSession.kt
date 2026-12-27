@@ -1,6 +1,11 @@
 package com.beykus.beygram.kmp.search
 
 import com.beykus.beygram.kmp.previewText
+import com.beykus.beygram.kmp.CONCEALED_MESSAGE_TEXT
+import com.beykus.beygram.kmp.PreviewConcealmentSource
+import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
+import com.beykus.beygram.kmp.SearchPreviewChanged
+import com.beykus.beygram.kmp.emptyPreviewConcealmentFlow
 import io.xbot.tdlib.api.*
 import kotlinx.coroutines.flow.StateFlow
 
@@ -37,7 +42,8 @@ internal class TdChatSearchSession(
     private val windowCurrent: suspend (ChatSearchWindow) -> Boolean = { true },
     override val privacyRevoked: StateFlow<Boolean>? = null,
     private val releaseGlobalContext: () -> Unit = {},
-) : ChatSearchSession {
+    override val previewConcealment: StateFlow<PreviewConcealmentSnapshot> = emptyPreviewConcealmentFlow,
+) : ChatSearchSession, PreviewConcealmentSource {
     override fun isCurrent(): Boolean = current()
     override fun closeGlobalContext() = releaseGlobalContext()
     private fun assertCurrent() { if (!current()) throw ChatSearchOwnerChanged() }
@@ -58,25 +64,34 @@ internal class TdChatSearchSession(
         require(fromMessageId >= 0)
         if (!criteria.active) return ChatSearchPage(emptyList(), 0, 0)
         val requestedAt = visibilityVersion()
+        val previewVersion = previewConcealment.value.version
         val found = dispatch(chatSearchRequest(chatId, criteria, fromMessageId)) as FoundChatMessages
         assertCurrent()
+        val previews = previewConcealment.value
+        if (previews.version != previewVersion) throw SearchPreviewChanged()
         val hits = found.messages.filterNotNull().filter { message ->
             message.chatId == chatId && message.id > 0 && stillVisible(message, requestedAt)
         }.distinctBy { it.id }.map { message ->
-            ChatSearchHit(chatId, message.id, message.previewText().take(240), message.date.toLong())
+            val text = if (previews.masks(chatId, message.id, previewVersion)) CONCEALED_MESSAGE_TEXT
+                else message.previewText().take(240)
+            ChatSearchHit(chatId, message.id, text, message.date.toLong())
         }
         assertCurrent()
+        if (previewConcealment.value.version != previewVersion) throw SearchPreviewChanged()
         return ChatSearchPage(hits, found.nextFromMessageId, found.totalCount)
     }
 
     override suspend fun isWindowCurrent(window: ChatSearchWindow): Boolean =
-        super<ChatSearchSession>.isWindowCurrent(window) && windowCurrent(window) && isCurrent()
+        super<ChatSearchSession>.isWindowCurrent(window) && previewConcealment.value.version == window.previewVersion &&
+            windowCurrent(window) && isCurrent() && previewConcealment.value.version == window.previewVersion
 
     override suspend fun window(messageId: Long): ChatSearchWindow? {
         assertCurrent()
         require(messageId > 0)
+        val previewVersion = previewConcealment.value.version
         val window = contextWindow(messageId)
         assertCurrent()
-        return window
+        if (previewConcealment.value.version != previewVersion) throw SearchPreviewChanged()
+        return window?.let { if (it.previewVersion == previewVersion) it else it.copy(previewVersion = previewVersion) }
     }
 }

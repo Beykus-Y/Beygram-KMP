@@ -43,6 +43,12 @@ class GlobalMessageNavigationNativeTest {
         assertFalse(session.isCurrent(oldSelection))
         assertNull(session.selectMessage(42, 20, oldPublication), "retained rendered callback cannot resolve replacement page")
         assertEquals(updated, assertNotNull(session.selectMessage(42, 20)).hit)
+        val beforePreview = assertNotNull(session.selectMessage(42, 20))
+        session.messagePreviewVersion++
+        assertFalse(session.isCurrent(beforePreview))
+        session.publishMessages(GlobalMessageSearchPage(listOf(updated.copy(text = CONCEALED_MESSAGE_TEXT,
+            navigationAllowed = false)), mapOf(42L to chat), ""), session.messageRequestVersion)
+        assertNull(session.selectMessage(42, 20), "a safe placeholder never authorizes navigation")
     }
 
     @Test fun exactGlobalNativeContextDeniesForeignProtectedTimedAndStaleHitsWithoutMediaOrMemory() = runTest {
@@ -182,6 +188,73 @@ class GlobalMessageNavigationNativeTest {
                         assertTrue(native.requestsOf(rpc).isEmpty(), "Unexpected privacy-revoked RPC: $rpc")
                 } finally { gateway.shutdown(); native.finish() }
             }
+        } }
+    }
+
+    @Test fun concealedEditPlaceholderNeverGrantsContextAndHardDenialDominates() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(30_000) {
+            val raw = "fixture hidden url https://old.invalid/secret"
+            val old1 = tdMessageBase(20, 42, tdTextContent(raw))
+            val old2 = tdMessageBase(21, 42, tdTextContent("other hidden fixture"))
+            val ordinary = tdMessageBase(22, 42, tdTextContent("ordinary target"))
+            val freshSpoiler = tdMessageBase(23, 42, formattingTextContent(raw,
+                listOf(formattingEntity(0, raw.length, "textEntityTypeSpoiler"))))
+            val native = EngineTdFixture().apply {
+                chatTitles[42] = "Native concealment target"
+                chatHistories[42] = mutableListOf(old1, old2, ordinary, freshSpoiler)
+                musicSearchPages["hidden" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(old1, old2, freshSpoiler), "next")
+            }
+            val gateway = TdGateway("fixture-global-placeholder", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                gateway.verifiedDocumentOwner.first { it != null }
+                val probe = gateway.chatSearchOwnerRevision.value
+                val initial = gateway.searchGlobalMessages("hidden").getOrThrow()
+                assertFalse(initial.messages.single { it.messageId == 23L }.navigationAllowed)
+                native.emitFormattingContent(42, 20, formattingTextContent(raw,
+                    listOf(formattingEntity(0, raw.length, "textEntityTypeSpoiler"))))
+                native.emitFormattingContent(42, 21, formattingTextContent("other hidden fixture",
+                    listOf(formattingEntity(0, "other hidden fixture".length, "textEntityTypeSpoiler"))))
+                native.emitConnectionState("connectionStateConnecting")
+                gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+
+                // Search deliberately returns stale pre-edit data. The positive
+                // concealment and bounded edit-only fact permit only safe labels.
+                val concealed = gateway.searchGlobalMessages("hidden").getOrThrow()
+                assertEquals(listOf(20L, 21L, 23L), concealed.messages.map { it.messageId })
+                assertEquals("next", concealed.nextOffset)
+                assertTrue(concealed.messages.all { it.text == CONCEALED_MESSAGE_TEXT &&
+                    !it.navigationAllowed && it.senderName.isEmpty() && it.mediaKind == null && it.dateSeconds == 0L })
+                val before = native.requestsOf("getChatHistory").size
+                for (id in listOf(20L,21L,23L)) {
+                    val denied = assertNotNull(gateway.openGlobalMessageSearch(42, probe))
+                    assertNull(denied.window(id))
+                    denied.closeGlobalContext()
+                }
+                assertEquals(before, native.requestsOf("getChatHistory").size)
+
+                // Nonzero preview stamp must survive exact window object identity.
+                val route = assertNotNull(gateway.openGlobalMessageSearch(42, probe))
+                val window = assertNotNull(route.window(22))
+                assertTrue(window.previewVersion > 0L)
+                assertTrue(route.isWindowCurrent(window))
+                assertTrue(window.page.rows.none { it.body.contains(raw) })
+                assertTrue(window.page.rows.all { it.media == null })
+                route.closeGlobalContext()
+
+                // Hard denials dominate the earlier edit-only placeholder, even
+                // when both the native page and exact positive ledger are stale.
+                native.emitUpdate(globalMessagePrivacyEvent("ephemeral", 42, 20))
+                native.emitUpdate(buildJsonObject {
+                    put("@type", "updateDeleteMessages"); put("chat_id", 42L)
+                    put("message_ids", buildJsonArray { add(21L) }); put("is_permanent", true); put("from_cache", false)
+                })
+                native.emitConnectionState("connectionStateReady")
+                gateway.connectionState.first { it == TdConnectionStatus.Ready }
+                val after = gateway.searchGlobalMessages("hidden").getOrThrow()
+                assertEquals(listOf(23L), after.messages.map { it.messageId })
+                assertFalse(after.messages.single().navigationAllowed)
+            } finally { gateway.shutdown(); native.finish() }
         } }
     }
 

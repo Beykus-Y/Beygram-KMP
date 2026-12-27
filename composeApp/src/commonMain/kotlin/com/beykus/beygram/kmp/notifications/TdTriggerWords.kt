@@ -1,6 +1,8 @@
 package com.beykus.beygram.kmp.notifications
 
 import com.beykus.beygram.kmp.ghost.canEnterGhostArchive
+import com.beykus.beygram.kmp.nativeFormattedText
+import com.beykus.beygram.kmp.hasConcealedDisplayText
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
@@ -392,13 +394,7 @@ internal class TdTriggerWords(
     }
 }
 
-private fun triggerText(content: MessageContent): String? = when (content) {
-    is MessageText -> content.text.text
-    is MessagePhoto -> content.caption.text
-    is MessageVideo -> content.caption.text
-    is MessageAnimation -> content.caption.text
-    is MessageAudio -> content.caption.text
-    is MessageDocument -> content.caption.text
-    is MessageVoiceNote -> content.caption.text
-    else -> null
-}?.takeIf { it.isNotBlank() }
+// Never disclose a concealed word through an alert about its hidden occurrence.
+internal fun triggerText(content: MessageContent): String? =
+    content.nativeFormattedText()?.takeUnless { it.hasConcealedDisplayText() }
+        ?.text?.takeIf { it.isNotBlank() }

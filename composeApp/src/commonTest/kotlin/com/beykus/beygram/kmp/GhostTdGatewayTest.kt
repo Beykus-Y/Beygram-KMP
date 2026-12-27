@@ -82,7 +82,8 @@ class GhostTdGatewayTest {
             try {
                 gateway.loginToReady()
                 assertEquals(GhostModeConfig.Normal, gateway.ghost.config)
-                assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
 
                 assertEquals(GhostRequestResult.Sent, gateway.sendTyping(42, true))
                 assertEquals(GhostRequestResult.Sent, gateway.sendTyping(42, false))
@@ -232,14 +233,16 @@ class GhostTdGatewayTest {
             val gateway = TdGateway("fixture-only", native, controller)
             try {
                 gateway.loginToReady()
-                assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
 
                 // A from-cache deletion must not mark the message as deleted.
                 val changed = async(start = CoroutineStart.UNDISPATCHED) { gateway.changedChats.first { it == 42L } }
                 native.emitDelete(42, listOf(7), fromCache = true, permanent = true)
                 assertEquals(42L, withTimeout(4_000) { changed.await() })
                 delay(100)
-                assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
 
                 native.emitDelete(42, listOf(7), fromCache = false, permanent = true)
                 val rows = awaitHistory(gateway, 42) { list -> list.any { it.deleted } }
@@ -269,7 +272,8 @@ class GhostTdGatewayTest {
             val gateway = TdGateway("fixture-only", native, controller)
             try {
                 gateway.loginToReady()
-                assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
 
                 // UpdateMessageEdited without new content marks the message edited; there is no earlier text to keep.
                 native.emitEdited(42, 7)
@@ -368,7 +372,8 @@ class GhostTdGatewayTest {
             val gateway = TdGateway("fixture-only", native, GhostModeController(GhostModeConfig.Normal))
             try {
                 gateway.loginToReady()
-                assertEquals(listOf(TextRow(7, "fixture", false)), gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
                 native.emitContent(42, 7, "edited fixture")
                 val rows = awaitHistory(gateway, 42) { list -> list.singleOrNull()?.let { it.body == "edited fixture" && it.contentRevision > 0L } == true }
                 val row = rows.single()

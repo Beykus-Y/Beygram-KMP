@@ -255,10 +255,14 @@ private fun TelegramSurface(
     val foldersGateway = remember(gateway) { gateway as? ChatFoldersGateway }
     val activeChatListState = foldersGateway?.activeChatList?.collectAsState()
     val activeFolderChatsState = foldersGateway?.activeChats?.collectAsState()
+    val previewFlow = (gateway as? PreviewConcealmentSource)?.previewConcealment
+    val previewConcealment = previewFlow?.collectAsState()?.value ?: emptyPreviewConcealment
     val chatFoldersState = foldersGateway?.chatFolders?.collectAsState()
     val mainLoadStateState = foldersGateway?.mainLoadState?.collectAsState()
     val folderLoadStatesState = foldersGateway?.folderLoadStates?.collectAsState()
     val archiveGateway = remember(gateway) { gateway as? ChatArchiveGateway }
+    val chatListPinGateway = remember(gateway) { gateway as? com.beykus.beygram.kmp.folders.ChatListPinGateway }
+    val nativeChatPinPending = chatListPinGateway?.chatListPinPending?.collectAsState()?.value.orEmpty()
     val archivedChatsState = archiveGateway?.archivedChats?.collectAsState()
     val archiveLoadStateState = archiveGateway?.archiveLoadState?.collectAsState()
     val nativeArchivePending = archiveGateway?.archivePendingMoves?.collectAsState()?.value.orEmpty()
@@ -267,6 +271,7 @@ private fun TelegramSurface(
     val archiveRevision = archiveGateway?.archiveOwnerRevision?.collectAsState()?.value ?: -1L
     var archiveOpen by remember(gateway) { mutableStateOf(false) }
     var archivePending by remember(gateway, archiveRevision) { mutableStateOf<Set<Long>>(emptySet()) }
+    var chatPinPending by remember(gateway, archiveRevision) { mutableStateOf<Set<Long>>(emptySet()) }
 
     LaunchedEffect(foldersGateway, login) {
         if (foldersGateway != null && login == LoginStep.Ready) {
@@ -292,7 +297,7 @@ private fun TelegramSurface(
             else if (!jump.sameChat) { archiveOpen = jump.previousArchive; selected = jump.previous; messages = emptyList() }
         }
     }
-    LaunchedEffect(searchSession, searchIdentityVerified, searchOpen, searchSession.messageRequestVersion) {
+    LaunchedEffect(searchSession, searchIdentityVerified, searchOpen, searchSession.messageRequestVersion, previewConcealment.version) {
         // Retire retained callbacks on close or a same-owner Ready hold.
         globalOpening = null
         globalJump?.let { if (!it.sourceCurrent()) cancelGlobalJump(it) }
@@ -333,11 +338,25 @@ private fun TelegramSurface(
         if (playerPanelOpenSignal > 0) profileChatId = null
     }
 
-    var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
-    var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
+    var replyTarget by remember(selected?.id) { mutableStateOf<Triple<Long, UiReplyPreview, Long>?>(null) }
+    var editTarget by remember(selected?.id) { mutableStateOf<WorkspaceEditSession?>(null) }
+    fun editStillVisible(active: WorkspaceEditSession): Boolean = selected?.id?.let { chatId ->
+        !(previewFlow?.value ?: emptyPreviewConcealment).masks(chatId, active.messageId, active.previewVersion)
+    } == true
+    // The preview receipt arrives before the potentially suspending timeline
+    // handler. Never render its old auto-filled editor in that interval.
+    val visibleEdit = editTarget?.takeUnless { active -> selected?.id?.let {
+        previewConcealment.masks(it, active.messageId, active.previewVersion)
+    } == true }
+    LaunchedEffect(editTarget, selected?.id, previewConcealment) {
+        val active = editTarget ?: return@LaunchedEffect
+        if (!editStillVisible(active) && editTarget === active) {
+            editTarget = null
+            error = "Состояние сообщения изменилось. Редактирование отменено."
+        }
+    }
     var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
     var jumpToMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
-    var draftOverride by remember(selected?.id) { mutableStateOf<Pair<Long, String>?>(null) }
     val draftGateway = remember(gateway) { gateway as? ChatDraftGateway }
     val draftReady = draftGateway?.draftIdentityVerified?.collectAsState()?.value == true
     val draftProbe = draftGateway?.draftOwnerRevision?.collectAsState()?.value ?: -1L
@@ -364,7 +383,6 @@ private fun TelegramSurface(
         if (draftGateway != null && !draftReady) {
             editTarget = null
             replyTarget = null
-            draftOverride = null
         }
     }
     var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
@@ -502,9 +520,21 @@ private fun TelegramSurface(
     LaunchedEffect(gateway, login, selected?.id) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (login != LoginStep.Ready) return@LaunchedEffect
-        gateway.changedTimelineRows.collect { (id, message, contentRevision) ->
+        gateway.changedTimelineRows.collect { (id, message, contentRevision, concealPrevious) ->
             if (id == chatId && visibleTimeline === timeline) {
-                val revision = timeline.beginEdit(message, contentRevision)
+                if (concealPrevious) {
+                    // An open reply preview may remain, but its old raw text
+                    // may not. A concealed edit retires only that edit's private
+                    // auto-fill/text, never the chat's unrelated ordinary draft.
+                    if (replyTarget?.first == message) replyTarget = replyTarget?.let {
+                        it.copy(second = it.second.copy(text = CONCEALED_MESSAGE_TEXT))
+                    }
+                    if (editTarget?.messageId == message) {
+                        editTarget = null
+                        error = "Редактирование отменено: текст теперь скрыт."
+                    }
+                }
+                val revision = timeline.beginEdit(message, contentRevision, concealPrevious)
                 if (revision != null) {
                     messages = timeline.rows
                     launch {
@@ -620,13 +650,17 @@ private fun TelegramSurface(
         val globalContextOnly = globalJump != null ||
             (historyRoute.anchorId != null && globalReturn?.nativeSession === historyRoute.session)
         val shownMessages = if (globalJump != null || globalPrivacyRevoked || historyRoute.anchorId != null &&
-            historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else messages
+            historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else
+            chat?.id?.let { id -> messages.map { it.maskedByPreview(id, previewConcealment) } }.orEmpty()
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
         // A new native list or authorization probe gets a fresh automatic paging guard.
         // Do not share that guard with Archive or across independently mounted gateways.
         val pagingArchive = archiveOpen
         val chatListScopeKey = remember(foldersGateway, activeChatList, pagingArchive, searchOwnerRevision, archiveRevision) { Any() }
         val chatListPagingKey = chatListScopeKey.takeIf { foldersGateway != null && !pagingArchive }
+        val currentListScope by rememberUpdatedState(chatListScopeKey)
+        val pinViewMounted = remember(chatListScopeKey) { mutableStateOf(true) }
+        DisposableEffect(pinViewMounted) { onDispose { pinViewMounted.value = false } }
         val activeFolderChats = if (archiveOpen) {
             if (archiveVerified) archivedChatsState?.value.orEmpty() else emptyList()
         } else activeFolderChatsState?.value.orEmpty()
@@ -640,9 +674,9 @@ private fun TelegramSurface(
             is com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder ->
                 folderLoadStates[activeChatList.folderId] ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState()
         }
-        val displayChats = remember(rows, activeFolderChats, foldersGateway) {
+        val displayChats = remember(rows, activeFolderChats, foldersGateway, previewConcealment) {
             if (foldersGateway != null) {
-                activeFolderChats.map { it.toUiChat() }
+                activeFolderChats.map { it.toUiChat(previewConcealment) }
             } else {
                 rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
             }
@@ -852,7 +886,8 @@ private fun TelegramSurface(
                     search.chatSearchIdentityVerified.value && search.chatSearchOwnerRevision.value == sourceProbe &&
                     ((gateway.login as? StateFlow<LoginStep>)?.value ?: login) == LoginStep.Ready
                 fun sourceCurrent() = ownerCurrent() && searchOpen && currentGlobalSearch === searchSession &&
-                    liveSearchViewToken === sourceRoute && searchSession.isCurrent(candidate)
+                    liveSearchViewToken === sourceRoute && (previewFlow?.value?.version ?: 0L) == candidate.previewVersion &&
+                    searchSession.isCurrent(candidate)
                 fun start() {
                     if (globalOpening != null || globalJump != null || !sourceCurrent() ||
                         selected?.id != previous?.id || compactVoiceBusy) return
@@ -1005,9 +1040,44 @@ private fun TelegramSurface(
                 }) else null,
                 chatRowMenuScope = remember(chatListScopeKey, selected?.id) { Any() },
                 chatRowTrailingSlot = if (archiveGateway != null && archiveVerified &&
-                    (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main)) ({ ui ->
+                    (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main ||
+                        chatListPinGateway != null)) ({ ui ->
                     val item = activeFolderChats.firstOrNull { it.id == ui.id }
                     if (item != null) {
+                        if (!archiveOpen && chatListPinGateway != null) {
+                            val viewList = activeChatList
+                            val expectedPinned = item.isPinned
+                            fun pinViewCurrent(): Boolean {
+                                val folders = foldersGateway ?: return false
+                                return pinViewMounted.value && archiveOwnerCurrent() && !archiveOpen && currentListScope === chatListScopeKey &&
+                                    folders.activeChatList.value == viewList &&
+                                    folders.activeChats.value.any { it.id == ui.id && it.isPinned == expectedPinned }
+                            }
+                            fun pinAvailable(): Boolean = pinViewCurrent() &&
+                                ui.id !in archivePending && ui.id !in archiveGateway.archivePendingMoves.value
+                            DesktopIconButton(
+                                glyph = DesktopGlyph.Pin,
+                                contentDescription = if (expectedPinned) "Открепить чат" else "Закрепить чат",
+                                enabled = pinAvailable() && ui.id !in chatPinPending && ui.id !in nativeChatPinPending,
+                                onClick = {
+                                    if (pinAvailable() && ui.id !in chatPinPending &&
+                                        ui.id !in chatListPinGateway.chatListPinPending.value) {
+                                        chatPinPending += ui.id
+                                        scope.launch {
+                                            try {
+                                                val result = chatListPinGateway.setChatListPinned(
+                                                    archiveRevision, viewList, ui.id, expectedPinned, ::pinAvailable,
+                                                )
+                                                if (archiveOwnerCurrent() && result.isFailure)
+                                                    error = "Не удалось изменить закрепление чата"
+                                            } finally { chatPinPending -= ui.id }
+                                        }
+                                    }
+                                },
+                                size = 48.dp, glyphSize = 18.dp, modifier = Modifier.testTag("chatListPin-${ui.id}"),
+                            )
+                        }
+                        if (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main) {
                         val moveToArchive = !item.isArchived()
                         val viewWasArchive = archiveOpen
                         val viewList = activeChatList
@@ -1022,10 +1092,13 @@ private fun TelegramSurface(
                             return currentRows.any { it.id == ui.id && (!it.isArchived()) == moveToArchive }
                         }
                         val canMove = ui.id !in archivePending && ui.id !in nativeArchivePending &&
+                            ui.id !in chatPinPending && ui.id !in nativeChatPinPending &&
                             (ui.id != selected?.id || attachment?.hasWork() != true)
                         val move: () -> Unit = {
                                 if (moveViewCurrent() && ui.id !in archivePending &&
-                                    ui.id !in archiveGateway.archivePendingMoves.value && (ui.id != selected?.id || attachment?.hasWork() != true)) {
+                                    ui.id !in archiveGateway.archivePendingMoves.value && ui.id !in chatPinPending &&
+                                    ui.id !in chatListPinGateway?.chatListPinPending?.value.orEmpty() &&
+                                    (ui.id != selected?.id || attachment?.hasWork() != true)) {
                                     archivePending += ui.id
                                     scope.launch {
                                         try {
@@ -1050,6 +1123,7 @@ private fun TelegramSurface(
                             enabled = canMove, onClick = move, size = 48.dp, glyphSize = 18.dp,
                             modifier = Modifier.testTag("archiveMove-${ui.id}"),
                         )
+                        }
                     }
                 }) else null,
                 compactContactsAvailable = contactsGateway != null,
@@ -1187,8 +1261,22 @@ private fun TelegramSurface(
                     chat = chat,
                     scope = scope,
                     activeReactions = { id -> reactionsByMessage[id].orEmpty() },
+                    currentRow = { id -> messages.firstOrNull { it.id == id }.takeIf { selected?.id == chat?.id }
+                        ?.let { row -> chat?.id?.let { row.maskedByPreview(it, previewFlow?.value ?: emptyPreviewConcealment) } } },
+                    previewVersion = { previewFlow?.value?.version ?: 0L },
+                    concealedSince = { id, version -> chat?.id?.let {
+                        (previewFlow?.value ?: emptyPreviewConcealment).masks(it, id, version)
+                    } == true },
                     setReply = { target -> editTarget = null; replyTarget = target },
-                    setEdit = { target, replacement -> replyTarget = null; editTarget = target; draftOverride = replacement },
+                    setEdit = { target, replacement ->
+                        val previews = previewFlow?.value ?: emptyPreviewConcealment
+                        if (currentComposerWindow() && selected?.id == replacement.first &&
+                            !previews.masks(replacement.first, target.first, previews.version)) {
+                            replyTarget = null
+                            editTarget = WorkspaceEditSession(target.first, target.second, replacement.second, previews.version)
+                            error = ""
+                        }
+                    },
                     forward = { forwardMessageId = it },
                     safeCopy = safeCopy,
                     onError = { error = it },
@@ -1205,7 +1293,11 @@ private fun TelegramSurface(
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
                 messageFooterSlot = if (globalContextOnly) null else workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
-                    val activeBar = if (liveComposerAction()) editTarget?.second ?: replyTarget?.second else null
+                    val replyBar = replyTarget?.let { target ->
+                        if (chat?.id?.let { previewConcealment.masks(it, target.first, target.third) } == true)
+                            target.second.copy(text = CONCEALED_MESSAGE_TEXT) else target.second
+                    }
+                    val activeBar = if (liveComposerAction()) visibleEdit?.preview ?: replyBar else null
                     MessageReplyEditBar(
                         preview = activeBar,
                         onCancel = {
@@ -1238,12 +1330,21 @@ private fun TelegramSurface(
                     binding.state.errorText?.takeIf { !binding.state.active && !binding.state.sending }
                 },
                 onClearComposerVoiceError = voiceBinding?.actions?.onClearError,
-                draftOverride = draftOverride,
-                onConsumeDraftOverride = { draftOverride = null },
-                draftManaged = draftGateway != null && (editTarget == null || !draftReady),
+                messageEdit = buildWorkspaceMessageEditBinding(
+                    chatId = chat?.id,
+                    interactions = interactions,
+                    active = visibleEdit,
+                    currentWindow = { currentComposerWindow() &&
+                        (draftGateway == null || (draftGateway.draftIdentityVerified.value &&
+                            draftGateway.draftOwnerRevision.value == draftProbe)) },
+                    currentSession = { editTarget },
+                    onAccepted = { editTarget = null; reload++ },
+                    previewStillVisible = ::editStillVisible,
+                ),
+                draftManaged = draftGateway != null,
                 textDraft = buildWorkspaceDraftBinding(
                     chatId = chat?.id,
-                    editActive = editTarget != null,
+                    editActive = visibleEdit != null,
                     draftReady = draftReady,
                     session = draftSession,
                     view = draftView,
@@ -1306,14 +1407,10 @@ private fun TelegramSurface(
                             },
                             closeChat = ::closeSelectedChat,
                             sendMessage = { id, body ->
-                                check(id == selected?.id && currentComposerWindow())
-                                val currentEdit = editTarget
+                                // Ordinary sends are never a fallback for an edit.
+                                check(id == selected?.id && currentComposerWindow() && editTarget == null)
                                 val currentReply = replyTarget
                                 when {
-                                    interactions != null && currentEdit != null -> {
-                                        interactions.editMessage(id, currentEdit.first, body)
-                                        editTarget = null
-                                    }
                                     interactions != null && currentReply != null -> {
                                         interactions.sendReply(id, currentReply.first, body)
                                         replyTarget = null

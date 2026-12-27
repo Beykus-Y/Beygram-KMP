@@ -49,6 +49,7 @@ data class UiSearchMessageResult(
     val preview: String,
     val dateLabel: String = "",
     val mediaLabel: String? = null,
+    val navigationAllowed: Boolean = true,
 )
 
 @Immutable

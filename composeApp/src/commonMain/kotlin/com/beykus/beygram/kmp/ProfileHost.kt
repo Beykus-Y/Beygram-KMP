@@ -55,6 +55,7 @@ internal fun ProfileWorkspaceScreen(
     val p = workspaceColors()
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val concealment = (gateway as? PreviewConcealmentSource)?.previewConcealment?.collectAsState()?.value ?: emptyPreviewConcealment
     var profile by remember(gateway, chatId) { mutableStateOf<UiProfile?>(null) }
     var loadingProfile by remember(gateway, chatId) { mutableStateOf(true) }
     var profileError by remember(gateway, chatId) { mutableStateOf<String?>(null) }
@@ -121,10 +122,19 @@ internal fun ProfileWorkspaceScreen(
         return
     }
 
+    val cachedTab = tabStates[selectedTab] ?: UiSharedMediaTabState()
+    val visibleTab = remember(cachedTab, concealment, chatId) {
+        cachedTab.copy(items = cachedTab.items.map { item ->
+            if (concealment.masks(chatId, item.messageId, item.previewVersion))
+                item.copy(title = CONCEALED_MESSAGE_TEXT, text = CONCEALED_MESSAGE_TEXT, url = null)
+            else item
+        })
+    }
+    // Keep media refs/paging; only affected cached title/link snippets are concealed.
     ProfileScreen(
         profile = loaded,
         selectedTab = selectedTab,
-        tabState = tabStates[selectedTab] ?: UiSharedMediaTabState(),
+        tabState = visibleTab,
         onBack = onBack,
         onTabSelected = { tab ->
             selectedTab = tab
