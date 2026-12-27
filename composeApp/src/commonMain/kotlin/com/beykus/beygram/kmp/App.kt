@@ -340,9 +340,18 @@ private fun TelegramSurface(
     }
     var triedIdentity by remember(gateway) { mutableStateOf(false) }
     var applyingIdentity by remember(gateway) { mutableStateOf(false) }
+    val latestIdentityLogin by rememberUpdatedState(login)
+    fun needsAppIdentity(): Boolean =
+        ((gateway.login as? StateFlow<LoginStep>)?.value ?: latestIdentityLogin) in
+            setOf(LoginStep.AppKeys, LoginStep.Loading)
 
-    LaunchedEffect(gateway, login) {
-        if (login != LoginStep.AppKeys || appIdentity == null || triedIdentity) return@LaunchedEffect
+    // TDLib can publish Phone before configure() has completed its remaining
+    // setup and retained the app identity for QR reopening. Its login update
+    // must not cancel this same configuration operation.
+    LaunchedEffect(gateway, appIdentity) {
+        if (appIdentity == null || triedIdentity) return@LaunchedEffect
+        gateway.login.first { it == LoginStep.AppKeys }
+        if (triedIdentity) return@LaunchedEffect
         applyingIdentity = true
         triedIdentity = true
         try {
@@ -351,11 +360,13 @@ private fun TelegramSurface(
                 gateway.login.first { it != LoginStep.AppKeys && it != LoginStep.Loading }
             }
         } catch (_: TimeoutCancellationException) {
-            error = "Не удалось использовать встроенные ключи Telegram. Введите свои ниже."
+            if (needsAppIdentity())
+                error = "Не удалось использовать встроенные ключи Telegram. Введите свои ниже."
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "Не удалось использовать встроенные ключи Telegram. Введите свои ниже."
+            if (needsAppIdentity())
+                error = "Не удалось использовать встроенные ключи Telegram. Введите свои ниже."
         } finally {
             applyingIdentity = false
         }
