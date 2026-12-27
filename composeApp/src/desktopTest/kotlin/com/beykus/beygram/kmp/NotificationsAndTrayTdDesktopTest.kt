@@ -12,6 +12,7 @@ import io.xbot.tdlib.TdLibUnavailableException
 import io.xbot.tdlib.TdLogMessageHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -41,10 +42,22 @@ private class NotificationsTdFixture : TdLib {
         10L to ("Secret" to "Person"),
     )
     val holdUsers = mutableSetOf<Long>()
+    private val heldUserLock = Any()
     private val heldUserAnswers = mutableMapOf<Long, String>()
 
+    suspend fun awaitHeldUser(userId: Long) {
+        withTimeout(5_000) {
+            while (!synchronized(heldUserLock) { userId in heldUserAnswers }) delay(10)
+        }
+    }
+
     fun releaseUser(userId: Long) {
-        heldUserAnswers.remove(userId)?.let(events::trySend)
+        val answer = synchronized(heldUserLock) {
+            // Release is monotonic even if GetUser has not reached the fixture yet.
+            holdUsers.remove(userId)
+            heldUserAnswers.remove(userId)
+        }
+        answer?.let(events::trySend)
     }
 
     fun emitAuth(type: String) {
@@ -222,10 +235,12 @@ private class NotificationsTdFixture : TdLib {
                 else -> put("@type", "ok")
             }
         }.toString()
-        if (requestedUserId != null && requestedUserId in holdUsers) {
-            heldUserAnswers[requestedUserId] = answer
-            return
-        }
+        if (requestedUserId != null && synchronized(heldUserLock) {
+                if (requestedUserId in holdUsers) {
+                    heldUserAnswers[requestedUserId] = answer
+                    true
+                } else false
+            }) return
         events.trySend(answer)
         if (kind == "getOption") emitAuth("authorizationStateReady")
         if (kind == "close") {
@@ -353,8 +368,14 @@ class NotificationsAndTrayTdDesktopTest {
                     )
                     fixture.emitNotificationGroup(groupId = 4, chatId = 45L, noticeId = 400, text = "Normal message", senderUserId = 10L)
 
+                    // GetUser runs on independent resolver coroutines. Wait for
+                    // both exact held native replies, not the unrelated Alice
+                    // publication, before releasing either of them.
+                    fixture.awaitHeldUser(7L)
+                    fixture.awaitHeldUser(10L)
                     val aliceResolved = gateway.notificationsState.first { state ->
-                        state.groups.firstOrNull { it.groupId == 2 }?.notices?.firstOrNull()?.sender == "Alice Adams"
+                        state.groups.map { it.groupId }.containsAll(listOf(1, 2, 3, 4)) &&
+                            state.groups.firstOrNull { it.groupId == 2 }?.notices?.firstOrNull()?.sender == "Alice Adams"
                     }
                     val bobNoticeBeforeRelease = aliceResolved.groups.first { it.groupId == 1 }.notices.single()
                     assertEquals("", bobNoticeBeforeRelease.sender, "Another user's name must not leak into Bob's notice")
