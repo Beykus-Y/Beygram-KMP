@@ -144,6 +144,10 @@ class AndroidSerialAccountAndroidTest {
             }
             onNodeWithContentDescription("Прикрепить файл").assertIsEnabled().performClick()
             waitUntil(timeoutMillis = 8_000) { exists("attachmentRemove-0") }
+            val attachmentReview = onNodeWithTag("attachmentReview").fetchSemanticsNode().boundsInRoot
+            val composer = onNodeWithTag("composerField").fetchSemanticsNode().boundsInRoot
+            assertTrue(attachmentReview.bottom <= composer.top + 1f)
+            assertTrue(attachmentReview.top > 0f)
             openPicker()
             onNodeWithTag("androidAccountAdd").performClick()
             onNodeWithTag("androidAccountsMediaBlocked").assertIsDisplayed()

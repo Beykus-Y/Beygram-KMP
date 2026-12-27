@@ -22,6 +22,8 @@ interface TextDraftSession {
     fun edit(text: String)
     /** Explicit user Send/Reply only. Native dispatch is bound to the exact editor snapshot. */
     suspend fun submit(revision: Long, text: String, replyTo: Long? = null)
+    /** An externally queued attachment consumed this exact caption, not an ordinary draft edit. */
+    suspend fun consumeAcceptedAttachmentCaption(revision: Long, text: String): Boolean = false
     fun retry()
     fun close()
 }

@@ -329,4 +329,61 @@ class AttachmentDraftTest {
         assertTrue(discarded.isEmpty())
     }
 
+    @Test fun captionAndReplyAreFrozenOnceAndOnlyAcceptedFirstItemConsumesCaption() = runTest {
+        val discarded = mutableListOf<String>()
+        val a = file("a", discarded)
+        val b = file("b", discarded)
+        val c = file("c", discarded)
+        val draft = AttachmentDraft { true }
+        draft.pick(chooser(a,b,c))
+        val calls = mutableListOf<Triple<String,String,Long?>>()
+        var captionCurrent = true
+        var consumes = 0
+        var completes = 0
+        draft.sendBatch("caption", 19L, { captionCurrent }, {
+            consumes++
+            captionCurrent = false // accepted first intentionally clears the original editor snapshot
+        }, { completes++ }) { row, caption, reply, mayDispatch ->
+            assertTrue(mayDispatch())
+            calls += Triple(row.document.displayName, caption, reply)
+            if (row.document === b) throw DocumentNotQueuedException()
+        }
+        assertEquals(listOf<Triple<String,String,Long?>>(Triple("a","caption",19L),Triple("b","",19L)), calls)
+        assertEquals(listOf(b,c), draft.entries.map { it.document })
+        assertEquals(1, consumes)
+        assertEquals(0, completes)
+        assertTrue(draft.error.orEmpty().contains("1 из 3"))
+        draft.sendBatch("", 19L, { true }, { fail("Empty retry caption must not clear draft") }, { completes++ }) { row, caption, reply, guard ->
+            assertTrue(guard()); calls += Triple(row.document.displayName, caption, reply)
+        }
+        assertEquals(listOf<Triple<String,String,Long?>>(Triple("a","caption",19L),Triple("b","",19L),Triple("b","",19L),Triple("c","",19L)),calls)
+        assertEquals(1, completes)
+        assertTrue(discarded.isEmpty())
+    }
+
+    @Test fun uncertainFirstItemNeverConsumesCaptionAndUnclearedAcceptedCaptionCannotRepeat() = runTest {
+        val discarded = mutableListOf<String>()
+        val draft = AttachmentDraft { true }
+        val a = file("a", discarded)
+        val b = file("b", discarded)
+        draft.pick(chooser(a,b))
+        var consumes = 0
+        draft.sendBatch("caption", 19L, { true }, { consumes++ }, { fail("not complete") }) { _,_,_,_ ->
+            error("uncertain native response")
+        }
+        assertEquals(0, consumes)
+        assertFalse(draft.canSend)
+        draft.remove(a)
+        assertTrue(discarded.isEmpty())
+        val another = file("c", discarded)
+        draft.pick(chooser(another))
+        val sent = mutableListOf<String>()
+        // Explicit removal is the user resolution. Retained caption remains usable, never auto-submitted.
+        draft.sendBatch("caption", null, { true }, { error("local clear failed") }, {}) { row,_,_,_ -> sent += row.document.displayName }
+        assertEquals(listOf("b"), sent)
+        draft.sendBatch("caption", null, { true }, {}, {}) { _,_,_,_ -> fail("Already delivered caption cannot repeat") }
+        draft.sendBatch("", null, { true }, {}, {}) { row,_,_,_ -> sent += row.document.displayName }
+        assertEquals(listOf("b","c"), sent)
+    }
+
 }

@@ -48,7 +48,7 @@ internal class ScriptedTd(
     }
     private var fixtureText = "fixture"
     private val deletedIds = mutableSetOf<Long>()
-    private data class Outbox(val id: Int, val text: String, val status: TextStatus)
+    private data class Outbox(val id: Int, val text: String, val status: TextStatus, val document: Boolean = false)
     private val outbox = MutableStateFlow<Outbox?>(null)
 
     private fun fixtureError() = buildJsonObject {
@@ -61,8 +61,21 @@ internal class ScriptedTd(
         put("sender_id",buildJsonObject { put("@type","messageSenderUser"); put("user_id",5) })
         put("can_be_saved", true)
         put("content",buildJsonObject {
-            put("@type","messageText")
-            put("text",buildJsonObject { put("@type","formattedText"); put("text",row?.text ?: fixtureText) })
+            if (row?.document == true) {
+                // Script the actual native MessageDocument, not a text stand-in.
+                // Keep the same message id/status and terminal event identity.
+                put("@type","messageDocument")
+                put("caption",tdFormattedText(row.text))
+                put("document",buildJsonObject {
+                    put("@type","document")
+                    put("file_name","fixture-document.txt")
+                    put("mime_type","text/plain")
+                    put("document",tdFileJson(71))
+                })
+            } else {
+                put("@type","messageText")
+                put("text",buildJsonObject { put("@type","formattedText"); put("text",row?.text ?: fixtureText) })
+            }
         })
         when (row?.status) {
             TextStatus.Pending -> put("sending_state",buildJsonObject { put("@type","messageSendingStatePending") })
@@ -172,7 +185,7 @@ internal class ScriptedTd(
                         if (rejectFirstDocument && documentSubmissions == 1) {
                             fixtureError().forEach { (name,value) -> put(name,value) }
                         } else {
-                            val pending = Outbox(71,"document fixture",TextStatus.Pending)
+                            val pending = Outbox(71,"document fixture",TextStatus.Pending, document = true)
                             outbox.value = pending
                             message(pending).forEach { (name,value) -> put(name,value) }
                         }

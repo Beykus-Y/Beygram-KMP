@@ -48,13 +48,20 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
             Window(title = "BeyGram KMP", onCloseRequest = ::exitApplication) {
                 val shellScope = rememberCoroutineScope()
                 var lightChrome by remember { mutableStateOf(false) }
-                val documents = remember { DesktopDocuments { window } }
                 LaunchedEffect(lightChrome, window) { WindowsShell.decorate(window, lightChrome) }
                 CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides !smoke) {
                     val accountContent: @Composable (TdGateway) -> Unit = { gateway ->
+                        val documents = if (smoke) null else remember(gateway) {
+                            DesktopDocuments(DesktopAttachmentOutbox(Path.of(gateway.attachmentDatabaseDirectory).toAbsolutePath().normalize().parent)) { window }
+                        }
+                        LaunchedEffect(gateway, documents) {
+                            try { documents?.restore(gateway) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { /* Fail closed; do not prune unavailable or aliased outbox. */ }
+                        }
                         App(
                             gateway = gateway,
-                            documentChooser = if (smoke) null else documents,
+                            documentChooser = documents,
                             appearanceStore = appearance,
                             onLightChrome = { light, _ -> lightChrome = light },
                             enableNotifications = !smoke,

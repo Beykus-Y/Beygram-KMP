@@ -109,6 +109,9 @@ class TdGateway internal constructor(
         persistGhost = false,
     )
 
+    /** Desktop host resolves its own private, per-account staged upload directory. */
+    internal val attachmentDatabaseDirectory: String get() = databaseDirectory
+
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clientFlow = MutableStateFlow(TdClient.create(native, lifetime))
@@ -2411,12 +2414,23 @@ class TdGateway internal constructor(
     override suspend fun sendDocument(
         chat: Long, document: LocalDocument, expectedAuthEpoch: Long?, canDispatch: () -> Boolean,
     ) {
+        sendAttachment(chat, document, false, expectedAuthEpoch, canDispatch = canDispatch)
+    }
+
+    override val supportsPhotoAttachments: Boolean get() = true
+
+    override suspend fun sendAttachment(
+        chat: Long, document: LocalDocument, asPhoto: Boolean, expectedAuthEpoch: Long?,
+        caption: String, replyTo: Long?, canDispatch: () -> Boolean,
+    ) {
         val client = td
         val epoch = expectedAuthEpoch ?: _authEpoch.value
         val generation = mediaAccountRevision.value
+        val probe = identityProbeVersion.value
         val caller = currentCoroutineContext()[Job]
         val owner = documentOwner.value ?: throw DocumentNotQueuedException()
-        fun current(): Boolean = !shuttingDown && documentOwner.value == owner && client === td && _authEpoch.value == epoch && currentMediaAccount(generation) &&
+        fun current(): Boolean = !shuttingDown && !retiringAccount && documentOwner.value == owner && client === td && _authEpoch.value == epoch &&
+            probe == identityProbeVersion.value && currentMediaAccount(generation) &&
             _authorizationState.value is AuthorizationStateReady && client.authorizationState.value is AuthorizationStateReady
         // A temporary view gate is not owner authority. Its failure stops only
         // new dispatch, never disposes the owner-bound file as a stale account.
@@ -2424,6 +2438,18 @@ class TdGateway internal constructor(
             runCatching { canDispatch() }.getOrDefault(false)
         if (!mayDispatch()) throw DocumentNotQueuedException()
 
+        // Validate the already-user-selected and staged local photo before the
+        // existing dispatch lease. Never inspect a path received from chat/media text.
+        if (asPhoto) {
+            val photo = document.photo ?: throw DocumentNotQueuedException()
+            if (!validAttachmentPhoto(photo.width, photo.height, photo.sizeBytes ?: document.sizeBytes ?: 0L)) throw DocumentNotQueuedException()
+            val valid = try { photo.stillValid() } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { false }
+            if (!valid || !mayDispatch()) throw DocumentNotQueuedException()
+        }
+        val content = attachmentInputContent(document, asPhoto, caption)
+        if (replyTo != null && replyTo <= 0L) throw DocumentNotQueuedException()
+        
         var submission: DocumentUploads.Submission? = null
         var dispatched = false
         try {
@@ -2446,10 +2472,9 @@ class TdGateway internal constructor(
                                 // the lock before awaiting the asynchronous native response.
                                 dispatched = true
                                 async(start = CoroutineStart.UNDISPATCHED) {
-                                    client.send(SendMessage(chatId = chat, inputMessageContent = InputMessageDocument(
-                                        document = InputDocument(document = InputFileLocal(path = document.path),
-                                            disableContentTypeDetection = true),
-                                    )))
+                                    client.send(SendMessage(chatId = chat,
+                                        replyTo = replyTo?.let { InputMessageReplyToMessage(messageId = it) },
+                                        inputMessageContent = content))
                                 }
                             }
                             request.await()
@@ -2467,6 +2492,13 @@ class TdGateway internal constructor(
                         throw DocumentNotQueuedException()
                     }
                     throw IllegalStateException("The file submission result is unknown")
+                }
+                // A failed or mismatched native response is not authoritative
+                // acceptance. Retain the attempted input and never clear its
+                // caption or auto-retry a potentially existing local message.
+                if (queued.chatId != chat || queued.id <= 0L || !queued.isOutgoing || queued.sendingState is MessageSendingStateFailed ||
+                    (asPhoto && queued.content !is MessagePhoto) || (!asPhoto && queued.content !is MessageDocument)) {
+                    throw IllegalStateException("The attachment submission result is unknown")
                 }
                 if (queued.sendingState is MessageSendingStatePending) {
                     // A late old-account response must never register its input in a new account's

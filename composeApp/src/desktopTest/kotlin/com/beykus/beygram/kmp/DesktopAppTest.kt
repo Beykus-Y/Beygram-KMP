@@ -109,12 +109,22 @@ class DesktopAppTest {
         onNodeWithText("Inbox fixture").performClick()
         onNodeWithContentDescription("Прикрепить файл").performClick()
         onNodeWithText("report.pdf").assertIsDisplayed()
+        val review = onNodeWithTag("attachmentReview").fetchSemanticsNode().boundsInRoot
+        val timeline = onNodeWithTag("chatTimeline").fetchSemanticsNode().boundsInRoot
+        val composer = onNodeWithTag("composerField").fetchSemanticsNode().boundsInRoot
+        assertTrue(review.top >= timeline.bottom - 1f && review.bottom <= composer.top + 1f)
+        assertTrue(review.left >= timeline.left && review.right <= timeline.right)
+        // The chat back/switch must not silently discard the staged file.
+        onNodeWithText("Saved Messages fixture").performClick()
+        onNodeWithText("Удалить вложения?").assertIsDisplayed()
+        onNodeWithText("Оставить").performClick()
+        onNodeWithText("report.pdf").assertIsDisplayed()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
-        onNodeWithText("Убрать файл").performClick()
-        onNodeWithText("Отправить файл").assertDoesNotExist()
+        onNodeWithTag("attachmentRemove-0").performClick()
+        onNodeWithTag("attachmentSendBatch").assertDoesNotExist()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
         onNodeWithContentDescription("Прикрепить файл").performClick()
-        onNodeWithText("Отправить файл").performClick()
+        onNodeWithTag("attachmentSendBatch").performClick()
         runOnIdle { assertEquals(listOf(22L to "report.pdf"),gateway.documents) }
         onNodeWithText("report.pdf").assertIsDisplayed()
     }
@@ -147,7 +157,7 @@ class DesktopAppTest {
                 onNodeWithTag("attachmentRemove-0").performClick()
                 runOnIdle { assertEquals(emptyList(),gateway.documents) }
                 onNodeWithContentDescription("Прикрепить файл").performClick()
-                onNodeWithText("Отправить файлы (2)").performClick()
+                onNodeWithTag("attachmentSendBatch").performClick()
                 runOnIdle {
                     assertEquals(listOf(22L to "two.txt",22L to "one.txt"),gateway.documents)
                     files.forEach { assertTrue(it.exists()) }
@@ -167,12 +177,15 @@ class DesktopAppTest {
             setContent { App(gateway,picker) }
             onNodeWithText("Inbox fixture").performClick()
             onNodeWithContentDescription("Прикрепить файл").performClick()
-            onNodeWithTag("attachmentEarlier-0").assertIsNotEnabled()
+            onNodeWithTag("attachmentActions-1").performClick()
             onNodeWithTag("attachmentLater-1").assertIsNotEnabled()
             onNodeWithTag("attachmentEarlier-1").assertIsEnabled().performClick()
-            // The former first row is now second; the inverse move remains available.
-            onNodeWithTag("attachmentEarlier-1").assertIsEnabled()
-            onNodeWithTag("attachmentLater-0").assertIsEnabled()
+            // The actual popover updates with each reordered item, including boundaries.
+            onNodeWithTag("attachmentActions-0").performClick()
+            onNodeWithTag("attachmentEarlier-0").assertIsNotEnabled()
+            onNodeWithTag("attachmentLater-0").assertIsEnabled().performClick()
+            onNodeWithTag("attachmentActions-1").performClick()
+            onNodeWithTag("attachmentEarlier-1").assertIsEnabled().performClick()
             runOnIdle { assertEquals(emptyList(),gateway.documents) }
             onNodeWithTag("attachmentSendBatch").performClick()
             runOnIdle { assertEquals(listOf(22L to "second.txt",22L to "first.txt"),gateway.documents) }
@@ -216,14 +229,15 @@ class DesktopAppTest {
                 override suspend fun chooseMany(): List<LocalDocument> = listOf(a,b)
             }
             fun assertOrder() {
-                val second = onNodeWithText("second.txt").fetchSemanticsNode().boundsInRoot.top
-                val first = onNodeWithText("first.txt").fetchSemanticsNode().boundsInRoot.top
+                val second = onNodeWithText("second.txt").fetchSemanticsNode().boundsInRoot.left
+                val first = onNodeWithText("first.txt").fetchSemanticsNode().boundsInRoot.left
                 assertTrue(second < first, "Review order must remain second, first")
             }
             setContent { App(gateway,picker,enableNotifications = false) }
             onNodeWithText("Inbox fixture").performClick()
             onNodeWithText("Latest attachment fixture").assertIsDisplayed()
             onNodeWithContentDescription("Прикрепить файл").performClick()
+            onNodeWithTag("attachmentActions-1").performClick()
             onNodeWithTag("attachmentEarlier-1").performClick()
             assertOrder()
             runOnIdle { assertTrue(base.documents.isEmpty()) }
@@ -240,10 +254,11 @@ class DesktopAppTest {
             onNodeWithText("Historical attachment target").assertIsDisplayed()
             // Actual touches on the currently displayed disabled controls, not a stale
             // Compose semantics action whose modifier node may already be detached.
-            onNodeWithTag("attachmentLater-0").assertIsDisplayed().assertIsNotEnabled()
+            onNodeWithTag("attachmentActions-0").assertIsDisplayed().assertIsNotEnabled()
                 .performTouchInput { click() }
-            onNodeWithTag("attachmentEarlier-1").assertIsDisplayed().assertIsNotEnabled()
+            onNodeWithTag("attachmentActions-1").assertIsDisplayed().assertIsNotEnabled()
                 .performTouchInput { click() }
+            onNodeWithTag("attachmentEarlier-1").assertDoesNotExist()
             onNodeWithTag("attachmentSendBatch").assertIsDisplayed().assertIsNotEnabled()
                 .performTouchInput { click() }
             runOnIdle { assertTrue(base.documents.isEmpty()) }
@@ -255,7 +270,7 @@ class DesktopAppTest {
                     onAllNodes(hasTestTag("attachmentSendBatch") and isEnabled(),useUnmergedTree = true)
                         .fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithTag("attachmentEarlier-1").assertIsEnabled()
+            onNodeWithTag("attachmentActions-1").assertIsEnabled()
             assertOrder()
             runOnIdle { assertTrue(base.documents.isEmpty()) }
             onNodeWithTag("attachmentSendBatch").performClick()
