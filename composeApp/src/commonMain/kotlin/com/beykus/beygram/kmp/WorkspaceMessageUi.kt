@@ -151,5 +151,6 @@ internal fun projectWorkspaceMessages(
         reactions = reactions[row.id].orEmpty(),
         // Ghost-memory-only/deleted rows have no fresh native time authority.
         day = row.sentAtEpochSeconds.takeUnless { row.deleted }?.let(dayContext::messageDay),
+        replyTargetId = row.replyTargetId?.takeUnless { row.deleted },
     )
 }
