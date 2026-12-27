@@ -26,6 +26,18 @@ class ChatArchiveAndroidTest {
         onNodeWithTag("archiveNav").assertIsDisplayed().performClick()
         waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") && exists("archiveMove-33") }
         onNodeWithTag("chatListRow-22").assertDoesNotExist()
+        // Actual Back on the archive list exits without a native move,
+        // new archive page or change to the selected Main list.
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-22") && !exists("chatListRow-33") }
+        runOnIdle {
+            assertEquals(1, fixture.archiveLoads)
+            assertEquals(emptyList<Pair<Long, Boolean>>(), fixture.moves)
+            assertEquals(ChatListFilterTarget.Main, fixture.activeChatList.value)
+        }
+        onNodeWithTag("archiveNav").performClick()
+        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") && exists("archiveMove-33") }
         onNodeWithTag("archiveMove-33", useUnmergedTree = true).assertIsEnabled().performClick()
         waitUntil(timeoutMillis = 8_000) { !exists("chatListRow-33") }
         onNodeWithTag("archiveNav").performClick()

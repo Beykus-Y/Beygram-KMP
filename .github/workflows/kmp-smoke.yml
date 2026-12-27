@@ -255,6 +255,13 @@ jobs:
           if-no-files-found: error
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: compact-chat-failure-proof-android
+          path: build/chat-media-proof/compact-chat-*.png
+          if-no-files-found: ignore
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: appearance-proof-android

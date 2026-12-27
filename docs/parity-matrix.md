@@ -1,5 +1,10 @@
 # Матрица функционального паритета BeyGram KMP / Android 0.0.9.0
 
+### 27.12 — Compact Android UX: real reference, partial (candidate)
+
+[Original Android 0.0.9.0 exact screenshot artifact](https://github.com/Beykus-Y/BeyGram/actions/runs/50903413908/artifacts/17482683031) was actually inspected: original chat-list/dock and style preview, not same fixture/state as KMP. [Compact visual mapping, source paths, known limitations and test evidence](mobile-workspace-adaptation.md). Candidate ports original warm canvas, full-bleed compact layout, labelled real navigation, list/header typography, avatar/badge sizing, message alignment and composer shape; Desktop wide geometry unchanged. Native chat/account/history/draft/attachment actions remain existing. Review corrections: real Archive Back/local cached return and explicit Contacts/Archive Android CI methods; compact Profile uses verified same-chat scoped search, not a hidden global search, and shared-media navigation unavailable without verified callback is explicitly disabled. **Partial:** missing Calls history, original Default/Signature and dynamic-preset controls, original transitions/new-chat actions/complete composer; music separately in progress. Actual source and synthetic original screenshots confirmed; current candidate CI/AFTER not yet verified, physical device/account untested.
+
+
 ## Интеграция #48 после #54/#55 — 27.12.2026
 
 Подтверждённый новый main `4db8c74b799c82944414d1ba4330f3ae45ff26aa` включает #54/#55; 16 путей не пересекаются с #48. Push exact main: [KMP](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52037973678), [Portable](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52037973656), [Hosted iOS](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52037973622) ещё выполняются на момент подготовки.

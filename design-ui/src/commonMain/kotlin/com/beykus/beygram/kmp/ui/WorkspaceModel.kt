@@ -130,6 +130,10 @@ data class ChatWorkspaceHooks(
     val chatListLeadingSlot: (@Composable () -> Unit)? = null,
     val chatRowTrailingSlot: (@Composable (UiChat) -> Unit)? = null,
     val historyContextSlot: (@Composable () -> Unit)? = null,
+    /** Real compact host routes; no inactive fake destinations. */
+    val compactContactsAvailable: Boolean = false,
+    val compactContactsSelected: Boolean = false,
+    val onCompactChats: (() -> Unit)? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */
@@ -141,6 +145,14 @@ data class DesktopChromeSlots(
     val chatListBottomDock: (@Composable () -> Unit)? = null,
     val rightPanel: (@Composable () -> Unit)? = null,
     val rightPanelWidth: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp(380f),
+    /** Same host navigation actions, horizontally on the compact chat list only. */
+    val compactNavigation: (@Composable () -> Unit)? = null,
+    /** Header actions are separate from the bottom navigation on narrow screens. */
+    val compactHeaderActions: (@Composable () -> Unit)? = null,
+    val compactListNavigation: (@Composable (contactsAvailable: Boolean, contactsSelected: Boolean, onChats: () -> Unit) -> Unit)? = null,
+    val compactLayout: Boolean = false,
+    /** A visible host overlay owns system Back instead of the covered chat. */
+    val chatBackEnabled: Boolean = true,
 )
 
 val LocalDesktopChrome = staticCompositionLocalOf { DesktopChromeSlots() }
