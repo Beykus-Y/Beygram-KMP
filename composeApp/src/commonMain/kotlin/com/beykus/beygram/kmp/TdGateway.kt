@@ -67,6 +67,11 @@ import kotlin.time.ExperimentalTime
 @OptIn(ExperimentalTime::class)
 private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
 
+// Timer-bearing messages are never admissible, even if the chat currently has TTL=0
+// and TDLib still reports canBeSaved. Exact zero also rejects negative/NaN timers.
+private fun Message.canEnterMusicLibrary(): Boolean = canEnterGhostArchive() &&
+    autoDeleteIn == 0.0 && selfDestructIn == 0.0 && schedulingState == null && sendingState == null
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class TdGateway internal constructor(
     private val databaseDirectory: String,
@@ -152,6 +157,9 @@ class TdGateway internal constructor(
         val owner get() = identity.owner
     }
     private val deniedMusic = MutableStateFlow<Set<TelegramMusicDenial>>(emptySet())
+    // Search proof uses an ordered bounded receipt history; saved-session denials remain
+    // its original separate set. Repeated observations still advance this history.
+    private val musicDenialHistory = MutableStateFlow(TelegramMusicDenialHistory())
     private class MusicTransfer(val grant: MusicGrant) {
         val authority get() = grant.authority
         val update = MutableStateFlow<ChatMediaFile?>(null)
@@ -456,11 +464,13 @@ class TdGateway internal constructor(
         musicGrants.value = emptySet()
         musicTransfers.value = emptyMap()
         deniedMusic.value = emptySet()
+        musicDenialHistory.update { it.copy(events = emptyList()) }
     }
 
     private fun recordMusicDenial(authority: MusicAuthority,chat: Long,message: Long? = null) {
         if (!musicCurrent(authority)) return
         val denial = TelegramMusicDenial(authority.identity,chat,message)
+        musicDenialHistory.update { if (musicCurrent(authority)) it.append(denial) else it }
         deniedMusic.update { if (musicCurrent(authority)) (it.toList().takeLast(159)+denial).toSet() else it }
     }
 
@@ -509,13 +519,66 @@ class TdGateway internal constructor(
                 ref.allowed,ref.message,ref.revision,ref.musicProbe)
             return mediaAllowed(grant)
         }
+        override val librarySupported get() = supportsTelegramMusicFiles
+        override suspend fun openLibrarySearch(query: String, identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? =
+            identityLock.withLock {
+                val needle = query.trim()
+                if (needle.isBlank() || needle.length > TELEGRAM_LIBRARY_QUERY_LIMIT || !connectedNow()) return@withLock null
+                val authority = musicAuthorityNow()?.takeIf { it.identity == identity } ?: return@withLock null
+                val version = musicFactsRevision.value
+                val denialCursor = musicDenialHistory.value.sequence
+                fun current() = musicCurrent(authority) && musicFactsRevision.value == version && connectedNow()
+                val validity = combine(verifiedMusicAuthority, musicFactsRevision, connectionState, musicDenialHistory) { _, _, _, _ -> current() }
+                OwnedTelegramMusicLibrarySearch(identity, needle, ::current, validity,
+                    fetch = { offset, wanted ->
+                        // Search exactly this account's private/global message index, not public chats/bots.
+                        val found = musicRequest(authority, { current() && wanted() }) { client ->
+                            client.send(SearchMessages(
+                                chatList = null, query = needle, offset = offset,
+                                limit = TELEGRAM_LIBRARY_PAGE_SIZE, filter = SearchMessagesFilterAudio,
+                                chatTypeFilter = null, minDate = 0, maxDate = 0,
+                            ))
+                        }
+                        found?.let { page ->
+                            // Treat search results only as candidate origins. Never display raw search
+                            // metadata, nor fetch/issue media from this response.
+                            TelegramMusicLibraryRawPage(
+                                page.messages.asSequence().take(TELEGRAM_LIBRARY_PAGE_SIZE).filterNotNull()
+                                    .filter { it.id > 0L && it.chatId != 0L && it.content is MessageAudio &&
+                                        it.canEnterMusicLibrary() }
+                                    .map { TelegramMusicOrigin(authority.owner,it.chatId,it.id) }.toList(),
+                                page.nextOffset,
+                            )
+                        }
+                    },
+                    validate = { origin, wanted ->
+                        when (val result = currentMusicAudio(authority, origin, issueRef = false,
+                            expectedFacts = version, stillWanted = { current() && wanted() })) {
+                            is MusicAudioResult.Denied -> TelegramMusicLibraryValidation.Denied(result.chatWide)
+                            MusicAudioResult.Unavailable -> TelegramMusicLibraryValidation.Unavailable
+                            is MusicAudioResult.Found -> {
+                                val audio = result.audio.audio
+                                TelegramMusicLibraryValidation.Found(TelegramMusicLibraryMetadata(
+                                    fileId = result.audio.ref.fileId,
+                                    title = audio.title.ifBlank { audio.fileName.ifBlank { "Аудио" } }.take(256),
+                                    artist = audio.performer.orEmpty().take(256),
+                                    durationMs = audio.duration.takeIf { it > 0 }?.times(1_000L),
+                                ))
+                            }
+                        }
+                    },
+                    sharedDenialsNow = { musicDenialHistory.value.since(denialCursor,identity) },
+                    publish = { action -> identityLock.withLock { action() } },
+                )
+            }
+
         override suspend fun inspect(origin: TelegramMusicOrigin,identity: TelegramMusicIdentity): TelegramMusicLookup {
             val authority = identityLock.withLock {
                 musicAuthorityNow()?.takeIf { it.identity == identity && origin.valid && origin.owner == it.owner }
             } ?: return TelegramMusicLookup.Unavailable
             val resolved = when (val result = currentMusicAudio(authority,origin)) {
                 is MusicAudioResult.Found -> result.audio
-                MusicAudioResult.Denied -> return TelegramMusicLookup.Denied
+                is MusicAudioResult.Denied -> return TelegramMusicLookup.Denied
                 MusicAudioResult.Unavailable -> return TelegramMusicLookup.Unavailable
             }
             val grant = MusicGrant(authority,origin,resolved.ref)
@@ -541,28 +604,34 @@ class TdGateway internal constructor(
     private data class MusicAudio(val audio: Audio,val ref: ChatMediaRef,val factsRevision: Long)
     private sealed interface MusicAudioResult {
         data class Found(val audio: MusicAudio) : MusicAudioResult
-        data object Denied : MusicAudioResult
+        data class Denied(val chatWide: Boolean) : MusicAudioResult
         data object Unavailable : MusicAudioResult
     }
 
     /** Authoritative negative facts clear only the same verified owner's matching saved origin. */
-    private suspend fun currentMusicAudio(authority: MusicAuthority, origin: TelegramMusicOrigin): MusicAudioResult {
+    private suspend fun currentMusicAudio(
+        authority: MusicAuthority, origin: TelegramMusicOrigin,
+        issueRef: Boolean = true, expectedFacts: Long? = null,
+        stillWanted: () -> Boolean = { true },
+    ): MusicAudioResult {
         val unavailable = MusicAudioResult.Unavailable
         if (!musicCurrent(authority) || origin.owner != authority.owner) return unavailable
-        val version = musicFactsRevision.value
-        fun current() = musicCurrent(authority) && musicFactsRevision.value == version
-        suspend fun denied(): MusicAudioResult = identityLock.withLock {
+        val version = expectedFacts ?: musicFactsRevision.value
+        fun current() = musicCurrent(authority) && musicFactsRevision.value == version && stillWanted()
+        suspend fun denied(chatWide: Boolean = false): MusicAudioResult = identityLock.withLock {
             if (!current()) return@withLock unavailable
-            recordMusicDenial(authority,origin.chat,origin.message)
-            musicGrants.update { grants -> grants.filterNot { it.authority === authority && it.origin == origin }.toSet() }
-            MusicAudioResult.Denied
+            recordMusicDenial(authority,origin.chat,if (chatWide) null else origin.message)
+            musicGrants.update { grants -> grants.filterNot {
+                it.authority === authority && it.origin.chat == origin.chat && (chatWide || it.origin == origin)
+            }.toSet() }
+            MusicAudioResult.Denied(chatWide)
         }
         val chat = try { musicRequest(authority,{ current() }) { it.send(GetChat(chatId = origin.chat)) } ?: return unavailable }
             catch (e: CancellationException) { throw e }
-            catch (e: TdException) { return if (e.code == 404) denied() else unavailable }
+            catch (e: TdException) { return if (e.code == 404) denied(chatWide = true) else unavailable }
             catch (_: Exception) { return unavailable }
         if (!current() || chat.id != origin.chat) return unavailable
-        if (!chat.canEnterGhostArchive() || origin.chat in revokedMediaChats.value) return denied()
+        if (!chat.canEnterGhostArchive() || origin.chat in revokedMediaChats.value) return denied(chatWide = true)
         val revision = effectiveRevision(origin.chat,origin.message)
         fun fresh() = current() && revision == effectiveRevision(origin.chat,origin.message)
         val message = try { musicRequest(authority,{ fresh() }) {
@@ -572,14 +641,16 @@ class TdGateway internal constructor(
             catch (e: TdException) { return if (e.code == 404 && fresh()) denied() else unavailable }
             catch (_: Exception) { return unavailable }
         if (!fresh() || message.chatId != origin.chat || message.id != origin.message) return unavailable
-        if (isDeletedMessage(origin.chat,origin.message) || message.sendingState != null ||
-            message.schedulingState != null || !message.canEnterGhostArchive()) return denied()
+        if (isDeletedMessage(origin.chat,origin.message) || !message.canEnterMusicLibrary()) return denied()
         val audio = (message.content as? MessageAudio)?.audio ?: return denied()
         val ref = message.mediaSummary(allowed = true)?.file?.copy(messageId = origin.message,revision = revision,
             musicProbe = authority.identity.probe) ?: return denied()
         if (!ref.canDownload || ref.kind != ChatMediaKind.Audio || ref.sizeBytes?.let { it > ref.byteLimit } == true) return denied()
         return identityLock.withLock {
             if (!fresh()) return@withLock unavailable
+            // Search is metadata-only. It shares all fresh identity/policy/size checks,
+            // but must neither issue a UI media grant nor change the allowed-chat ledger.
+            if (!issueRef) return@withLock MusicAudioResult.Found(MusicAudio(audio,ref,version))
             allowedChats.update { it+(origin.chat to true) }
             val issuedRef = issued(ref,authority.generation) ?: return@withLock unavailable
             if (!fresh() || !mediaAllowed(issuedRef)) unavailable
@@ -758,7 +829,7 @@ class TdGateway internal constructor(
             val event = when (update) {
                 is UpdateNewChat -> if (!update.chat.canEnterGhostArchive())
                     MusicInvalidation(update.chat.id,denied = true) else null
-                is UpdateNewMessage -> if (!update.message.canEnterGhostArchive() || update.message.schedulingState != null || update.message.sendingState != null)
+                is UpdateNewMessage -> if (!update.message.canEnterMusicLibrary())
                     MusicInvalidation(update.message.chatId,listOf(update.message.id),true) else null
                 is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) MusicInvalidation(update.chatId,denied = true) else null
                 is UpdateChatMessageAutoDeleteTime -> if (update.messageAutoDeleteTime > 0) MusicInvalidation(update.chatId,denied = true) else null

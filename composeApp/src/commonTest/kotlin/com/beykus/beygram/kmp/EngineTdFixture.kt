@@ -165,6 +165,8 @@ internal class EngineTdFixture(
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
+    data class MusicSearchFixturePage(val messages: List<JsonObject>, val nextOffset: String = "")
+    val musicSearchPages = mutableMapOf<Pair<String, String>, MusicSearchFixturePage>()
     data class ChatSearchFixturePage(val messages: List<JsonObject>, val nextId: Long, val total: Int = messages.size)
     val chatSearchPages = mutableMapOf<Triple<Long, String, Long>, ChatSearchFixturePage>()
     @Volatile var deferNextChatSearch = false
@@ -810,6 +812,16 @@ internal class EngineTdFixture(
                     applyDraftWrite(json)
                     answer(ok())
                 }
+            }
+            "searchMessages" -> {
+                val query = json["query"]?.jsonPrimitive?.content.orEmpty()
+                val offset = json["offset"]?.jsonPrimitive?.content.orEmpty()
+                val page = musicSearchPages[query to offset] ?: MusicSearchFixturePage(emptyList())
+                answer(buildJsonObject {
+                    put("@type","foundMessages"); put("total_count",page.messages.size)
+                    put("next_offset",page.nextOffset)
+                    put("messages",buildJsonArray { page.messages.forEach { add(it) } })
+                })
             }
             "searchChatMessages" -> {
                 val chatId = json.getValue("chat_id").jsonPrimitive.long
