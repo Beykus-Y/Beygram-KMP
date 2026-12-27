@@ -99,6 +99,7 @@ class TdGateway internal constructor(
     private val clientFlow = MutableStateFlow(TdClient.create(native, lifetime))
     private val td: TdClient get() = clientFlow.value
     @Volatile private var shuttingDown = false
+    @Volatile private var retiringAccount = false
     @Volatile private var updatesJob: Job? = null
     private val restartLock = Mutex()
     private val authActionLock = Mutex()
@@ -676,7 +677,7 @@ class TdGateway internal constructor(
         }
 
     private suspend fun handleUpdate(source: TdClient, update: Update) {
-        if (source !== td) return
+        if (source !== td || retiringAccount) return
         val receivedProbe = identityProbeVersion.value
         val draftAccess = captureDraftAccess(source, receivedProbe)
         // Bind folder updates to receipt-time source and probe, before any suspending handler.
@@ -881,7 +882,7 @@ class TdGateway internal constructor(
         }
 
     private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Boolean = identityLock.withLock {
-        if (source !== td) return@withLock false
+        if (source !== td || retiringAccount) return@withLock false
         _notificationOwner.value = null
         _notificationSessionRetired.value = next is AuthorizationStateLoggingOut || next is AuthorizationStateWaitPhoneNumber ||
             next is AuthorizationStateWaitCode || next is AuthorizationStateWaitPassword
@@ -927,7 +928,7 @@ class TdGateway internal constructor(
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
         val rehydrate = identityLock.withLock {
-            if (me == null || me.id <= 0 || probe != identityProbeVersion.value || client !== td ||
+            if (retiringAccount || me == null || me.id <= 0 || probe != identityProbeVersion.value || client !== td ||
                 _authorizationState.value !is AuthorizationStateReady) return@withLock null
             val previous = lastSelfUserId
             val wasHeld = !identityVerified.value
@@ -2072,6 +2073,59 @@ class TdGateway internal constructor(
             client.send(SendMessage(chatId=chatId,topicId=topic,replyTo=replyTo,
                 inputMessageContent=InputMessageText(text=FormattedText(text=text))))
         }
+    }
+
+    /** Serial account host only: do not reopen after LogOut/Close, and require a
+     * real native release (not the wrapper's synthesized Closed on receive failure).
+     * Never delete or move a TDLib database in this method.
+     */
+    internal suspend fun closeForAccountSwitch(logout: Boolean, preserveDrafts: Boolean = !logout,
+        onRetiring: () -> Unit = {}): Boolean {
+        val serial = native as? com.beykus.beygram.kmp.accounts.SerialAccountNative
+            ?: error("Account switching requires the native release fence")
+        val (client, retirement) = identityLock.withLock {
+            check(!shuttingDown)
+            val client = td
+            if (logout) check(documentOwner.value != null && currentMediaAccount(mediaAccountRevision.value) &&
+                _authorizationState.value is AuthorizationStateReady && client.authorizationState.value is AuthorizationStateReady)
+            // Under the same identity gate as draft commit/native dispatch.
+            // Refusal must not unmount the old editor or retire the native client.
+            if (preserveDrafts && !textDrafts.sealForAccountSwitch()) return false
+            // This synchronously closes the exact final native dispatch gate.
+            // No suspended or retained legacy callback can consume the cleanup capability.
+            val retirement = try { serial.beginRetirement(client.id, logout) }
+                catch (e: Throwable) {
+                    if (preserveDrafts) textDrafts.unsealFailedAccountSwitch()
+                    throw e
+                }
+            retiringAccount = true
+            shuttingDown = true
+            _notificationOwner.value = null
+            if (logout) _notificationSessionRetired.value = true
+            onRetiring()
+            archiveIdentity.value = false
+            draftReady.value = false
+            documentOwner.value = null
+            identityVerified.value = false
+            _authEpoch.update { it + 1L }
+            identityProbeVersion.update { it + 1L }
+            retireMusicAuthority()
+            clearQrState()
+            configuredIdentity = null
+            _login.value = LoginStep.Loading
+            client to retirement
+        }
+        try {
+            retirement.closeAndAwait()
+            // The raw release arrived before the generated wrapper delivers it.
+            // Await wrapper teardown too; any redundant Close is fenced.
+            client.close()
+            check(serial.nativeReleased) { "Native account release was not confirmed" }
+        } finally {
+            lifetime.cancel()
+            shutdownScope.cancel()
+        }
+        return true
     }
 
     override suspend fun shutdown() {

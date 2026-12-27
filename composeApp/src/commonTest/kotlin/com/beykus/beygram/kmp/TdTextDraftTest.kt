@@ -516,4 +516,65 @@ class TdTextDraftTest {
         } }
     }
 
+    @Test fun historicalResumeCannotReplaceUnconfirmedNonemptyTextWithDifferentCloudValue() = runTest {
+        val controller = TextDraftController(backgroundScope)
+        var remote = RemoteTextDraft.Plain("cloud",10)
+        val writes = mutableListOf<String>()
+        val entered = CompletableDeferred<Unit>()
+        val access = DraftAccess(DraftOwner(99,1),1,{ true },
+            commit = { mutation -> mutation(); true },
+            nowSeconds = { 11 },
+            fetch = { _, guard -> check(guard()); remote },
+            push = { _, value, guard, onDispatch ->
+                if (!guard()) false else {
+                    onDispatch()
+                    writes += value.text
+                    remote = value
+                    if (writes.size == 1) {
+                        entered.complete(Unit)
+                        awaitCancellation() // Native dispatch occurred but no definite Ok.
+                    }
+                    true
+                }
+            },
+            send = { _,_,_,_ -> error("No user send") })
+        try {
+            controller.activate(access)
+            val draft = assertNotNull(controller.open(42L,access))
+            runCurrent()
+            draft.edit("local uncertain")
+            advanceTimeBy(400); runCurrent()
+            assertTrue(entered.isCompleted)
+            // A fresh own echo proves the exact current text, but the
+            // in-flight write remains unresolved until it returns.
+            controller.receive(42L,remote,access)
+            runCurrent()
+            assertEquals("local uncertain",draft.state.value.text)
+            assertTrue(draft.setHistoricalHold(true))
+            draft.close()
+            runCurrent()
+            remote = RemoteTextDraft.Plain("different cloud",12)
+            controller.receive(42L,remote,access)
+            advanceTimeBy(8_000); runCurrent()
+            assertFalse(controller.sealForAccountSwitch())
+            val resumed = assertNotNull(controller.open(42L,access))
+            runCurrent()
+            assertEquals("local uncertain",resumed.state.value.text)
+            assertEquals(TextDraftStatus.Failed,resumed.state.value.status)
+            // Passive updates may not silently resolve the outstanding write
+            // by overwriting the local text either.
+            remote = RemoteTextDraft.Plain("later cloud",13)
+            controller.receive(42L,remote,access)
+            runCurrent()
+            assertEquals("local uncertain",resumed.state.value.text)
+            assertEquals(listOf("local uncertain"),writes)
+            assertFalse(controller.sealForAccountSwitch())
+            resumed.edit("explicit resolution")
+            advanceTimeBy(400); runCurrent()
+            assertEquals(listOf("local uncertain","explicit resolution"),writes)
+            assertEquals(TextDraftStatus.Synced,resumed.state.value.status)
+            assertTrue(controller.sealForAccountSwitch())
+        } finally { controller.reset() }
+    }
+
 }

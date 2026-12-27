@@ -49,14 +49,18 @@ private data class EntryState(
     val suspect: Boolean = false,
     val ownWrites: List<OwnWrite> = emptyList(),
     val inFlight: OwnWrite? = null,
+    // A dispatched write without a definite acknowledgment remains unresolved
+    // even if a newer event drops dirty/clear. Only a fresh exact proof or a
+    // later acknowledged native write can settle it.
+    val unconfirmedWrite: OwnWrite? = null,
     val clear: AcceptedClear? = null,
 ) {
     fun view() = TextDraftView(text, revision, when {
         error && suspect -> TextDraftStatus.Failed
         mode == Mode.Secret || mode == Mode.Unsupported -> TextDraftStatus.Unsupported
-        error -> TextDraftStatus.Failed
+        error || (unconfirmedWrite != null && inFlight == null && !dirty && clear == null) -> TextDraftStatus.Failed
         mode == Mode.Unknown || suspect -> TextDraftStatus.Loading
-        dirty || clear != null -> TextDraftStatus.Pending
+        dirty || clear != null || inFlight != null -> TextDraftStatus.Pending
         else -> TextDraftStatus.Synced
     })
     override fun toString() = "Draft entry(revision=$revision, mode=$mode, dirty=$dirty)"
@@ -71,7 +75,41 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
     private val lock = Mutex()
     private var owner: DraftOwner? = null
     private var scope = ownerScope()
+    private var cachedProofJob: Job? = null
     private val entries = mutableMapOf<Long, Entry>()
+    // Non-suspending user ingress reservations prevent a queued edit or Send
+    // from slipping between the settled check and native account retirement.
+    private val switchIngress = MutableStateFlow(0)
+
+    private fun reserveIngress(): Boolean {
+        while (true) {
+            val count = switchIngress.value
+            if (count < 0 || count == Int.MAX_VALUE) return false
+            if (switchIngress.compareAndSet(count,count+1)) return true
+        }
+    }
+
+    private fun releaseIngress() { switchIngress.update { count -> check(count > 0); count-1 } }
+
+    /** Caller holds the gateway identity lock, as activate/reset already do.
+     * Refuse without changing any editor/queue state. A successful CAS fences
+     * later retained UI callbacks; only the serial host may then retire TDLib. */
+    suspend fun sealForAccountSwitch(): Boolean = lock.withLock {
+        if (entries.values.any { entry -> entry.state.value.let { state ->
+                state.dirty || state.clear != null || state.inFlight != null || state.unconfirmedWrite != null ||
+                    (state.text.isNotEmpty() && (state.suspect || (state.authoritative as? RemoteTextDraft.Plain)?.text != state.text) &&
+                        // A read-only historical view cannot refresh. A clean
+                        // cached draft whose exact text was already confirmed
+                        // by TDLib is not an unsaved local edit. Remote events
+                        // during the hold may make that cache stale, but do
+                        // not turn it into local-only text.
+                        !(state.historicalHold && state.origin?.text == state.text))
+            } }) return@withLock false
+        switchIngress.compareAndSet(0,-1)
+    }
+
+    /** The serial capability was not acquired; no native retirement occurred. */
+    fun unsealFailedAccountSwitch() { check(switchIngress.compareAndSet(-1,0)) }
 
     private fun ownerScope() = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
 
@@ -98,6 +136,7 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
             it.signals.close()
         }
         scope.cancel()
+        cachedProofJob = null
         entries.clear()
         scope = ownerScope()
         owner = null
@@ -108,14 +147,15 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
     /** Caller holds the native identity gate. Same owner retains local unsent text. */
     suspend fun activate(access: DraftAccess) {
         val work = lock.withLock {
-            if (!access.current()) return@withLock emptyList()
+            if (!access.current()) return
             if (owner != access.owner) {
                 eraseLocked()
                 owner = access.owner
             }
             entries.values.toList().also { all ->
                 all.forEach { it.state.update { old -> old.copy(editor = null, edited = false,
-                    mode = Mode.Unknown, authoritative = null, suspect = true, error = false) } }
+                    mode = Mode.Unknown, authoritative = null, suspect = true, error = false,
+                    inFlight = old.inFlight?.takeIf { it.probe == access.probe }) } }
             }
         }
         work.forEach { entry ->
@@ -123,7 +163,25 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
             if (entry.state.value.clear != null) entry.signals.trySend(access to 0L)
             else if (entry.state.value.dirty) scope.launch { refresh(entry, access) }
         }
+        // A same-owner Ready hold also invalidates the proof of a CLOSED,
+        // previously synced nonempty draft. Restore that proof even without an
+        // editor reopen or a subsequent connection update. One read worker,
+        // not one new coroutine/native request per cached chat.
+        cachedProofJob?.cancel()
+        val proofWork = work.filter { needsCachedProof(it.state.value) }
+        cachedProofJob = if (proofWork.isNotEmpty()) scope.launch {
+            for (entry in proofWork) {
+                if (!access.current()) return@launch
+                refresh(entry, access, cachedProofOnly = true)
+            }
+        } else null
     }
+
+    private fun needsCachedProof(state: EntryState): Boolean =
+        !state.historicalHold && !state.dirty && state.clear == null &&
+            (state.unconfirmedWrite != null ||
+                (state.text.isNotEmpty() && (state.suspect ||
+                    (state.authoritative as? RemoteTextDraft.Plain)?.text != state.text)))
 
     suspend fun reconnect(access: DraftAccess) {
         val work = lock.withLock { if (access.current() && owner == access.owner) entries.values.toList() else emptyList() }
@@ -146,7 +204,7 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
         scope.launch { refresh(entry, access) }
         return object : TextDraftSession {
             override val state = entry.view
-            override fun isCurrent() = access.current() && entry.state.value.editor === token
+            override fun isCurrent() = switchIngress.value >= 0 && access.current() && entry.state.value.editor === token
 
             override suspend fun setHistoricalHold(held: Boolean): Boolean {
                 var accepted = false
@@ -168,8 +226,8 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
 
             override fun edit(text: String) {
                 val invocation = entry.state.value
-                if (!isCurrent() || invocation.historicalHold) return
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (!isCurrent() || invocation.historicalHold || !reserveIngress()) return
+                val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     var changed = false
                     access.commit {
                         val old = entry.state.value
@@ -181,33 +239,37 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
                     }
                     if (changed) entry.signals.trySend(access to debounceMs)
                 }
+                job.invokeOnCompletion { releaseIngress() }
             }
 
             override suspend fun submit(revision: Long, text: String, replyTo: Long?) {
                 require(text.isNotBlank() && text.length <= 4096 && (replyTo == null || replyTo > 0L))
                 val invocation = entry.state.value
                 check(isCurrent() && !invocation.historicalHold)
-                // Explicit user action only; the native dispatcher checks the
-                // exact editor, owner, text and revision under the identity gate.
-                access.send(entry.chat, text, replyTo) {
-                    val old = entry.state.value
-                    old.editor === token && !old.historicalHold && old.historyFence == invocation.historyFence && old.revision == revision && old.text == text
-                }
-                var queuedClear = false
-                access.commit {
-                    val old = entry.state.value
-                    if (old.revision != revision || old.text != text) return@commit
-                    val nextRevision = old.revision + 1
-                    val expected = old.origin?.takeIf { old.authoritative == it && !old.suspect && it.text == text }
-                    // Do not turn accepted send into a blind empty draft write.
-                    // Fresh GetChat must prove the exact displayed/own-ack value.
-                    val intent = if (old.mode == Mode.Secret || old.mode == Mode.Unsupported) null
-                        else AcceptedClear(revision, nextRevision, text, expected)
-                    entry.state.value = old.copy(text = "", revision = nextRevision, dirty = false,
-                        origin = null, clear = intent, edited = old.editor != null, error = false)
-                    queuedClear = intent != null
-                }
-                if (queuedClear) entry.signals.trySend(access to 0L)
+                check(reserveIngress()) { "Account transition started" }
+                try {
+                    // Explicit user action only; the native dispatcher checks the
+                    // exact editor, owner, text and revision under the identity gate.
+                    access.send(entry.chat, text, replyTo) {
+                        val old = entry.state.value
+                        old.editor === token && !old.historicalHold && old.historyFence == invocation.historyFence && old.revision == revision && old.text == text
+                    }
+                    var queuedClear = false
+                    access.commit {
+                        val old = entry.state.value
+                        if (old.revision != revision || old.text != text) return@commit
+                        val nextRevision = old.revision + 1
+                        val expected = old.origin?.takeIf { old.authoritative == it && !old.suspect && it.text == text }
+                        // Do not turn accepted send into a blind empty draft write.
+                        // Fresh GetChat must prove the exact displayed/own-ack value.
+                        val intent = if (old.mode == Mode.Secret || old.mode == Mode.Unsupported) null
+                            else AcceptedClear(revision, nextRevision, text, expected)
+                        entry.state.value = old.copy(text = "", revision = nextRevision, dirty = false,
+                            origin = null, clear = intent, edited = old.editor != null, error = false)
+                        queuedClear = intent != null
+                    }
+                    if (queuedClear) entry.signals.trySend(access to 0L)
+                } finally { releaseIngress() }
             }
 
             override fun retry() {
@@ -281,7 +343,11 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
             RemoteTextDraft.Secret -> base.copy(mode = Mode.Secret, dirty = false, origin = null, clear = null)
             RemoteTextDraft.Unsupported -> base.copy(mode = Mode.Unsupported, origin = null)
             is RemoteTextDraft.Plain -> {
-                if (!allowValue || old.dirty || old.edited || old.clear != null) base.copy(mode = Mode.Plain)
+                // After a historical editor closes/reopens, edited can be false
+                // while a dispatched write is still ambiguous. Do not lose that
+                // local text to a differing remote event or read.
+                if (!allowValue || old.dirty || old.edited || old.clear != null ||
+                    (old.unconfirmedWrite != null && old.text.isNotEmpty() && remote.text != old.text)) base.copy(mode = Mode.Plain)
                 else base.copy(mode = Mode.Plain, text = remote.text, origin = remote,
                     revision = if (old.text == remote.text) old.revision else old.revision + 1)
             }
@@ -294,7 +360,10 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
     catch (e: CancellationException) { throw e }
     catch (_: Exception) { null }
 
-    private suspend fun refresh(entry: Entry, access: DraftAccess) = entry.refreshLock.withLock {
+    private suspend fun refresh(entry: Entry, access: DraftAccess,cachedProofOnly: Boolean = false) = entry.refreshLock.withLock {
+        // An open editor or other refresh may already have settled this entry
+        // while the serial read worker waited for its per-chat lock.
+        if (cachedProofOnly && !needsCachedProof(entry.state.value)) return@withLock
         var lastFence = entry.state.value.historyFence
         repeat(2) {
             if (!access.current()) return@withLock
@@ -311,7 +380,15 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
                 } else if (result == null) {
                     entry.state.value = old.copy(error = true)
                 } else {
-                    val applied = applyRemote(old, result, allowValue = old.revision == before.revision)
+                    val proven = if (old.inFlight == null && result is RemoteTextDraft.Plain && old.unconfirmedWrite?.value?.text == result.text)
+                        old.copy(unconfirmedWrite = null) else old
+                    // Only replace previously proven durable cache, never an
+                    // unconfirmed/local-only nonempty text just because this
+                    // background proof returned a different cloud draft.
+                    val canReplaceCached = !cachedProofOnly || old.text.isEmpty() ||
+                        (old.unconfirmedWrite == null && old.origin?.text == old.text) ||
+                        (result is RemoteTextDraft.Plain && result.text == old.text)
+                    val applied = applyRemote(proven, result, allowValue = old.revision == before.revision && canReplaceCached)
                     // An update echo may arrive before the SetDraft Ok. A fresh
                     // native read proving the exact dirty text is sufficient;
                     // avoid repeatedly pushing the same acknowledged draft.
@@ -338,7 +415,7 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
         // Called only inside the dispatch gate, immediately before native request.
         entry.state.update { old ->
             val write = OwnWrite(revision, access.owner.epoch, access.probe, value)
-            old.copy(ownWrites = (old.ownWrites + write).takeLast(8), inFlight = write)
+            old.copy(ownWrites = (old.ownWrites + write).takeLast(8), inFlight = write, unconfirmedWrite = write)
         }
     }
 
@@ -371,8 +448,11 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
         val ok = push(entry, access, snapshot.revision, value, ::dispatchCurrent)
         access.commit {
             val state = entry.state.value
-            val old = if (state.inFlight == OwnWrite(snapshot.revision, access.owner.epoch, access.probe, value))
-                state.copy(inFlight = null) else state
+            val marker = OwnWrite(snapshot.revision, access.owner.epoch, access.probe, value)
+            val old = state.copy(
+                inFlight = state.inFlight?.takeUnless { it == marker },
+                unconfirmedWrite = state.unconfirmedWrite?.takeUnless { ok && it == marker },
+            )
             entry.state.value = old
             if (ok && old.remoteSequence == snapshot.remoteSequence && !old.suspect) {
                 // A write might finish after its text was explicitly sent.
@@ -402,8 +482,11 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
             var retry = false
             var proofIntent: AcceptedClear? = null
             access.commit {
-                val old = entry.state.value
-                if (old.historicalHold || old.historyFence != before.historyFence || old.clear != intent || old.revision != intent.clearRevision) return@commit
+                val state = entry.state.value
+                if (state.historicalHold || state.historyFence != before.historyFence || state.clear != intent || state.revision != intent.clearRevision) return@commit
+                val old = if (result != null && state.remoteSequence == before.remoteSequence &&
+                    state.inFlight == null && result is RemoteTextDraft.Plain && state.unconfirmedWrite?.value?.text == result.text)
+                    state.copy(unconfirmedWrite = null) else state
                 if (old.remoteSequence != before.remoteSequence) {
                     retry = true
                 } else if (result == null) {
@@ -438,14 +521,17 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
             var needsFreshRead = false
             access.commit {
                 val state = entry.state.value
-                val old = if (state.inFlight == OwnWrite(matched.clearRevision, access.owner.epoch, access.probe, empty))
-                    state.copy(inFlight = null) else state
+                val marker = OwnWrite(matched.clearRevision, access.owner.epoch, access.probe, empty)
+                val old = state.copy(
+                    inFlight = state.inFlight?.takeUnless { it == marker },
+                    unconfirmedWrite = state.unconfirmedWrite?.takeUnless { ok && it == marker },
+                )
                 entry.state.value = old
                 if (old.clear != matched || old.revision != matched.clearRevision) return@commit
                 if (ok && snapshotCurrent()) entry.state.value = old.copy(clear = null, authoritative = empty,
                     origin = empty, dirty = false, error = false)
                 else if (!dispatchCurrent()) {
-                    if ((old.historicalHold || old.historyFence != before.historyFence) && state.inFlight != OwnWrite(matched.clearRevision, access.owner.epoch, access.probe, empty)) return@commit
+                    if ((old.historicalHold || old.historyFence != before.historyFence) && state.inFlight != marker) return@commit
                     // A newer authoritative event won the race. Never retry
                     // this null write; reconcile the actual current draft.
                     entry.state.value = old.copy(clear = null, edited = false, origin = null, suspect = true)
