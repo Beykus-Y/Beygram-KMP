@@ -25,3 +25,27 @@ grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 for frame in settings-compact-root settings-compact-ghost settings-compact-notifications; do
     test -s "build/settings-proof-android/$frame.png"
 done
+
+# Own-profile route uses the actual App and TdGateway, not a settings mock.
+test_class=com.beykus.beygram.kmp.android.OwnProfileNameAndroidTest
+test_method=ownAvatarNameEditAndNativeBackUseExactOfflineAccount
+mkdir -p build/own-profile-proof-android
+for frame in own-profile-android own-profile-name-editor-android; do
+    adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png"
+    rm -f "build/own-profile-proof-android/$frame.png"
+done
+instrument_exit=0
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log" || instrument_exit=$?
+for frame in own-profile-android own-profile-name-editor-android; do
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/own-profile-proof-android/$frame.png"; then
+        rm -f "build/own-profile-proof-android/$frame.png"
+    fi
+done
+test "$instrument_exit" -eq 0
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+for frame in own-profile-android own-profile-name-editor-android; do
+    test -s "build/own-profile-proof-android/$frame.png"
+done

@@ -129,6 +129,9 @@ internal class EngineTdFixture(
     @Volatile var currentClientId = 0
     @Volatile var closeChannelOnClose = false
     @Volatile var selfUserId = 99L
+    @Volatile var selfFirstName = "Self"
+    @Volatile var selfLastName = "User"
+    @Volatile var rejectNextSetName = false
     @Volatile var deferNextGetMe = false
     @Volatile var deferredGetMe: Pair<Pending, JsonObject>? = null
     @Volatile var selfAvatarFileId = 300
@@ -729,8 +732,8 @@ internal class EngineTdFixture(
                 val user = buildJsonObject {
                     put("@type", "user")
                     put("id", selfUserId)
-                    put("first_name", "Self")
-                    put("last_name", "User")
+                    put("first_name", selfFirstName)
+                    put("last_name", selfLastName)
                     put("phone_number", "+10000000001")
                     put("have_access", true)
                     put("status", buildJsonObject { put("@type", "userStatusEmpty") })
@@ -748,6 +751,16 @@ internal class EngineTdFixture(
                     deferNextGetMe = false
                     deferredGetMe = Pending(clientId, extra, json) to user
                 } else answer(user)
+            }
+            "setName" -> {
+                if (rejectNextSetName) {
+                    rejectNextSetName=false
+                    answer(error(400,"Fixture name rejected"))
+                } else {
+                    selfFirstName=json.getValue("first_name").jsonPrimitive.content
+                    selfLastName=json["last_name"]?.jsonPrimitive?.content.orEmpty()
+                    answer(ok())
+                }
             }
             "getUserFullInfo" -> answer(error(404, "Not found"))
             "getContacts" -> {
