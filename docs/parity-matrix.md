@@ -1,5 +1,19 @@
 # Матрица функционального паритета BeyGram KMP / Android 0.0.9.0
 
+## Интеграция #48 после #54/#55 — 27.12.2026
+
+Подтверждённый новый main `4db8c74b799c82944414d1ba4330f3ae45ff26aa` включает #54/#55; 16 путей не пересекаются с #48. Push exact main: [KMP](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52037973678), [Portable](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52037973656), [Hosted iOS](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52037973622) ещё выполняются на момент подготовки.
+
+Первое повторное CI #48 exact `b2d0f058bc99c67589375cc5d911f143d2163166` завершалось до тестов: Kotlin FIR frontend heap/GC exhaustion при компиляции composeApp, [Android/Linux](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52035778912), [Hosted iOS](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52035778764), [identity](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52035778886), [owner export](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52035778832). По фактическому стеку `FirDataFlowAnalyzer.exitSafeCall` и `LogicSystem.addImplication` выделены отдельные функции перехода в исторический контекст, привязки черновика, пагинации и проекции/декорации ленты. Проверки CI, лимиты JVM и нативные контракты сохранены. Повторный компиляторный/тестовый результат pending; не утверждаем исправление до CI.
+
+
+## Интеграция #48 после #51 — 27.12.2026
+
+Подтверждённый main `6ab87473359fa8a55355b0e6b15636f4398a69f7` — merge [#51](https://github.com/Beykus-Y/Beygram-KMP/pull/51), exact reviewed `9b81ee8e846aca1792a8afcdf696b7f8b2a1ec69`, 4/4 CI success ([KMP](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52030774290), [OTA](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52030774274), [identity](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52030774278), [Hosted iOS](https://github.com/Beykus-Y/Beygram-KMP/actions/runs/52030774384)). Сохранены #53 plain drafts, #52 Yandex ownership и #50. Артефакты exact нового main на момент этой интеграции не проверены; не релиз.
+
+- **Поиск внутри чата — частично:** native SearchChatMessages, фильтры, курсор TDLib, контекст точного сообщения и возврат к последним; защищённые/секретные медиа не расширяют разрешения. Исторический контекст, его старые страницы и обновления не выдают music playback probe. Черновик сохраняется локально, native sync/submit/retry приостанавливаются до безопасного возврата в обычный редактор; уже отправленный native RPC не отменяется. Синтетические регрессии подготовлены, exact интеграция требует CI и независимого ревью. Реальный аккаунт, физическое устройство/desktop и live Telegram не проверены.
+
+
 ## Актуальный срез — 27.12.2026, 00:15 UTC (07:15 UTC+7)
 
 Эталон read-only `Beykus-Y/BeyGram@776251b25e893456757954c0369eefd44b9913b8` (Android 0.0.9.0). Подтверждённый новый main `90d59a0472ab20b996ca5dca6b123d3ff57fcaa5`: владелец явно разрешил, GitHub подтвердил merge [#53 plain drafts](https://github.com/Beykus-Y/Beygram-KMP/pull/53) коммитом `db5a3f09bf2b3ac64851cd1aa2ccc0aa6af5018f`, затем [#52 Yandex ownership](https://github.com/Beykus-Y/Beygram-KMP/pull/52) указанным main. #42/#43/#44/#45/#46/#47/#49/#50 сохранены. Не релиз.

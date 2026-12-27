@@ -381,4 +381,104 @@ class DesktopAccountManagerTest {
         }
     }
 
+    @Test fun historicalDraftHoldBlocksRetirementUntilNewestLocalTextSettlesButCleanHistoryCanSwitch() = runBlocking {
+        withTimeout(25_000L) {
+            val root = Files.createTempDirectory("kmp-account-historical-draft")
+            val native = EngineTdFixture()
+            val manager = DesktopAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),native)
+            try {
+                val first = active(manager)
+                login(first.gateway,99L)
+                first.gateway.draftIdentityVerified.first { it }
+                native.draftMessages.value = mapOf(42L to tdPlainDraftFixture("fixture cloud"))
+                val draft = assertNotNull(first.gateway.openTextDraft(42L,first.gateway.draftOwnerRevision.value))
+                draft.state.first { it.status == TextDraftStatus.Synced && it.text == "fixture cloud" }
+                val search = assertNotNull(first.gateway.openChatSearch(42L))
+                val oldClient = native.currentClientId
+                val oldProof = first.gateway.notificationOwner.first { it != null }!!
+                native.deferNextDraftWrite = true
+                draft.edit("first local")
+                withTimeout(5_000L) { while (native.pendingDraftWrite == null) delay(10) }
+                draft.edit("newest local")
+                draft.state.first { it.text == "newest local" }
+                assertTrue(draft.setHistoricalHold(true))
+                manager.add(first.gateway)
+                assertSame(first.gateway,active(manager).gateway)
+                assertNotNull(active(manager).notice)
+                assertEquals(oldClient,native.currentClientId)
+                assertEquals(oldProof,first.gateway.notificationOwner.value)
+                assertTrue(search.isCurrent())
+                assertEquals("newest local",draft.state.value.text)
+                assertTrue(native.requestsOf("close").isEmpty())
+                // Leaving a historical window must not implicitly flush the draft.
+                draft.close()
+                withTimeout(5_000L) { while (draft.isCurrent()) delay(10) }
+                native.answerDeferredDraft()
+                manager.add(first.gateway)
+                assertSame(first.gateway,active(manager).gateway)
+                assertEquals(1,native.requestsOf("setChatDraftMessage").size)
+                assertTrue(native.requestsOf("close").isEmpty())
+                val resumed = assertNotNull(first.gateway.openTextDraft(42L,first.gateway.draftOwnerRevision.value))
+                resumed.state.first { it.status == TextDraftStatus.Synced && it.text == "newest local" }
+                assertEquals(listOf("first local","newest local"),native.requestsOf("setChatDraftMessage").map { it.draftText() })
+                assertTrue(resumed.setHistoricalHold(true))
+                // A cloud update makes the historical cache stale but it was
+                // already confirmed locally and no new local edit is pending.
+                native.emitDraft(42L,tdPlainDraftFixture("newer cloud"))
+                resumed.state.first { it.status == TextDraftStatus.Loading }
+                assertEquals("newest local",resumed.state.value.text)
+                manager.add(first.gateway)
+                assertNotSame(first.gateway,active(manager).gateway)
+                assertNotEquals(oldClient,native.currentClientId)
+                assertEquals(2,native.requestsOf("setChatDraftMessage").size)
+                assertEquals(1,native.requestsOf("close").size)
+                assertFalse(resumed.isCurrent())
+                assertFalse(search.isCurrent())
+                val historicalCalls = native.requestsOf("getChatHistory").size
+                assertFailsWith<com.beykus.beygram.kmp.search.ChatSearchOwnerChanged> { search.olderPage(100L) }
+                assertEquals(historicalCalls,native.requestsOf("getChatHistory").size)
+            } finally { manager.shutdown(); native.finish(); root.toFile().deleteRecursively() }
+        }
+    }
+
+    @Test fun acceptedSendDuringHistoricalHoldDoesNotClearUntilLiveAndBlocksAccountSwitch() = runBlocking {
+        withTimeout(25_000L) {
+            val root = Files.createTempDirectory("kmp-account-historical-clear")
+            val native = EngineTdFixture()
+            val manager = DesktopAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),native)
+            try {
+                val first = active(manager)
+                login(first.gateway,99L)
+                first.gateway.draftIdentityVerified.first { it }
+                native.draftMessages.value = mapOf(42L to tdPlainDraftFixture("fixture send"))
+                val draft = assertNotNull(first.gateway.openTextDraft(42L,first.gateway.draftOwnerRevision.value))
+                val snapshot = draft.state.first { it.status == TextDraftStatus.Synced && it.text == "fixture send" }
+                native.deferNextDraftSend = true
+                val sending = async { draft.submit(snapshot.revision,snapshot.text) }
+                withTimeout(5_000L) { while (native.pendingDraftSend == null) delay(10) }
+                assertTrue(draft.setHistoricalHold(true))
+                native.answerDeferredDraftSend()
+                sending.await()
+                draft.state.first { it.text.isEmpty() }
+                manager.add(first.gateway)
+                assertSame(first.gateway,active(manager).gateway)
+                assertTrue(native.requestsOf("close").isEmpty())
+                assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+                native.deferNextDraftWrite = true
+                assertTrue(draft.setHistoricalHold(false))
+                withTimeout(5_000L) { while (native.pendingDraftWrite == null) delay(10) }
+                assertNull(native.requestsOf("setChatDraftMessage").single().draftText())
+                manager.add(first.gateway)
+                assertSame(first.gateway,active(manager).gateway)
+                native.answerDeferredDraft()
+                draft.state.first { it.status == TextDraftStatus.Synced && it.text.isEmpty() }
+                manager.add(first.gateway)
+                assertNotSame(first.gateway,active(manager).gateway)
+                assertEquals(1,native.requestsOf("sendMessage").size)
+                assertEquals(1,native.requestsOf("setChatDraftMessage").size)
+                assertEquals(1,native.requestsOf("close").size)
+            } finally { manager.shutdown(); native.finish(); root.toFile().deleteRecursively() }
+        }
+    }
+
 }

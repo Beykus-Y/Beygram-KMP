@@ -78,6 +78,14 @@ interface Telegram : AutoCloseable {
         if (expectedAuthEpoch != null && authEpoch?.value != expectedAuthEpoch) throw DocumentNotQueuedException()
         sendDocument(chat, document)
     }
+    /** Optional live view gate, separate from account ownership. Native transports must
+     * recheck it at their dispatch boundary after any suspending reservation. */
+    suspend fun sendDocument(
+        chat: Long, document: LocalDocument, expectedAuthEpoch: Long?, canDispatch: () -> Boolean,
+    ) {
+        if (!canDispatch()) throw DocumentNotQueuedException()
+        sendDocument(chat, document, expectedAuthEpoch)
+    }
     /**
      * Ghost Mode settings hook: the live controller backed by the TDLib gateway, or null for fixtures/gateways
      * without privacy controls. Settings UI can collect [GhostModeController.state] and mutate it here.
