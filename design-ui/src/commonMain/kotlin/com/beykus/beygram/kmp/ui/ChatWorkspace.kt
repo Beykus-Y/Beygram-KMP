@@ -676,6 +676,8 @@ private data class TimelineItem(
     val isLastInGroup: Boolean,
     val isVeryFirst: Boolean,
     val isVeryLast: Boolean,
+    val dayBefore: UiMessageDay? = null,
+    val compactDirectionChanged: Boolean = false,
 )
 
 @Composable
@@ -727,15 +729,22 @@ private fun ThreadPane(
         hooks.pinnedMessagesSlot?.invoke()
 
         val scroll = rememberLazyListState()
-        val grouped = remember(state.messages) {
+        val grouped = remember(state.messages, state.historyStartKnown, back) {
             val all = state.messages
+            val days = if (back) timelineDaySeparators(all, state.historyStartKnown) else emptyMap()
+            fun sameGroup(a: UiMessage, b: UiMessage) =
+                a.outgoing == b.outgoing && (!back || a.day?.key == b.day?.key)
             all.mapIndexed { index, msg ->
                 TimelineItem(
                     message = msg,
-                    isFirstInGroup = index == 0 || all[index - 1].outgoing != msg.outgoing,
-                    isLastInGroup = index == all.lastIndex || all[index + 1].outgoing != msg.outgoing,
+                    isFirstInGroup = index == 0 || !sameGroup(all[index - 1], msg),
+                    isLastInGroup = index == all.lastIndex || !sameGroup(msg, all[index + 1]),
                     isVeryFirst = index == 0,
                     isVeryLast = index == all.lastIndex,
+                    dayBefore = days[msg.id],
+                    // Original date chapters are neutral cadence boundaries;
+                    // a date/unknown break is not a fabricated sender change.
+                    compactDirectionChanged = index > 0 && all[index - 1].outgoing != msg.outgoing && days[msg.id] == null,
                 )
             }.asReversed()
         }
@@ -761,16 +770,25 @@ private fun ThreadPane(
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("chatTimeline"),
                 state = scroll,
                 reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = if (back) 16.dp else 10.dp),
+                contentPadding = PaddingValues(horizontal = if (back) 0.dp else 14.dp, vertical = if (back) 16.dp else 10.dp),
                 verticalArrangement = if (back) Arrangement.spacedBy(0.dp, Alignment.Bottom)
                     else Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp),
             ) {
                 items(grouped, key = { it.message.id }) { item ->
-                    TimelineMessageRow(item, hooks, labels, compactBubbleMaxWidth)
+                    if (back) {
+                        // Same native message key; chapters never change scroll-to-id indices,
+                        // paging or actions. Only the bubble keeps the compact message inset.
+                        Column(Modifier.fillMaxWidth()) {
+                            item.dayBefore?.let { WorkspaceHistoryDateLabel(it, item.message.id) }
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                                TimelineMessageRow(item, hooks, labels, compactBubbleMaxWidth)
+                            }
+                        }
+                    } else TimelineMessageRow(item, hooks, labels, compactBubbleMaxWidth)
                 }
                 if (state.canLoadOlder || state.loadingOlder) {
                     item(key = "older") {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = if (back) 14.dp else 0.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                             TextButton(onClick = loadOlder, enabled = !state.loadingOlder) {
                                 Text(
                                     text = if (state.loadingOlder) "Загрузка старых сообщений…"
@@ -1015,7 +1033,7 @@ private fun TimelineMessageRow(item: TimelineItem, hooks: ChatWorkspaceHooks, la
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = if (compactBubbleMaxWidth != null) compactThreadCadence(item.isVeryFirst,item.isFirstInGroup)
+            .padding(top = if (compactBubbleMaxWidth != null) compactThreadCadence(item.isVeryFirst,item.compactDirectionChanged)
                 else if (item.isFirstInGroup && !item.isVeryFirst) 6.dp else 0.dp),
         horizontalArrangement = if (msg.outgoing) Arrangement.End else Arrangement.Start,
     ) {

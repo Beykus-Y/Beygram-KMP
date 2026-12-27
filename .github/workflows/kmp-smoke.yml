@@ -226,6 +226,23 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DraftWorkspaceDesktopTest.xml
           if-no-files-found: warn
           retention-days: 5
+      - name: Require actual compact native history date screenshot and executed tests
+        if: ${{ success() }}
+        shell: bash
+        run: |
+          test -s composeApp/build/reports/workspace-frames/compact-native-history-dates-light.png
+          test -s composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactNativeHistoryDateAppTest.xml
+          test -s design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactHistoryDateUiTest.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ success() }}
+        with:
+          name: compact-native-history-dates-linux
+          path: |
+            composeApp/build/reports/workspace-frames/compact-native-history-dates-light.png
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactNativeHistoryDateAppTest.xml
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactHistoryDateUiTest.xml
+          if-no-files-found: error
+          retention-days: 5
       - name: Require isolated parity test success as well as the full suite
         if: always()
         shell: bash
