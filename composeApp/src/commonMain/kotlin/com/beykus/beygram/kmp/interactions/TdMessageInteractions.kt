@@ -123,10 +123,11 @@ internal class TdMessageInteractions(
                     chosen = reaction.isChosen,
                     customEmojiId = type.customEmojiId,
                 )
-                is ReactionTypePaid -> MessageReactionSummary(emoji = "⭐", count = reaction.totalCount, chosen = reaction.isChosen)
+                is ReactionTypePaid -> MessageReactionSummary(emoji = "⭐", count = reaction.totalCount, chosen = reaction.isChosen, isPaid = true)
                 else -> null
             }
-            summary?.takeIf { it.count > 0 }
+            summary?.takeIf { it.count > 0 }?.let { it.copy(canListParticipants = !it.isPaid &&
+                message.chatId == chatId && message.id == messageId && message.canListReactionParticipants()) }
         }
     }
 

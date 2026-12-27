@@ -580,7 +580,7 @@ private fun TelegramSurface(
             for (msgId in recentIds) {
                 val list = runCatching { interactions.reactions(chatId, msgId) }.getOrNull() ?: continue
                 if (list.isNotEmpty()) {
-                    put(msgId, list.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId) })
+                    put(msgId, list.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId, it.isPaid, it.canListParticipants) })
                 }
             }
         }
@@ -773,7 +773,7 @@ private fun TelegramSurface(
                 if (interactions == null) return
                 val updated = runCatching { interactions.reactions(chatId, messageId) }.getOrNull() ?: return
                 reactionsByMessage = reactionsByMessage + (
-                    messageId to updated.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId) }
+                    messageId to updated.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId, it.isPaid, it.canListParticipants) }
                     )
             }
 
@@ -1096,7 +1096,8 @@ private fun TelegramSurface(
                     },
                 ),
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
-                messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
+                messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions,
+                    participantsGateway = tdGateway, participantsOwner = pinnedOwner, participantsProbe = pinnedProbe),
                 composerTopSlot = {
                     val replyBar = replyTarget?.let { target ->
                         if (chat?.id?.let { previewConcealment.masks(it, target.first, target.third) } == true)

@@ -19,7 +19,10 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,7 +42,7 @@ val DefaultQuickReactions: List<String> = listOf("👍", "❤️", "🔥", "😂
 enum class UiMessageAction { Reply, Copy, Edit, Forward, Delete }
 
 /** One reaction chip under a message bubble. */
-data class UiReaction(val emoji: String, val count: Int, val chosen: Boolean = false, val customEmojiId: Long = 0L)
+data class UiReaction(val emoji: String, val count: Int, val chosen: Boolean = false, val customEmojiId: Long = 0L, val isPaid: Boolean = false, val canListParticipants: Boolean = false)
 
 /** Content of the reply/edit bar above the message composer. */
 data class UiReplyPreview(val title: String, val text: String, val isEdit: Boolean = false)
@@ -164,12 +167,14 @@ private fun MenuAction(label: String, onAction: (UiMessageAction) -> Unit, actio
     )
 }
 
-/** Compact row of reaction chips shown under a message bubble. */
+/** Compact row of reaction chips shown under a message bubble. Long-press opens native participants. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MessageReactionBar(
     reactions: List<UiReaction>,
     onReactionClick: (UiReaction) -> Unit,
     modifier: Modifier = Modifier,
+    onViewParticipants: ((UiReaction) -> Boolean)? = null,
 ) {
     if (reactions.isEmpty()) return
     val p = workspacePalette.current
@@ -179,13 +184,19 @@ fun MessageReactionBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         reactions.forEach { reaction ->
+            val openParticipants = onViewParticipants?.takeUnless { reaction.isPaid || !reaction.canListParticipants || reaction.count <= 0 }
             val background = if (reaction.chosen) p.selection else p.soft
             val tint = if (reaction.chosen) p.accentInk else p.text
             Row(
                 Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(background)
-                    .clickable(role = Role.Button) { onReactionClick(reaction) }
+                    .combinedClickable(role = Role.Button, onClick = { onReactionClick(reaction) },
+                        onLongClickLabel = if (openParticipants != null) "Участники реакций" else null,
+                        onLongClick = if (openParticipants != null) ({ openParticipants(reaction); Unit }) else null)
+                    .then(if (openParticipants != null) Modifier.semantics {
+                        customActions = listOf(CustomAccessibilityAction("Участники реакций") { openParticipants(reaction) })
+                    }.testTag("reactionParticipants-${reaction.customEmojiId}-${reaction.emoji}") else Modifier)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
