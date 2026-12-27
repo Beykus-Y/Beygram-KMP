@@ -149,6 +149,9 @@ internal class EngineTdFixture(
     @Volatile var autoArchiveMoveOnRequest = false
     @Volatile var rejectArchiveMove = false
     @Volatile var archiveNoMore = false
+    val chatPinPositions = MutableStateFlow<Map<Pair<Long, Int?>, Pair<Long, Boolean>>>(emptyMap())
+    @Volatile var autoChatPinOnRequest = false
+    @Volatile var rejectChatPin = false
     val contactIds = mutableListOf<Long>()
     val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
     val searchContactIds = mutableListOf<Long>()
@@ -255,10 +258,14 @@ internal class EngineTdFixture(
             put("user_id", id)
         })
         put("positions", buildJsonArray {
-            if (id !in archivedChatIds.value) add(archivePositionJson("chatListMain", 200L - id))
+            if (id !in archivedChatIds.value) {
+                val position = chatPinPositions.value[id to null]
+                add(archivePositionJson("chatListMain", position?.first ?: 200L - id, pinned = position?.second == true))
+            }
             if (id in archivedChatIds.value) add(archivePositionJson("chatListArchive", 1_000L + id))
             archiveFolderPositions[id].orEmpty().forEach { (folder, order) ->
-                add(archivePositionJson("chatListFolder", order, folder))
+                val position = chatPinPositions.value[id to folder]
+                add(archivePositionJson("chatListFolder", position?.first ?: order, folder, position?.second == true))
             }
         })
         for ((key, type) in listOf(
@@ -269,14 +276,26 @@ internal class EngineTdFixture(
         )) put(key, buildJsonObject { put("@type", type) })
     }
 
-    private fun archivePositionJson(type: String, order: Long, folder: Int? = null): JsonObject = buildJsonObject {
+    private fun archivePositionJson(type: String, order: Long, folder: Int? = null, pinned: Boolean = false): JsonObject = buildJsonObject {
         put("@type", "chatPosition")
         put("list", buildJsonObject {
             put("@type", type)
             if (folder != null) put("chat_folder_id", folder)
         })
         put("order", order)
-        put("is_pinned", false)
+        put("is_pinned", pinned)
+    }
+
+    fun setFixtureChatPinned(id: Long, folder: Int?, pinned: Boolean, emitPosition: Boolean = true) {
+        val ordinaryOrder = if (folder == null) 200L - id else archiveFolderPositions.getValue(id).getValue(folder)
+        val order = if (pinned) 10_000L + id else ordinaryOrder
+        chatPinPositions.update { it + ((id to folder) to (order to pinned)) }
+        if (emitPosition) emitUpdate(buildJsonObject {
+            put("@type", "updateChatPosition")
+            put("chat_id", id)
+            put("position", archivePositionJson(if (folder == null) "chatListMain" else "chatListFolder",
+                order, folder, pinned))
+        })
     }
 
     /** Explicit TDLib server update after native AddChatToList acknowledgement. */
@@ -833,6 +852,23 @@ internal class EngineTdFixture(
                     put("total_count", ids.size)
                     put("chat_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
                 })
+            }
+            "toggleChatIsPinned" -> {
+                val list = json.getValue("chat_list").jsonObject
+                val kind = list.getValue("@type").jsonPrimitive.content
+                val id = json.getValue("chat_id").jsonPrimitive.long
+                val folder = list["chat_folder_id"]?.jsonPrimitive?.int
+                val valid = when (kind) {
+                    "chatListMain" -> id in fixtureListIds(json)
+                    "chatListFolder" -> folder != null && archiveFolderPositions[id]?.containsKey(folder) == true
+                    else -> false
+                }
+                if (!valid || rejectChatPin) answer(error(400, "Fixture pin rejected"))
+                else {
+                    if (autoChatPinOnRequest) setFixtureChatPinned(id, folder,
+                        json.getValue("is_pinned").jsonPrimitive.boolean)
+                    answer(ok())
+                }
             }
             "addChatToList" -> {
                 if (rejectArchiveMove) answer(error(403, "Archive move rejected"))

@@ -31,6 +31,10 @@ internal class ArchiveAccess(
     val current: () -> Boolean,
     val dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
     val acceptChat: suspend (Chat) -> ChatMediaRef?,
+    // A pin action supplies a last-moment, operation-specific guard, run by
+    // TdGateway inside its existing native identity dispatch lock.
+    val dispatchChecked: suspend (TdFunction<out TdObject>, suspend () -> Boolean) -> TdObject =
+        { request, guard -> check(guard()); dispatch(request) },
 ) {
     fun requireCurrent() { if (!current()) throw ArchiveOwnerChanged() }
 }
