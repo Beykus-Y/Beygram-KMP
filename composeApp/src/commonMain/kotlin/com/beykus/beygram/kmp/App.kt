@@ -27,6 +27,8 @@ import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationsController
 import com.beykus.beygram.kmp.notifications.NotificationsWorkspaceHost
 import com.beykus.beygram.kmp.proxy.ProxyAuthControl
+import com.beykus.beygram.kmp.search.ChatSearchGateway
+import com.beykus.beygram.kmp.search.ChatSearchHost
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
 import com.beykus.beygram.kmp.search.GlobalSearchGateway
 import com.beykus.beygram.kmp.search.GlobalSearchSessionState
@@ -43,6 +45,7 @@ import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
 import com.beykus.beygram.kmp.voicerecorder.rememberVoiceRecorderBinding
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Instant
@@ -167,6 +170,12 @@ private fun TelegramSurface(
     var canPage by remember(selected?.id) { mutableStateOf(false) }
     var pageError by remember(selected?.id) { mutableStateOf(false) }
     var readThrough by remember(selected?.id) { mutableStateOf<Long?>(null) }
+    val chatSearchGateway = gateway as? ChatSearchGateway
+    val searchIdentityVerified = chatSearchGateway?.chatSearchIdentityVerified?.collectAsState()?.value != false
+    val searchOwnerRevision = chatSearchGateway?.chatSearchOwnerRevision?.collectAsState()?.value ?: 0L
+    var chatSearchOpen by remember(selected?.id) { mutableStateOf(false) }
+    val historyRoute = remember(selected?.id) { HistoricalChatRoute() }
+    var historyScrollRevision by remember(selected?.id) { mutableLongStateOf(0L) }
 
     val foldersGateway = remember(gateway) { gateway as? ChatFoldersGateway }
     val activeChatListState = foldersGateway?.activeChatList?.collectAsState()
@@ -216,17 +225,22 @@ private fun TelegramSurface(
     var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
-    var jumpToMessageId by remember { mutableStateOf<Long?>(null) }
+    var jumpToMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
     var draftOverride by remember(selected?.id) { mutableStateOf<Pair<Long, String>?>(null) }
     val draftGateway = remember(gateway) { gateway as? ChatDraftGateway }
     val draftReady = draftGateway?.draftIdentityVerified?.collectAsState()?.value == true
     val draftProbe = draftGateway?.draftOwnerRevision?.collectAsState()?.value ?: -1L
     var draftSession by remember(gateway, selected?.id, draftProbe) { mutableStateOf<TextDraftSession?>(null) }
+    var draftResumePending by remember(gateway, selected?.id, draftProbe) { mutableStateOf(false) }
+    fun liveComposerAction() = historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity && !historyRoute.preparing && !draftResumePending
     val draftView = draftSession?.state?.collectAsState()?.value
     LaunchedEffect(draftGateway, login, selected?.id, draftReady, draftProbe) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (login != LoginStep.Ready || !draftReady) return@LaunchedEffect
-        val session = draftGateway?.openTextDraft(chatId, draftProbe) ?: return@LaunchedEffect
+        snapshotFlow { liveComposerAction() }.first { it }
+        val activeDraftGateway = draftGateway ?: return@LaunchedEffect
+        if (selected?.id != chatId || !activeDraftGateway.draftIdentityVerified.value) return@LaunchedEffect
+        val session = activeDraftGateway.openTextDraft(chatId, draftProbe) ?: return@LaunchedEffect
         draftSession = session
         try { awaitCancellation() } finally {
             session.close()
@@ -242,6 +256,36 @@ private fun TelegramSurface(
     }
     var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
+
+    fun returnToLatest(resumeDraft: Boolean = true) {
+        val transition = ++historyRoute.transition
+        val resume = draftSession?.takeIf { resumeDraft && it.isCurrent() }
+        draftResumePending = resume != null
+        historyRoute.preparing = false
+        historyRoute.anchorId = null
+        historyRoute.session = null
+        historyRoute.ownerRevision = -1L
+        historyScrollRevision++
+        jumpToMessageId = null
+        timeline.resetWindow()
+        messages = emptyList()
+        paging = false
+        canPage = false
+        pageError = false
+        loading = true
+        if (resume != null) scope.launch {
+            try { resume.setHistoricalHold(false) }
+            finally { if (draftSession === resume && historyRoute.transition == transition) draftResumePending = false }
+        }
+    }
+
+    LaunchedEffect(chatSearchGateway, searchIdentityVerified, searchOwnerRevision, selected?.id) {
+        if (historyRoute.anchorId != null && historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) {
+            historyRoute.holdLatestForIdentity = !searchIdentityVerified
+            returnToLatest(resumeDraft = false)
+        }
+        if (searchIdentityVerified) historyRoute.holdLatestForIdentity = false
+    }
 
     fun operation(job: suspend () -> Unit) {
         if (busy) return
@@ -303,7 +347,7 @@ private fun TelegramSurface(
             if (id == chatId && visibleTimeline === timeline) {
                 timeline.remove(removed)
                 messages = timeline.rows
-                canPage = gateway.supportsOlderHistory && timeline.olderAnchor() != null
+                canPage = gateway.supportsOlderHistory && historyRoute.canPage() && timeline.olderAnchor() != null
             }
         }
     }
@@ -317,13 +361,15 @@ private fun TelegramSurface(
                 if (revision != null) {
                     messages = timeline.rows
                     launch {
-                        val updated = try { gateway.timelineRow(id, message) }
+                        val windowRevision = historyScrollRevision
+                        val historical = historyRoute.session
+                        val updated = try { if (historyRoute.anchorId != null) historical?.refreshRow(message) else gateway.timelineRow(id, message) }
                         catch (e: CancellationException) { throw e }
                         catch (_: Exception) { null }
-                        if (visibleTimeline === timeline) {
+                        if (visibleTimeline === timeline && historyScrollRevision == windowRevision && historyRoute.session === historical && (historical == null || historical.isCurrent())) {
                             timeline.completeEdit(message, revision, updated)
                             messages = timeline.rows
-                            canPage = gateway.supportsOlderHistory && timeline.olderAnchor() != null
+                            canPage = gateway.supportsOlderHistory && historyRoute.canPage() && timeline.olderAnchor() != null
                         }
                     }
                 }
@@ -346,11 +392,21 @@ private fun TelegramSurface(
             } else {
                 gateway.open(current.id)
                 try {
-                    gateway.observeHistory(current.id).collect {
-                        if (selected?.id == current.id) {
-                            timeline.refresh(it); messages = timeline.rows; readThrough = timeline.outboxReadThrough
-                            canPage = gateway.supportsOlderHistory && timeline.olderAnchor() != null
-                            loading = false
+                    // Keep the native chat open, but actually cancel the latest
+                    // history collector while a distant search context is displayed.
+                    snapshotFlow { historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity }.collectLatest { live ->
+                        if (!live) {
+                            if (historyRoute.anchorId != null) loading = false
+                        } else {
+                            val windowRevision = historyScrollRevision
+                            gateway.observeHistory(current.id).collect {
+                                if (selected?.id == current.id && historyRoute.anchorId == null &&
+                                    !historyRoute.holdLatestForIdentity && historyScrollRevision == windowRevision) {
+                                    timeline.refresh(it); messages = timeline.rows; readThrough = timeline.outboxReadThrough
+                                    canPage = gateway.supportsOlderHistory && historyRoute.canPage() && timeline.olderAnchor() != null
+                                    loading = false
+                                }
+                            }
                         }
                     }
                 } finally { withContext(NonCancellable) { gateway.leave(current.id) } }
@@ -378,11 +434,14 @@ private fun TelegramSurface(
         if (refs.isNotEmpty()) tdGateway.prefetchMedia(refs)
     }
 
-    LaunchedEffect(richGateway, selected?.id, messages) {
+    LaunchedEffect(richGateway, selected?.id, messages, historyRoute.anchorId) {
+        // This legacy rich-media request fetches the latest page by chat.
+        // Do not fetch or overlay that unrelated page on a historical window.
+        if (historyRoute.anchorId != null) { richMediaById = emptyMap(); return@LaunchedEffect }
         val chatId = selected?.id ?: return@LaunchedEffect
         if (richGateway == null || login != LoginStep.Ready) return@LaunchedEffect
         val loaded = runCatching { richGateway.richMediaHistory(chatId, maxOf(50, messages.size)) }.getOrNull()
-        if (loaded != null && selected?.id == chatId) {
+        if (loaded != null && selected?.id == chatId && historyRoute.anchorId == null) {
             richMediaById = loaded.associateBy { it.id }
         }
     }
@@ -404,6 +463,10 @@ private fun TelegramSurface(
 
     if (login == LoginStep.Ready) {
         val chat = selected?.takeUnless { archiveOpen && !archiveVerified }
+        val composerWindowRevision = historyScrollRevision
+        fun currentComposerWindow() = chat != null && selected?.id == chat.id && visibleTimeline === timeline && liveComposerAction() && historyScrollRevision == composerWindowRevision
+        val shownMessages = if (historyRoute.anchorId != null &&
+            historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else messages
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
         val activeFolderChats = if (archiveOpen) {
             if (archiveVerified) archivedChatsState?.value.orEmpty() else emptyList()
@@ -469,9 +532,21 @@ private fun TelegramSurface(
                         ((gateway.login as? kotlinx.coroutines.flow.StateFlow<LoginStep>)?.value ?: currentLogin) == LoginStep.Ready &&
                         (gateway as? NotificationsController)?.notificationIdentityVerified?.value != false
                 }
-                rememberAttachmentActions(chat.id, documentChooser, isCurrent = attachmentCurrent) { document ->
-                    if (!attachmentCurrent()) throw DocumentNotQueuedException()
-                    gateway.sendDocument(chat.id, document, attachmentEpoch)
+                // Owner authority and temporary historical navigation are different:
+                // a late selection from the same owner remains a reviewable draft.
+                val attachmentCanAct: () -> Boolean = {
+                    liveComposerAction()
+                }
+                rememberAttachmentActions(
+                    chat.id, documentChooser, isCurrent = attachmentCurrent,
+                    enabled = attachmentCanAct(), canAct = attachmentCanAct,
+                ) { document ->
+                    if (!attachmentCurrent() || !attachmentCanAct()) throw DocumentNotQueuedException()
+                    // TdGateway rechecks this live guard after its suspending reservation
+                    // and immediately before native dispatch, without weakening owner checks.
+                    gateway.sendDocument(chat.id, document, attachmentEpoch) {
+                        attachmentCurrent() && attachmentCanAct()
+                    }
                     if (attachmentCurrent()) reload++
                 }
             } else null
@@ -481,7 +556,7 @@ private fun TelegramSurface(
             val voiceBinding = rememberVoiceRecorderBinding(
                 chatId = chat?.id ?: 0L,
                 gateway = voiceGateway,
-                enabled = !loading && !busy,
+                enabled = !loading && !busy && liveComposerAction(),
                 onSent = { reload++ },
             )
 
@@ -661,97 +736,22 @@ private fun TelegramSurface(
                     onOpenProfile()
                     profileChatId = id
                 }) else null,
-                messageBubbleDecorator = if (interactions != null && chat != null) {
-                    { msg, content ->
-                        val activeReactions = reactionsByMessage[msg.id].orEmpty()
-                        MessageContextMenuAnchor(
-                            canReply = !msg.deleted && msg.id > 0L,
-                            canCopy = msg.text.isNotBlank(),
-                            canEdit = msg.outgoing && !msg.deleted && msg.id > 0L && msg.text.isNotBlank(),
-                            canForward = !msg.deleted && msg.id > 0L,
-                            canDelete = !msg.deleted && msg.id > 0L,
-                            onAction = { action ->
-                                when (action) {
-                                    UiMessageAction.Reply -> scope.launch {
-                                        val preview = runCatching { interactions.replyPreview(chat.id, msg.id) }.getOrNull()
-                                        editTarget = null
-                                        replyTarget = msg.id to UiReplyPreview(
-                                            title = preview?.senderName?.ifBlank { chat.title } ?: chat.title,
-                                            text = preview?.text?.ifBlank { msg.text } ?: msg.text,
-                                            isEdit = false,
-                                        )
-                                    }
-                                    UiMessageAction.Copy -> scope.launch {
-                                        val copied = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
-                                            ?.ifBlank { msg.text } ?: msg.text
-                                        if (copied.isNotBlank() && !safeCopy(copied)) {
-                                            error = CLIPBOARD_BUSY_MESSAGE
-                                        }
-                                    }
-                                    UiMessageAction.Edit -> {
-                                        replyTarget = null
-                                        editTarget = msg.id to UiReplyPreview("Редактирование", msg.text, isEdit = true)
-                                        draftOverride = chat.id to msg.text
-                                    }
-                                    UiMessageAction.Forward -> {
-                                        forwardMessageId = msg.id
-                                    }
-                                    UiMessageAction.Delete -> scope.launch {
-                                        // observeHistory / changedTimelineRows update the row; no reload++.
-                                        runCatching { interactions.deleteMessage(chat.id, msg.id, forEveryone = true) }
-                                            .onFailure { error = "Не удалось удалить сообщение." }
-                                    }
-                                }
-                            },
-                            onReaction = { emoji ->
-                                scope.launch {
-                                    val chosen = activeReactions.any { it.emoji == emoji && it.chosen }
-                                    runCatching {
-                                        if (chosen) interactions.removeReaction(chat.id, msg.id, emoji)
-                                        else interactions.addReaction(chat.id, msg.id, emoji)
-                                    }
-                                    refreshMessageReactions(chat.id, msg.id)
-                                }
-                            },
-                            content = content,
-                        )
-                    }
-                } else null,
-                messageCustomMedia = if (richGateway != null) {
-                    { msg ->
-                        val rich = richMediaById[msg.id]
-                        if (rich != null && (rich.sticker != null || rich.videoNote != null)) {
-                            RichChatMediaSlot(rich)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                } else null,
-                messageFooterSlot = if (interactions != null && chat != null) {
-                    { msg ->
-                        val reactions = msg.reactions
-                        if (reactions.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            MessageReactionBar(
-                                reactions = reactions,
-                                onReactionClick = { reaction ->
-                                    if (reaction.emoji.isNotBlank()) {
-                                        scope.launch {
-                                            runCatching {
-                                                if (reaction.chosen) interactions.removeReaction(chat.id, msg.id, reaction.emoji)
-                                                else interactions.addReaction(chat.id, msg.id, reaction.emoji)
-                                            }
-                                            refreshMessageReactions(chat.id, msg.id)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                } else null,
+                messageBubbleDecorator = workspaceMessageDecorator(
+                    interactions = interactions,
+                    chat = chat,
+                    scope = scope,
+                    activeReactions = { id -> reactionsByMessage[id].orEmpty() },
+                    setReply = { target -> editTarget = null; replyTarget = target },
+                    setEdit = { target, replacement -> replyTarget = null; editTarget = target; draftOverride = replacement },
+                    forward = { forwardMessageId = it },
+                    safeCopy = safeCopy,
+                    onError = { error = it },
+                    refreshReactions = ::refreshMessageReactions,
+                ),
+                messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
+                messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
-                    val activeBar = editTarget?.second ?: replyTarget?.second
+                    val activeBar = if (liveComposerAction()) editTarget?.second ?: replyTarget?.second else null
                     MessageReplyEditBar(
                         preview = activeBar,
                         onCancel = {
@@ -765,7 +765,7 @@ private fun TelegramSurface(
                         VoiceRecorderInlineDock(
                             state = voiceBinding.state,
                             actions = voiceBinding.actions,
-                            enabled = !loading,
+                            enabled = !loading && liveComposerAction(),
                         )
                     }
                 } else null,
@@ -777,32 +777,26 @@ private fun TelegramSurface(
                 draftOverride = draftOverride,
                 onConsumeDraftOverride = { draftOverride = null },
                 draftManaged = draftGateway != null && (editTarget == null || !draftReady),
-                textDraft = if (editTarget == null && draftReady && chat != null) {
-                    val session = draftSession
-                    val view = draftView
-                    val draftReply = replyTarget?.first
-                    if (session != null && view != null && session.isCurrent()) UiTextDraftBinding(
-                        chatId = chat.id, text = view.text, revision = view.revision,
-                        statusText = when (view.status) {
-                            TextDraftStatus.Loading -> "Проверяем черновик Telegram…"
-                            TextDraftStatus.Unsupported -> "Этот тип черновика Telegram не изменяется"
-                            TextDraftStatus.Failed -> "Не удалось синхронизировать черновик"
-                            else -> null
-                        },
-                        isCurrent = session::isCurrent,
-                        isUnchanged = { session.isCurrent() && session.state.value.revision == view.revision },
-                        edit = session::edit,
-                        submit = { revision, text ->
-                            check(selected?.id == chat.id && replyTarget?.first == draftReply && editTarget == null)
-                            session.submit(revision, text, draftReply)
-                            if (selected?.id == chat.id) {
-                                if (replyTarget?.first == draftReply) replyTarget = null
-                                reload++
-                            }
-                        },
-                        retry = if (view.status == TextDraftStatus.Failed) session::retry else null,
-                    ) else null
-                } else null,
+                textDraft = buildWorkspaceDraftBinding(
+                    chatId = chat?.id,
+                    editActive = editTarget != null,
+                    draftReady = draftReady,
+                    session = draftSession,
+                    view = draftView,
+                    replyId = replyTarget?.first,
+                    live = liveComposerAction(),
+                    currentWindow = ::currentComposerWindow,
+                    selectedId = { selected?.id },
+                    currentReplyId = { replyTarget?.first },
+                    currentEditActive = { editTarget != null },
+                    clearReply = { replyTarget = null },
+                    refresh = { reload++ },
+                ),
+                historyContextSlot = workspaceHistoricalBanner(historyRoute.anchorId != null) {
+                    if (chat != null && selected?.id == chat.id && visibleTimeline === timeline &&
+                        historyScrollRevision == composerWindowRevision && historyRoute.anchorId != null)
+                        returnToLatest()
+                },
             )
 
             ChatVoiceScope(
@@ -821,28 +815,10 @@ private fun TelegramSurface(
                             chats = displayChats,
                             selectedChatId = chat?.id,
                             selectedChat = chat?.let { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) },
-                            messages = messages.map { row ->
-                                UiMessage(
-                                    id = row.id,
-                                    text = row.body,
-                                    outgoing = row.outgoing,
-                                    status = when (row.status) {
-                                        TextStatus.Sent -> UiMessageStatus.Sent
-                                        TextStatus.Pending -> UiMessageStatus.Pending
-                                        TextStatus.Failed -> UiMessageStatus.Failed
-                                    },
-                                    media = row.media?.workspaceMedia(),
-                                    timeLabel = chatTime(row.sentAtEpochSeconds),
-                                    read = row.outgoing && row.status == TextStatus.Sent && row.id > 0 &&
-                                        readThrough?.let { row.id <= it } == true,
-                                    deleted = row.deleted,
-                                    edited = row.edited,
-                                    originalText = row.originalBody,
-                                    reactions = reactionsByMessage[row.id].orEmpty(),
-                                )
-                            },
-                            sendEnabled = !loading && (draftGateway == null || (draftReady && draftSession?.isCurrent() == true)),
+                            messages = projectWorkspaceMessages(shownMessages, readThrough, reactionsByMessage, ::chatTime),
+                            sendEnabled = !loading && liveComposerAction() && (draftGateway == null || (draftReady && draftSession?.isCurrent() == true)),
                             scrollToMessageId = jumpToMessageId,
+                            historyScrollRevision = historyScrollRevision,
                             loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },
                             canLoadOlder = canPage,
@@ -863,7 +839,7 @@ private fun TelegramSurface(
                             },
                             closeChat = { error = ""; selected = null; messages = emptyList() },
                             sendMessage = { id, body ->
-                                check(id == selected?.id)
+                                check(id == selected?.id && currentComposerWindow())
                                 val currentEdit = editTarget
                                 val currentReply = replyTarget
                                 when {
@@ -893,28 +869,69 @@ private fun TelegramSurface(
                                     scope.launch { foldersGateway.loadMoreActiveChats(50) }
                                 }
                             },
-                            searchInChat = if (searchGateway != null) ({ searchOpen = true }) else null,
-                            startVoiceMessage = voiceBinding?.let { binding -> { _: Long -> binding.start() } },
+                            searchInChat = if (chatSearchGateway != null && chat != null &&
+                                voiceBinding?.state?.active != true && voiceBinding?.state?.sending != true) ({
+                                chatSearchOpen = true
+                            }) else null,
+                            startVoiceMessage = voiceBinding?.let { binding -> { _: Long -> if (currentComposerWindow()) binding.start() } },
                             loadOlder = {
-                                val before = timeline.olderAnchor()
-                                if (!paging && chat != null && before != null) {
-                                    paging = true; pageError = false
-                                    scope.launch {
-                                        try {
-                                            val older = gateway.olderHistoryPage(chat.id, before)
-                                            if (selected?.id == chat.id && visibleTimeline === timeline) {
-                                                pageError = !timeline.prepend(before, older); messages = timeline.rows
-                                                canPage = timeline.olderAnchor() != null
-                                            }
-                                        } catch (e: CancellationException) { throw e }
-                                        catch (_: Exception) { pageError = true }
-                                        finally { paging = false }
-                                    }
-                                }
+                                loadWorkspaceOlderPage(
+                                    scope = scope,
+                                    gateway = gateway,
+                                    chatId = chat?.id,
+                                    route = historyRoute,
+                                    timeline = timeline,
+                                    paging = paging,
+                                    windowRevision = historyScrollRevision,
+                                    currentRevision = { historyScrollRevision },
+                                    currentTimeline = { visibleTimeline },
+                                    selectedId = { selected?.id },
+                                    begin = { paging = true; pageError = false },
+                                    onPage = { before, older ->
+                                        pageError = !timeline.prepend(before, older)
+                                        messages = timeline.rows
+                                        canPage = timeline.olderAnchor() != null
+                                    },
+                                    onError = { pageError = true },
+                                    finish = { paging = false },
+                                )
                             },
                         ),
                         hooks = hooks.copy(chatTopPlayerSlot = activeVoiceBar),
                     )
+
+                    if (chatSearchOpen && chat != null && chatSearchGateway != null) {
+                        ChatSearchHost(chatSearchGateway, chat.id,
+                            onOpenWindow = { window, searchSession ->
+                                historyRoute.openWindow(
+                                    chatId = chat.id,
+                                    window = window,
+                                    searchSession = searchSession,
+                                    gateway = chatSearchGateway,
+                                    ownerCurrent = { selected?.id == chat.id && visibleTimeline === timeline &&
+                                        (!archiveOpen || archiveOwnerCurrent()) },
+                                    draftResumePending = { draftResumePending },
+                                    voiceBusy = { voiceBinding?.state?.active == true || voiceBinding?.state?.sending == true },
+                                    draftRequired = draftGateway != null,
+                                    draftProvider = { draftSession },
+                                    stillSelected = { selected?.id == chat.id },
+                                    replaceWindow = { timeline.replaceWindow(window.page, window.targetId) },
+                                    onInstalled = {
+                                        historyScrollRevision++
+                                        jumpToMessageId = window.targetId
+                                        messages = timeline.rows
+                                        readThrough = timeline.outboxReadThrough
+                                        paging = false
+                                        pageError = false
+                                        canPage = gateway.supportsOlderHistory && searchSession.supportsHistoricalPaging && timeline.olderAnchor() != null
+                                        loading = false
+                                        chatSearchOpen = false
+                                        searchOpen = false
+                                    },
+                                )
+                            },
+                            onClose = { chatSearchOpen = false })
+                    }
 
                     val msgToForward = forwardMessageId
                     if (interactions != null && chat != null && msgToForward != null) {
