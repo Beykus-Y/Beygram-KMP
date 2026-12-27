@@ -4,22 +4,28 @@ on:
     paths:
       - '.github/workflows/kmp-trusted-proof.yml'
       - '.github/workflows/kmp-owner-signing.yml'
+      - '.github/workflows/portable-build.yml'
+      - '.github/workflows/ios-ipa.yml'
       - '.github/scripts/kmp_build.py'
       - '.github/tests/test_kmp_build.py'
       - 'composeApp/build.gradle.kts'
       - 'androidApp/build.gradle.kts'
       - 'composeApp/src/**/Telegram*Identity*.kt'
+      - 'composeApp/src/**/YandexConfigProvider*.kt'
       - 'composeApp/src/commonMain/**/App.kt'
   push:
     branches: [main]
     paths:
       - '.github/workflows/kmp-trusted-proof.yml'
       - '.github/workflows/kmp-owner-signing.yml'
+      - '.github/workflows/portable-build.yml'
+      - '.github/workflows/ios-ipa.yml'
       - '.github/scripts/kmp_build.py'
       - '.github/tests/test_kmp_build.py'
       - 'composeApp/build.gradle.kts'
       - 'androidApp/build.gradle.kts'
       - 'composeApp/src/**/Telegram*Identity*.kt'
+      - 'composeApp/src/**/YandexConfigProvider*.kt'
       - 'composeApp/src/commonMain/**/App.kt'
 permissions:
   contents: read
@@ -57,6 +63,10 @@ jobs:
           # Intentionally fake, never sent to any service. The UI test uses a local gateway fixture.
           TELEGRAM_API_ID: '42'
           TELEGRAM_API_HASH: '00000000000000000000000000000000'
+          OAUTH_CLIENT_ID: 'fixture-client-id'
+          OAUTH_CLIENT_SECRET: 'fixture-client-secret'
+          MP3_SALT: 'fixture-salt'
+          SIGN_KEY: 'fixture-sign-key'
         run: |
           set -euo pipefail
           xvfb-run -a ./gradlew --no-build-cache :composeApp:desktopTest --tests '*TelegramIdentityUiTest'

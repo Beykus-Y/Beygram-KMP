@@ -336,6 +336,80 @@ def owner_build(args, root):
     print("Private build exported. Compare BUILD-COMMIT.txt and SHA256SUMS.txt before use.")
 
 
+PUBLIC_APPLICATION = TELEGRAM + PROVIDER
+
+
+def required_public_application_config(env):
+    # All six application-level values are intentionally extractable in an approved public
+    # package. Do not silently publish an incomplete main distributor.
+    missing = [k for k in PUBLIC_APPLICATION if not env.get(k, "").strip()]
+    need(not missing, "Required public application build variables are missing: " + ", ".join(missing))
+    values = {k: env[k] for k in PUBLIC_APPLICATION}
+    api_id, api_hash = (values[name] for name in TELEGRAM)
+    need(re.fullmatch(r"[1-9][0-9]{0,9}", api_id) and int(api_id) <= 2147483647
+         and re.fullmatch(r"[0-9a-fA-F]{32}", api_hash),
+         "Invalid Telegram application ID/hash format.")
+    need(all(len(values[name]) <= 4096 and not any(ord(c) < 32 or ord(c) == 127 for c in values[name])
+             for name in PROVIDER), "Invalid music application configuration format.")
+    return dict(values, **{EMBED: "1"})
+
+
+def check_public_application_event(env, commit, checkout, target):
+    repo = "Beykus-Y/Beygram-KMP"
+    workflow = "ios-ipa.yml" if target == "ios" else "portable-build.yml"
+    trusted_event = env.get("GITHUB_EVENT_NAME") == "push" or (
+        env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+        and env.get("GITHUB_ACTOR") == "Beykus-Y" and env.get("GITHUB_TRIGGERING_ACTOR") == "Beykus-Y")
+    need(env.get("GITHUB_ACTIONS") == "true" and trusted_event
+         and env.get("GITHUB_REPOSITORY") == repo and env.get("GITHUB_REF") == "refs/heads/main"
+         and env.get("GITHUB_WORKFLOW_REF") == repo + "/.github/workflows/" + workflow + "@refs/heads/main"
+         and COMMIT.fullmatch(commit) and env.get("GITHUB_SHA") == commit == checkout,
+         "Public application builds require an exact trusted main push or owner dispatch.")
+
+
+def escape_generated_kotlin(value):
+    replacements = {"\\": "\\\\", '"': '\\"', "$": "\\$"}
+    return "".join(replacements.get(c, c) for c in value)
+
+
+def verify_generated_application_config(root, values):
+    base = root / "composeApp/build/generated"
+    identity = (base / "telegramIdentity/com/beykus/beygram/kmp/BuildTelegramAppIdentity.kt").read_text(encoding="utf-8")
+    expected = 'TelegramAppIdentity(' + values[TELEGRAM[0]] + ', "' + values[TELEGRAM[1]] + '")'
+    need(("internal fun embeddedTelegramIdentity(): TelegramAppIdentity? = " + expected) in identity.splitlines(), "Generated Telegram app identity did not match build inputs.")
+    yandex = (base / "yandex/kotlin/com/beykus/beygram/kmp/YandexBuildConfig.kt").read_text(encoding="utf-8")
+    lines = yandex.splitlines()
+    need(all('const val ' + name + ': String = "' + escape_generated_kotlin(values[name]) + '"' in
+             [line.strip() for line in lines] for name in PROVIDER),
+         "Generated music app configuration did not match build inputs.")
+
+
+def public_application_build(args, root):
+    check_public_application_event(os.environ, args.commit, checkout_sha(root), args.target)
+    need((args.target == "windows") == (os.name == "nt") and
+         (args.target != "ios" or sys.platform == "darwin") and
+         (args.target not in ("android", "linux") or sys.platform.startswith("linux")),
+         "Incorrect application package runner.")
+    env = {k: v for k, v in clean_env().items()
+           if not k.startswith(("ACTIONS_", "GITHUB_", "RUNNER_"))}
+    values = required_public_application_config(os.environ)
+    env.update(values)
+    tasks = {"android": (":androidApp:assembleDebug", ":androidApp:assembleRelease"),
+             "windows": (":composeApp:createDistributable",),
+             "linux": (":composeApp:createDistributable",),
+             "ios": (":composeApp:linkReleaseFrameworkIosArm64",)}[args.target]
+    wrapper = root / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    # Android emulator tests previously built anonymous artifacts in this same job;
+    # remove Gradle task outputs before building the actual downloadable APKs.
+    with tempfile.TemporaryDirectory(prefix="kmp-public-", dir=os.environ.get("RUNNER_TEMP")) as area:
+        env["GRADLE_USER_HOME"] = area
+        run((wrapper, "clean", *tasks, "--no-daemon", "--no-build-cache", "--no-configuration-cache",
+             "-Pkotlin.incremental=false", "-Pkotlin.compiler.execution.strategy=in-process"),
+            cwd=root, env=env, timeout=2200, message="Public application build failed (credential-bearing diagnostics suppressed).")
+        verify_generated_application_config(root, values)
+    print("Application package compiled and generated application configuration verified.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -347,6 +421,9 @@ def main():
     owner.add_argument("--sdk")
     owner.add_argument("--embed-telegram", action="store_true")
     owner.add_argument("--sign", action="store_true")
+    public = commands.add_parser("public-application-build")
+    public.add_argument("--target", choices=("android", "windows", "linux", "ios"), required=True)
+    public.add_argument("--commit", required=True)
     for action in ("stage-input", "verify-signing"):
         p = commands.add_parser(action)
         p.add_argument("--apk", type=Path, required=True)
@@ -359,6 +436,8 @@ def main():
     try:
         if args.action == "owner-build":
             owner_build(args, root)
+        elif args.action == "public-application-build":
+            public_application_build(args, root)
         else:
             need(checkout_sha(root) == args.commit, "Workflow checkout does not match expected SHA.")
             if args.action == "stage-input":
