@@ -9,11 +9,11 @@ import kotlinx.coroutines.flow.asStateFlow
 class PreviewConcealmentSnapshot internal constructor(
     val version: Long = 0L,
     private val receipts: Map<Pair<Long, Long>, Receipt> = emptyMap(),
-    private val forgottenThrough: Long = 0L,
+    private val forgottenThrough: Long = -1L,
 ) {
     internal data class Receipt(val version: Long, val concealed: Boolean)
     internal fun masks(chatId: Long, messageId: Long, requestedAt: Long): Boolean {
-        if (requestedAt < forgottenThrough) return true
+        if (requestedAt <= forgottenThrough) return true
         val receipt = receipts[chatId to messageId] ?: return false
         return receipt.concealed || requestedAt < receipt.version
     }
@@ -34,7 +34,7 @@ class PreviewConcealmentSnapshot internal constructor(
     }
 
     internal fun reset(): PreviewConcealmentSnapshot =
-        PreviewConcealmentSnapshot(version + 1, emptyMap(), version + 1)
+        PreviewConcealmentSnapshot(version + 1, emptyMap(), version)
 }
 
 internal val emptyPreviewConcealment = PreviewConcealmentSnapshot()

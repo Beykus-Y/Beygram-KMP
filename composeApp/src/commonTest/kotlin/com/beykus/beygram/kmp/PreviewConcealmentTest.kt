@@ -36,6 +36,10 @@ class PreviewConcealmentTest {
         val revealedByNative = first.record(42, 100, false)
         assertTrue(revealedByNative.masks(42, 100, 0))
         assertFalse(revealedByNative.masks(42, 100, revealedByNative.version))
+        // A held request may begin at the very receipt version later evicted.
+        val atBoundary = (101L..612L).fold(first) { snapshot, id -> snapshot.record(42, id, true) }
+        assertTrue(atBoundary.masks(42, 100, first.version))
+        assertFalse(atBoundary.masks(999, 999, first.version + 1))
         val full = (101L..613L).fold(revealedByNative) { snapshot, id -> snapshot.record(42, id, true) }
         assertTrue(full.masks(999, 999, 0), "Forgotten receipts must fail closed for older pages")
         assertFalse(full.masks(999, 999, full.version))

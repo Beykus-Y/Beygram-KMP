@@ -261,7 +261,7 @@ private fun TelegramSurface(
         if (playerPanelOpenSignal > 0) profileChatId = null
     }
 
-    var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
+    var replyTarget by remember(selected?.id) { mutableStateOf<Triple<Long, UiReplyPreview, Long>?>(null) }
     var editTarget by remember(selected?.id) { mutableStateOf<WorkspaceEditSession?>(null) }
     fun editStillVisible(active: WorkspaceEditSession): Boolean = selected?.id?.let { chatId ->
         !(previewFlow?.value ?: emptyPreviewConcealment).masks(chatId, active.messageId, active.previewVersion)
@@ -426,7 +426,7 @@ private fun TelegramSurface(
                     // may not. A concealed edit retires only that edit's private
                     // auto-fill/text, never the chat's unrelated ordinary draft.
                     if (replyTarget?.first == message) replyTarget = replyTarget?.let {
-                        it.first to it.second.copy(text = CONCEALED_MESSAGE_TEXT)
+                        it.copy(second = it.second.copy(text = CONCEALED_MESSAGE_TEXT))
                     }
                     if (editTarget?.messageId == message) {
                         editTarget = null
@@ -999,7 +999,7 @@ private fun TelegramSurface(
                 messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
                     val replyBar = replyTarget?.let { target ->
-                        if (chat?.id?.let { previewConcealment.masks(it, target.first, previewConcealment.version) } == true)
+                        if (chat?.id?.let { previewConcealment.masks(it, target.first, target.third) } == true)
                             target.second.copy(text = CONCEALED_MESSAGE_TEXT) else target.second
                     }
                     val activeBar = if (liveComposerAction()) visibleEdit?.preview ?: replyBar else null

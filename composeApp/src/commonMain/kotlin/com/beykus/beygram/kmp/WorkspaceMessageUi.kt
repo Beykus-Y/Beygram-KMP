@@ -63,7 +63,7 @@ internal fun workspaceMessageDecorator(
     currentRow: (Long) -> TextRow?,
     previewVersion: () -> Long,
     concealedSince: (Long, Long) -> Boolean,
-    setReply: (Pair<Long, UiReplyPreview>) -> Unit,
+    setReply: (Triple<Long, UiReplyPreview, Long>) -> Unit,
     setEdit: (Pair<Long, UiReplyPreview>, Pair<Long, String>) -> Unit,
     forward: (Long) -> Unit,
     safeCopy: (String) -> Boolean,
@@ -87,7 +87,7 @@ internal fun workspaceMessageDecorator(
                         val requestedAt = previewVersion()
                         val preview = runCatching { interactions.replyPreview(chat.id, msg.id) }.getOrNull()
                         val current = currentRow(msg.id)?.takeUnless { it.deleted } ?: return@launch
-                        setReply(msg.id to UiReplyPreview(
+                        setReply(Triple(msg.id, UiReplyPreview(
                             title = preview?.senderName?.ifBlank { chat.title } ?: chat.title,
                             text = when {
                                 current.hasConcealedText -> current.body
@@ -95,7 +95,7 @@ internal fun workspaceMessageDecorator(
                                 else -> preview?.text?.ifBlank { current.body } ?: current.body
                             },
                             isEdit = false,
-                        ))
+                        ), requestedAt))
                     }
                     UiMessageAction.Copy -> scope.launch {
                         val requestedAt = previewVersion()
