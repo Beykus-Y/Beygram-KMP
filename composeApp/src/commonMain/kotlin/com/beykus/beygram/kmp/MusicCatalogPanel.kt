@@ -92,8 +92,9 @@ private fun CompactMusicProviderTab(
 
 @Composable
 internal fun MusicCatalogPanel(session: MusicSession) {
-    // 0 = Яндекс Музыка, 1 = SoundCloud.
-    var provider by remember { mutableStateOf(0) }
+    // 0 = Яндекс Музыка, 1 = SoundCloud, 2 = Telegram.
+    val library = LocalTelegramMusicLibrary.current
+    var provider by remember(library?.gateway) { mutableStateOf(if (library != null) 2 else 0) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (LocalCompactMusicLayout.current) {
             val p = workspaceColors()
@@ -103,7 +104,8 @@ internal fun MusicCatalogPanel(session: MusicSession) {
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CompactMusicProviderTab("Яндекс Музыка", provider == 0, "musicTabYandex", Modifier.weight(1f)) { provider = 0 }
+                if (library != null) CompactMusicProviderTab("Telegram", provider == 2, "musicTabTelegram", Modifier.weight(1f)) { provider = 2 }
+                CompactMusicProviderTab(if (library != null) "Яндекс" else "Яндекс Музыка", provider == 0, "musicTabYandex", Modifier.weight(1f)) { provider = 0 }
                 CompactMusicProviderTab("SoundCloud", provider == 1, "musicTabSoundCloud", Modifier.weight(1f)) { provider = 1 }
             }
         } else {
@@ -112,8 +114,9 @@ internal fun MusicCatalogPanel(session: MusicSession) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (library != null) MusicProviderTab("Telegram", provider == 2, "musicTabTelegram", workspaceColors().accent, workspaceColors().onAccent, Modifier.weight(1f)) { provider = 2 }
                 MusicProviderTab(
-                    title = "Яндекс Музыка",
+                    title = if (library != null) "Яндекс" else "Яндекс Музыка",
                     selected = provider == 0,
                     tag = "musicTabYandex",
                     accent = Color(0xffffcc00),
@@ -132,6 +135,10 @@ internal fun MusicCatalogPanel(session: MusicSession) {
                 )
             }
         }
-        if (provider == 0) YandexMusicPanel(session) else SoundCloudPanel(session)
+        when {
+            provider == 2 && library != null -> TelegramMusicLibraryPanel(library)
+            provider == 1 -> SoundCloudPanel(session)
+            else -> YandexMusicPanel(session)
+        }
     }
 }

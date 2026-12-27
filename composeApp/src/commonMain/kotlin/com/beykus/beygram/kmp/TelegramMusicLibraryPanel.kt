@@ -1,0 +1,202 @@
+package com.beykus.beygram.kmp
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.beykus.beygram.kmp.ui.workspaceColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+internal data class TelegramMusicLibraryBinding(
+    val gateway: TelegramMusicGateway,
+    val play: ((TelegramMusicLibrarySearch, TelegramMusicLibraryRow, () -> Boolean, (TelegramMusicLibraryPlayResult) -> Unit) -> Unit)?,
+    val visible: Boolean = true,
+)
+
+internal val LocalTelegramMusicLibrary = staticCompositionLocalOf<TelegramMusicLibraryBinding?> { null }
+
+@Composable
+internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
+    val gateway = binding.gateway
+    val identity by gateway.identity.collectAsState(initial = null)
+    val connected by gateway.connected.collectAsState(initial = false)
+    val currentBinding by rememberUpdatedState(binding)
+    val p = workspaceColors()
+    val scope = rememberCoroutineScope()
+    var query by remember(gateway, identity) { mutableStateOf("") }
+    var submission by remember(gateway, identity) { mutableStateOf(0) }
+    var active by remember(gateway, identity) { mutableStateOf<TelegramMusicLibrarySearch?>(null) }
+    var rows by remember(gateway, identity) { mutableStateOf(emptyList<TelegramMusicLibraryRow>()) }
+    var loading by remember(gateway, identity) { mutableStateOf(false) }
+    var error by remember(gateway, identity) { mutableStateOf<String?>(null) }
+    var more by remember(gateway, identity) { mutableStateOf(false) }
+    var searched by remember(gateway, identity) { mutableStateOf(false) }
+    var selecting by remember(gateway, identity) { mutableStateOf<TelegramMusicLibraryRow?>(null) }
+    var playbackNote by remember(gateway, identity) { mutableStateOf<String?>(null) }
+
+    fun reset() {
+        active?.close()
+        active = null
+        rows = emptyList()
+        more = false
+        loading = false
+        searched = false
+        error = null
+        selecting = null
+        playbackNote = null
+    }
+    fun apply(source: TelegramMusicLibrarySearch, result: TelegramMusicLibraryResult) {
+        if (active !== source) return
+        loading = false
+        searched = true
+        if (!source.isCurrent() || result == TelegramMusicLibraryResult.Invalidated) {
+            reset()
+            error = "Данные Telegram изменились. Повторите поиск."
+            return
+        }
+        when (result) {
+            is TelegramMusicLibraryResult.Page -> {
+                rows = rows + result.rows
+                more = result.hasMore
+                error = null
+            }
+            TelegramMusicLibraryResult.Unavailable -> {
+                error = "Не удалось проверить результаты Telegram. Повторите запрос."
+                more = true
+            }
+            TelegramMusicLibraryResult.Invalidated -> Unit
+        }
+    }
+
+    DisposableEffect(gateway, identity) {
+        onDispose { active?.close() }
+    }
+    LaunchedEffect(gateway, identity, connected, query, submission) {
+        reset()
+        val needle = query.trim()
+        val owner = identity ?: return@LaunchedEffect
+        if (needle.isBlank() || !connected) return@LaunchedEffect
+        loading = true
+        delay(350)
+        if (gateway.currentIdentity() != owner || !gateway.connectedNow()) { loading = false; return@LaunchedEffect }
+        val source = gateway.openLibrarySearch(needle, owner)
+        if (source == null) {
+            loading = false
+            searched = true
+            error = "Поиск Telegram недоступен. Повторите запрос."
+            return@LaunchedEffect
+        }
+        if (gateway.currentIdentity() != owner || query.trim() != needle || !source.isCurrent()) {
+            source.close()
+            loading = false
+            return@LaunchedEffect
+        }
+        active = source
+        apply(source, source.loadNext())
+    }
+    LaunchedEffect(active) {
+        val source = active ?: return@LaunchedEffect
+        source.validity.collect { valid ->
+            if (!valid && active === source) {
+                reset()
+                error = "Данные Telegram изменились. Повторите поиск."
+            }
+        }
+    }
+    fun submit() {
+        if (!currentBinding.visible || query.isBlank() || !connected) return
+        reset()
+        submission++
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Музыка из Telegram", color = p.text, fontSize = 21.sp)
+        TextField(
+            value = query,
+            onValueChange = { if (currentBinding.visible) { reset(); query = it.take(TELEGRAM_LIBRARY_QUERY_LIMIT) } },
+            modifier = Modifier.fillMaxWidth().testTag("telegramMusicQuery"),
+            enabled = binding.visible && identity != null && connected,
+            placeholder = { Text("Название трека или исполнитель", color = p.muted) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { submit() }),
+            trailingIcon = {
+                TextButton(onClick = { submit() },
+                    enabled = binding.visible && connected && identity != null && query.isNotBlank(),
+                    modifier = Modifier.testTag("telegramMusicSearch")) { Text("Найти", color = p.accentInk) }
+            },
+            colors = TextFieldDefaults.textFieldColors(backgroundColor = p.soft, textColor = p.text, cursorColor = p.accentInk),
+            shape = RoundedCornerShape(16.dp),
+        )
+        when {
+            identity == null || !connected -> Text("Подключитесь к Telegram для поиска аудио.", color = p.muted)
+            query.isBlank() -> Text("Поиск по аудиосообщениям вашего аккаунта Telegram.", color = p.muted)
+            loading -> Text("Поиск и проверка доступа…", color = p.muted, modifier = Modifier.testTag("telegramMusicLoading"))
+            error != null -> Text(error.orEmpty(), color = p.muted, modifier = Modifier.testTag("telegramMusicError"))
+            searched && rows.isEmpty() -> Text("Доступных аудиозаписей не найдено.", color = p.muted, modifier = Modifier.testTag("telegramMusicEmpty"))
+        }
+        val source = active
+        if (source != null && source.isCurrent() && identity == source.identity && connected) {
+            rows.forEachIndexed { index, row ->
+                val playable = binding.visible && binding.play != null && selecting == null && source.validRow(row)
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.soft)
+                        .clickable(enabled = playable, role = Role.Button) {
+                            if (!currentBinding.visible || active !== source || !source.validRow(row)) return@clickable
+                            selecting = row
+                            playbackNote = null
+                            currentBinding.play?.invoke(source,row,{
+                                currentBinding.visible && active === source && selecting === row && source.validRow(row)
+                            }) { outcome ->
+                                if (active === source && selecting === row) {
+                                    selecting = null
+                                    playbackNote = when (outcome) {
+                                        TelegramMusicLibraryPlayResult.Started -> null
+                                        TelegramMusicLibraryPlayResult.Denied -> "Аудиозапись больше недоступна."
+                                        TelegramMusicLibraryPlayResult.Unavailable -> "Не удалось открыть аудиозапись. Повторите."
+                                    }
+                                }
+                            }
+                        }.testTag("telegramMusicRow-$index").padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("♫", color = p.accentInk, fontSize = 24.sp)
+                    Column(Modifier.weight(1f)) {
+                        Text(row.metadata.title, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (row.metadata.artist.isNotBlank()) Text(row.metadata.artist, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    val seconds = row.metadata.durationMs?.div(1000)
+                    if (seconds != null) Text("${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}", color = p.muted)
+                    if (selecting === row) CircularProgressIndicator(Modifier.size(20.dp), color = p.accentInk, strokeWidth = 2.dp)
+                    else Text("▶", color = p.accentInk)
+                }
+            }
+            if (more) TextButton(
+                enabled = binding.visible && !loading,
+                modifier = Modifier.testTag("telegramMusicMore"),
+                onClick = {
+                    if (loading || !currentBinding.visible || active !== source || !source.isCurrent()) return@TextButton
+                    loading = true
+                    scope.launch { apply(source,source.loadNext()) }
+                },
+            ) { Text(if (error != null) "Повторить" else "Показать ещё", color = p.accentInk) }
+        } else if (error != null && query.isNotBlank()) {
+            TextButton(onClick = { submit() }, enabled = binding.visible && connected) { Text("Повторить", color = p.accentInk) }
+        }
+        playbackNote?.let { Text(it, color = p.muted) }
+    }
+}
