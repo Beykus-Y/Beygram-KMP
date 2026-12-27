@@ -1,5 +1,10 @@
 # Матрица функционального паритета BeyGram KMP / Android 0.0.9.0
 
+### 27.12 — Android serial accounts (candidate, partial)
+
+[Android serial account design, exact original source, data layout and tests](android-serial-accounts.md). Reuses Desktop #57 shared raw-native close/draft fence; real Android ready/login account selector, opaque committed registry, non-destructive primary path, isolated per-slot TDLib/outbox/settings and Telegram resume/recent namespaces (owner-keyed journal inside its own slot), existing #56 exact notification binding and #59 scoped triggers. Lifecycle finishing/rapid reopen serializes raw Close; inactive native sessions not started. Concurrent background accounts, original rich account selector/avatar, account deletion/security settings and real device/database migration remain unverified/partial. Actual Android offline fixture and Desktop existing regressions require exact CI.
+
+
 ### 27.12 — Compact Android list source parity (candidate)
 
 [Detailed original-based list mapping and evidence](mobile-chat-list-original.md): exact Android 0.0.9.0 ChatListItem, stable ID avatar palette, folder chips and scrollable archive entry, actual native folder metadata and actions only. Compact archive/restore uses accessible labelled long-press action with the existing owner gate; wide Desktop inline action unchanged. Compact secret-chat preview masks the existing native secret flag. Actual Android App Light/Dark screenshot tests use matching synthetic reference labels, not live message data; existing archive move and Back assertions retained; desktop 3-style/large-font regression added. Missing original collapsing header, complete original appearance styles, real mute/marked-unread/sender/accent/forum metadata, archive hide/reveal/count summary and full visual/device parity remain explicit. Exact CI and screenshot review pending.

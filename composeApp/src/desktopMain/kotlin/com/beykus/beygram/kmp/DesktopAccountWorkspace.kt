@@ -22,13 +22,13 @@ private enum class AccountConfirmation { Logout, Remove }
 /** Always available, including the phone/QR login screen for a newly created slot. */
 @Composable
 internal fun DesktopAccountWorkspace(
-    manager: DesktopAccountManager,
+    manager: SerialAccountManager,
     lightChrome: Boolean,
     content: @Composable (TdGateway) -> Unit,
 ) {
     val state by manager.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val active = state as? DesktopAccountState.Active
+    val active = state as? SerialAccountState.Active
     var picker by remember(active?.gateway) { mutableStateOf(false) }
     var confirmation by remember(active?.gateway) { mutableStateOf<AccountConfirmation?>(null) }
     val registry = state.registry
@@ -49,17 +49,17 @@ internal fun DesktopAccountWorkspace(
                     TextButton(onClick = { picker = true }, enabled = active != null,
                         modifier = Modifier.testTag("desktopAccounts")) { Text("Аккаунты · ${registry.label(registry.active)}") }
                     Spacer(Modifier.weight(1f))
-                    if (state is DesktopAccountState.Switching) Text("Переключение…", style = MaterialTheme.typography.labelMedium)
+                    if (state is SerialAccountState.Switching) Text("Переключение…", style = MaterialTheme.typography.labelMedium)
                 }
             }
             active?.notice?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 10.dp)) }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (val current = state) {
-                    is DesktopAccountState.Active -> key(current.gateway) { content(current.gateway) }
-                    is DesktopAccountState.Switching -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    is SerialAccountState.Active -> key(current.gateway) { content(current.gateway) }
+                    is SerialAccountState.Switching, is SerialAccountState.Dormant -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
-                    is DesktopAccountState.Blocked -> Column(
+                    is SerialAccountState.Blocked -> Column(
                         Modifier.align(Alignment.Center).widthIn(max = 440.dp).padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {

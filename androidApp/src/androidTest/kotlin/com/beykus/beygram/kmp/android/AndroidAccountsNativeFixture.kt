@@ -1,0 +1,161 @@
+package com.beykus.beygram.kmp.android
+
+import io.xbot.tdlib.TdLib
+import io.xbot.tdlib.TdLibUnavailableException
+import io.xbot.tdlib.TdLogMessageHandler
+import kotlinx.coroutines.channels.Channel
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Synthetic native JSON boundary for real TdGateway/serial-account tests.
+ * No network, JNI, actual account, credentials, or external provider. */
+internal class AndroidAccountsNativeFixture(
+    val ownersByPath: ConcurrentHashMap<String,Long> = ConcurrentHashMap(),
+) : TdLib {
+    data class Pending(val client: Int,val request: JSONObject)
+    private val next = AtomicInteger()
+    private val events = Channel<String>(Channel.UNLIMITED)
+    val requests = CopyOnWriteArrayList<Pair<Int,JSONObject>>()
+    private val startedClients = ConcurrentHashMap.newKeySet<Int>()
+    private val loadedMainLists = ConcurrentHashMap.newKeySet<Int>()
+    private val pathByClient = ConcurrentHashMap<Int,String>()
+    private val pendingOwner = ConcurrentHashMap<Int,Long>()
+    private val drafts = ConcurrentHashMap<String,JSONObject>()
+    @Volatile var currentClientId = 0
+    @Volatile var deferClose = false
+    @Volatile var pendingClose: Pending? = null
+    @Volatile var deferDraft = false
+    @Volatile var pendingDraft: Pending? = null
+    val createCount get() = next.get()
+
+    fun requestsOf(kind: String) = requests.filter { it.second.optString("@type") == kind }
+    override fun createClientId(): Int = next.incrementAndGet().also { currentClientId = it }
+
+    private fun td(kind: String,vararg fields: Pair<String,Any?>): JSONObject =
+        JSONObject().put("@type",kind).apply { fields.forEach { (key,value) -> put(key,value ?: JSONObject.NULL) } }
+
+    private fun respond(client: Int, request: JSONObject, body: JSONObject) {
+        body.put("@client_id",client)
+        if (request.has("@extra")) body.put("@extra",request.get("@extra"))
+        check(events.trySend(body.toString()).isSuccess)
+    }
+
+    private fun emitAuth(client: Int,state: String) {
+        val auth = td(state)
+        if (state == "authorizationStateWaitCode") auth.put("code_info",td("authenticationCodeInfo",
+            "phone_number" to "+10000000000",
+            "type" to td("authenticationCodeTypeTelegramMessage","length" to 5)))
+        check(events.trySend(td("updateAuthorizationState","@client_id" to client,"authorization_state" to auth).toString()).isSuccess)
+    }
+
+    private fun ok() = td("ok")
+    private fun missing() = td("error","code" to 404,"message" to "Offline fixture unavailable")
+    private fun owner(client: Int) = pathByClient[client]?.let { ownersByPath[it] } ?: 0L
+    private fun chat(client: Int,id: Long): JSONObject {
+        val result = td("chat","id" to id,"title" to if (owner(client) == 900001L) "Primary fixture" else "Secondary fixture",
+            "type" to td("chatTypePrivate","user_id" to id),
+            "positions" to JSONArray().put(td("chatPosition","list" to td("chatListMain"),"order" to 100L,"is_pinned" to false)),
+            "permissions" to td("chatPermissions"),"notification_settings" to td("chatNotificationSettings"),
+            "available_reactions" to td("chatAvailableReactionsAll"),"video_chat" to td("videoChat"))
+        pathByClient[client]?.let { drafts[it] }?.let { result.put("draft_message",it) }
+        return result
+    }
+
+    private fun applyDraft(client: Int,request: JSONObject) {
+        val path = requireNotNull(pathByClient[client])
+        val value = request.optJSONObject("draft_message")
+        if (value == null) drafts.remove(path) else drafts[path] = value
+    }
+
+    fun answerDraft() {
+        val p = checkNotNull(pendingDraft)
+        pendingDraft = null
+        applyDraft(p.client,p.request)
+        respond(p.client,p.request,ok())
+    }
+
+    fun completeClose() {
+        val p = checkNotNull(pendingClose)
+        pendingClose = null
+        respond(p.client,p.request,ok())
+        emitAuth(p.client,"authorizationStateClosed")
+    }
+
+    override fun send(clientId: Int,request: String) {
+        val json = JSONObject(request)
+        requests += clientId to json
+        fun answer(body: JSONObject) = respond(clientId,json,body)
+        when (json.getString("@type")) {
+            "getOption" -> when (json.optString("name")) {
+                "version" -> {
+                    answer(td("optionValueString","value" to "1.8.71"))
+                    if (startedClients.add(clientId)) emitAuth(clientId,"authorizationStateWaitTdlibParameters")
+                }
+                "online" -> answer(td("optionValueBoolean","value" to false))
+                else -> answer(ok())
+            }
+            "setTdlibParameters" -> {
+                val path = json.getString("database_directory")
+                pathByClient[clientId] = path
+                answer(ok())
+                emitAuth(clientId,if (ownersByPath.containsKey(path)) "authorizationStateReady" else "authorizationStateWaitPhoneNumber")
+            }
+            "setAuthenticationPhoneNumber" -> {
+                val number = json.getString("phone_number")
+                pendingOwner[clientId] = if (number.endsWith("1")) 900001L else 900002L
+                answer(ok()); emitAuth(clientId,"authorizationStateWaitCode")
+            }
+            "checkAuthenticationCode" -> {
+                ownersByPath[requireNotNull(pathByClient[clientId])] = requireNotNull(pendingOwner[clientId])
+                answer(ok()); emitAuth(clientId,"authorizationStateReady")
+            }
+            "getMe" -> {
+                val user = owner(clientId)
+                if (user <= 0L) answer(missing()) else answer(td("user","id" to user,
+                    "first_name" to if (user == 900001L) "Primary" else "Secondary",
+                    "last_name" to "Fixture","phone_number" to "+10000000000","have_access" to true,
+                    "status" to td("userStatusEmpty"),"type" to td("userTypeRegular")))
+            }
+            "getUserFullInfo", "getUser", "getSecretChat" -> answer(missing())
+            "loadChats" -> {
+                // GetChats exposes exactly one finite Main row per client.
+                // TDLib signals an exhausted list with 404, not endless OK
+                // responses with an unchanged window (which re-arm UI paging).
+                val archive = json.optJSONObject("chat_list")?.optString("@type") == "chatListArchive"
+                if (archive || !loadedMainLists.add(clientId)) answer(missing()) else answer(ok())
+            }
+            "getChats" -> {
+                val archive = json.optJSONObject("chat_list")?.optString("@type") == "chatListArchive"
+                answer(td("chats","total_count" to if (archive) 0 else 1,"chat_ids" to if (archive) JSONArray() else JSONArray().put(42L)))
+            }
+            "getChat" -> answer(chat(clientId,json.getLong("chat_id")))
+            "getChatHistory" -> answer(td("messages","total_count" to 0,"messages" to JSONArray()))
+            "setChatDraftMessage" -> if (deferDraft) {
+                deferDraft = false
+                check(pendingDraft == null)
+                pendingDraft = Pending(clientId,json)
+            } else {
+                applyDraft(clientId,json); answer(ok())
+            }
+            "close" -> if (deferClose) {
+                check(pendingClose == null)
+                pendingClose = Pending(clientId,json)
+            } else {
+                answer(ok()); emitAuth(clientId,"authorizationStateClosed")
+            }
+            // Any unexpected write/reply stays observable and is NEVER accepted.
+            "sendMessage", "logOut" -> answer(td("error","code" to 403,"message" to "Fixture rejects real mutations"))
+            else -> answer(ok())
+        }
+    }
+
+    override suspend fun receive(timeout: Duration): String =
+        events.receiveCatching().getOrNull() ?: throw TdLibUnavailableException("Fixture closed")
+    override suspend fun execute(request: String) = """{"@type":"ok"}"""
+    override fun setLogMessageHandler(maxVerbosityLevel: Int, handler: TdLogMessageHandler?) {}
+    fun finish() { events.close() }
+}

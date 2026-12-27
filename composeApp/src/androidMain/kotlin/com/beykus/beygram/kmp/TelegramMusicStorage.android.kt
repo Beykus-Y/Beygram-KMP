@@ -4,10 +4,11 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.beykus.beygram.kmp.accounts.androidTelegramMusicPreferenceFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private class AndroidTelegramMusicStorage(context: Context, name: String = "telegram_music_resume_v1") : TelegramRecentStorage {
+private class AndroidTelegramMusicStorage(context: Context, name: String) : TelegramRecentStorage {
     private val prefs = context.applicationContext.getSharedPreferences(name,Context.MODE_PRIVATE)
     override suspend fun read(owner: Long): String? = withContext(Dispatchers.IO) {
         require(owner > 0L)
@@ -36,9 +37,19 @@ private class AndroidTelegramMusicStorage(context: Context, name: String = "tele
 }
 
 @Composable
-internal actual fun rememberTelegramMusicStorage(): TelegramMusicStorage? =
-    LocalContext.current.applicationContext.let { context -> remember(context) { AndroidTelegramMusicStorage(context) } }
+internal actual fun rememberTelegramMusicStorage(): TelegramMusicStorage? {
+    val context = LocalContext.current.applicationContext
+    val id = LocalAndroidAccountSlot.current.id
+    return remember(context,id) {
+        AndroidTelegramMusicStorage(context, androidTelegramMusicPreferenceFile(id, recent = false))
+    }
+}
 
 @Composable
-internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? =
-    LocalContext.current.applicationContext.let { context -> remember(context) { AndroidTelegramMusicStorage(context, "telegram_music_recent_v1") } }
+internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? {
+    val context = LocalContext.current.applicationContext
+    val id = LocalAndroidAccountSlot.current.id
+    return remember(context,id) {
+        AndroidTelegramMusicStorage(context, androidTelegramMusicPreferenceFile(id, recent = true))
+    }
+}
