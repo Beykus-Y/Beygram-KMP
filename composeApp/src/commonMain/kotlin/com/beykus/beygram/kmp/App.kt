@@ -34,6 +34,8 @@ import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationsController
 import com.beykus.beygram.kmp.notifications.NotificationsWorkspaceHost
+import com.beykus.beygram.kmp.pinned.PinnedMessagesGateway
+import com.beykus.beygram.kmp.pinned.PinnedMessagesHost
 import com.beykus.beygram.kmp.proxy.ProxyAuthControl
 import com.beykus.beygram.kmp.search.ChatSearchGateway
 import com.beykus.beygram.kmp.search.ChatSearchHost
@@ -165,6 +167,9 @@ private fun TelegramSurface(
     val qrState by (gateway.qrLogin?.collectAsState() ?: remember { mutableStateOf<QrLoginState>(QrLoginState.None) })
     val qrVisible = login == LoginStep.Qr || qrState != QrLoginState.None
     var selected by remember { mutableStateOf<ChatRow?>(null) }
+    val pinnedGateway = remember(gateway) { gateway as? PinnedMessagesGateway }
+    val pinnedOwner = pinnedGateway?.pinnedOwner?.collectAsState()?.value
+    val pinnedProbe = pinnedGateway?.pinnedOwnerRevision?.collectAsState()?.value ?: -1L
     var rows by remember { mutableStateOf(emptyList<ChatRow>()) }
     var messages by remember { mutableStateOf(emptyList<TextRow>()) }
     var busy by remember { mutableStateOf(false) }
@@ -184,6 +189,7 @@ private fun TelegramSurface(
     var chatSearchOpen by remember(selected?.id) { mutableStateOf(false) }
     val historyRoute = remember(selected?.id) { HistoricalChatRoute() }
     var historyScrollRevision by remember(selected?.id) { mutableLongStateOf(0L) }
+    var pinRequest by remember(gateway, selected?.id, pinnedOwner, pinnedProbe, historyScrollRevision) { mutableStateOf<Long?>(null) }
 
     val foldersGateway = remember(gateway) { gateway as? ChatFoldersGateway }
     val activeChatListState = foldersGateway?.activeChatList?.collectAsState()
@@ -750,6 +756,13 @@ private fun TelegramSurface(
                 folderRailTopSlot = desktopChrome.railTop,
                 folderRailBottomSlot = desktopChrome.railBottom,
                 chatTopPlayerSlot = desktopChrome.chatTopPlayer,
+                pinnedMessagesSlot = if (pinnedGateway != null && pinnedOwner != null && chat != null && liveComposerAction()) ({
+                    // The owner/probe keys also remove any old list/context/dialog immediately on a hold.
+                    key(pinnedGateway, pinnedOwner, pinnedProbe, chat.id) {
+                        PinnedMessagesHost(pinnedGateway, chat.id, pinnedProbe, pinRequest,
+                            onConsumedManage = { id -> if (pinRequest == id) pinRequest = null })
+                    }
+                }) else null,
                 onOpenSearch = if (searchGateway != null) ({ searchOpen = true }) else null,
                 rightInspectorSlot = if (tdGateway != null && profiles != null && openProfileId != null) {
                     {
@@ -861,6 +874,14 @@ private fun TelegramSurface(
                     safeCopy = safeCopy,
                     onError = { error = it },
                     refreshReactions = ::refreshMessageReactions,
+                    managePin = { msg ->
+                        if (pinnedGateway != null && pinnedOwner != null && chat != null && liveComposerAction() &&
+                            !msg.deleted && msg.id > 0L && msg.status == UiMessageStatus.Sent) ({
+                            if (currentComposerWindow() && selected?.id == chat.id &&
+                                pinnedGateway.pinnedOwner.value == pinnedOwner &&
+                                pinnedGateway.pinnedOwnerRevision.value == pinnedProbe) pinRequest = msg.id
+                        }) else null
+                    },
                 ),
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
                 messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),

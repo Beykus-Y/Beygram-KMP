@@ -23,6 +23,7 @@ import com.beykus.beygram.kmp.search.ChatSearchWindow
 import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_LIMIT
 import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_OFFSET
 import com.beykus.beygram.kmp.search.TdChatSearchSession
+import com.beykus.beygram.kmp.pinned.*
 import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
 import com.beykus.beygram.kmp.search.GlobalSearchFilter
@@ -67,6 +68,11 @@ import kotlin.time.ExperimentalTime
 @OptIn(ExperimentalTime::class)
 private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
 
+// Timer-bearing messages are never admissible, even if the chat currently has TTL=0
+// and TDLib still reports canBeSaved. Exact zero also rejects negative/NaN timers.
+private fun Message.canEnterMusicLibrary(): Boolean = canEnterGhostArchive() &&
+    autoDeleteIn == 0.0 && selfDestructIn == 0.0 && schedulingState == null && sendingState == null
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class TdGateway internal constructor(
     private val databaseDirectory: String,
@@ -75,7 +81,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -146,12 +152,153 @@ class TdGateway internal constructor(
     private val textDrafts = TextDraftController(lifetime)
     /** A positive GetMe identity, never an inferred login state. */
     val verifiedDocumentOwner: StateFlow<Long?> = documentOwner.asStateFlow()
+    override val pinnedOwner: StateFlow<Long?> = verifiedDocumentOwner
+    override val pinnedOwnerRevision: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+    private class PinWatch(val chat: Long, val client: TdClient, val owner: Long, val epoch: Long, val probe: Long, val generation: Long) {
+        val version = MutableStateFlow(0L)
+    }
+    private data class PinAuthority(val source: TdClient, val owner: Long, val epoch: Long, val facts: PinReceiptFacts)
+    private data class HeldPinFacts(val source: TdClient, val epoch: Long, val facts: PinReceiptFacts)
+    private data class PinReceipt(val source: TdClient, val owner: Long?, val epoch: Long, val probe: Long, val generation: Long)
+    private class PinUpdateGate(val client: TdClient, val chat: Long?)
+    private data class PinUpdate(val gate: PinUpdateGate, val watches: List<PinWatch>)
+    // Writes to these registries, receipt facts, revisions, and native dispatch are linearized
+    // by identityLock. The old ledger survives a same-owner Ready hold and UI close/reopen.
+    private val pinAuthority = MutableStateFlow<PinAuthority?>(null)
+    private var heldPinFacts: HeldPinFacts? = null
+    private val pendingPinUpdates = MutableStateFlow<Set<PinUpdateGate>>(emptySet())
+    private val pinWatches = MutableStateFlow<Set<PinWatch>>(emptySet())
+    private fun pendingPinFor(client: TdClient, chat: Long): Boolean = pendingPinUpdates.value.any {
+        it.client === client && (it.chat == null || it.chat == chat)
+    }
+    private fun pinWatchCurrent(watch: PinWatch): Boolean = !shuttingDown && !retiringAccount && watch in pinWatches.value &&
+        watch.client === td && watch.owner == documentOwner.value && watch.epoch == _authEpoch.value &&
+        watch.probe == identityProbeVersion.value && currentMediaAccount(watch.generation) &&
+        _authorizationState.value is AuthorizationStateReady && watch.client.authorizationState.value is AuthorizationStateReady &&
+        pinAuthority.value?.let { it.source === watch.client && it.owner == watch.owner && it.epoch == watch.epoch && !it.facts.exhausted } == true
+    private fun pinStable(watch: PinWatch, version: Long): Boolean = pinWatchCurrent(watch) &&
+        !pendingPinFor(watch.client, watch.chat) && version % 2L == 0L && watch.version.value == version
+
+    /** Called under identityLock only when a positive current GetMe was verified. */
+    private fun activatePinAuthority(source: TdClient, owner: Long, epoch: Long) {
+        val prior = pinAuthority.value?.takeIf { it.source === source && it.owner == owner && it.epoch == epoch }
+        val held = heldPinFacts?.takeIf { it.source === source && it.epoch == epoch }
+        val facts = (prior?.facts ?: PinReceiptFacts()).mergeHeld(held?.facts ?: PinReceiptFacts())
+        pinAuthority.value = PinAuthority(source, owner, epoch, facts)
+        heldPinFacts = null
+    }
+
+    private data class PinAffectedScope(val chat: Long?)
+    private fun pinAffectedScope(update: Update): PinAffectedScope? {
+        val chat = when (update) {
+            is UpdateMessageIsPinned -> update.chatId
+            is UpdateMessageContent -> update.chatId
+            is UpdateMessageEdited -> update.chatId
+            is UpdateMessageEphemeralContent -> update.chatId
+            is UpdateDeleteMessages -> if (!update.fromCache) update.chatId else return null
+            is UpdateChatHasProtectedContent -> update.chatId
+            is UpdateChatMessageAutoDeleteTime -> update.chatId
+            is UpdateChatPermissions -> update.chatId
+            is UpdateNewChat -> update.chat.id
+            is UpdateNewMessage -> if (update.message.isPinned || isPrivacySensitivePinReceipt(update.message)) update.message.chatId else return null
+            is UpdateConnectionState -> if (update.state is ConnectionStateReady && connectionState.value != TdConnectionStatus.Ready) null else return null
+            else -> return null
+        }
+        return PinAffectedScope(chat)
+    }
+
+    /** The caller holds identityLock with the Trigger Words receipt transaction. */
+    private fun beginPinnedUpdateLocked(receipt: PinReceipt, update: Update, scope: PinAffectedScope): PinUpdate? {
+        val chat = scope.chat
+        if (receipt.source !== td || shuttingDown || retiringAccount) return null
+        val ownerNow = documentOwner.value
+        val epochNow = _authEpoch.value
+        // A delayed receipt from a different account generation must not register a gate,
+        // alter any view revision, or contribute facts, even if its owner was unknown.
+        val disposition = classifyPinReceipt(receipt.owner, receipt.epoch, receipt.generation, receipt.probe,
+            ownerNow, epochNow, mediaAccountRevision.value, identityProbeVersion.value)
+        if (disposition == PinReceiptDisposition.Drop) return null
+        val exact = disposition == PinReceiptDisposition.Exact
+        val authority = pinAuthority.value?.takeIf { it.source === receipt.source && it.owner == ownerNow && it.epoch == epochNow }
+        val facts = authority?.facts?.receive(update, conservative = !exact)
+        val live = pinWatches.value.filter { it.client === receipt.source && pinWatchCurrent(it) }
+        // Exhaustion affects every chat in the authority, not just the chat whose event filled the ledger.
+        val all = chat == null || facts?.exhausted == true
+        val gate = PinUpdateGate(receipt.source, if (all) null else chat)
+        pendingPinUpdates.value = pendingPinUpdates.value + gate
+        val watches = live.filter { all || it.chat == chat }
+        watches.forEach { it.version.update { value -> value + 1L } }
+        if (authority != null && facts != null) {
+            pinAuthority.value = authority.copy(facts = facts)
+        } else {
+            // No positive identity yet: accumulate only denials in the current account
+            // generation. A same-epoch GetMe may replay them conservatively.
+            val previous = heldPinFacts?.takeIf { it.source === receipt.source && it.epoch == epochNow }
+            heldPinFacts = HeldPinFacts(receipt.source, epochNow,
+                (previous?.facts ?: PinReceiptFacts()).receive(update, conservative = true))
+        }
+        return PinUpdate(gate, watches)
+    }
+
+    override suspend fun openPinnedMessages(chatId: Long, ownerRevision: Long): PinnedMessagesSession? {
+        while (true) {
+            if (retiringAccount || shuttingDown || documentOwner.value == null ||
+                ownerRevision != identityProbeVersion.value) return null
+            pendingPinUpdates.first { all -> all.none { it.client === td && (it.chat == null || it.chat == chatId) } }
+            var retry = false
+            val opened = identityLock.withLock {
+                val owner = documentOwner.value ?: return@withLock null
+                val client = td
+                val generation = mediaAccountRevision.value
+                val authority = pinAuthority.value ?: return@withLock null
+                if (chatId == 0L || owner <= 0L || shuttingDown || retiringAccount || ownerRevision != identityProbeVersion.value ||
+                    !currentMediaAccount(generation) || _authorizationState.value !is AuthorizationStateReady ||
+                    client.authorizationState.value !is AuthorizationStateReady || authority.source !== client ||
+                    authority.owner != owner || authority.epoch != _authEpoch.value || authority.facts.exhausted) return@withLock null
+                if (pendingPinFor(client, chatId)) { retry = true; return@withLock null }
+                val watch = PinWatch(chatId, client, owner, _authEpoch.value, ownerRevision, generation)
+                val active = pinWatches.value.filter(::pinWatchCurrent).toSet()
+                if (active.size >= 8) return@withLock null
+                pinWatches.value = active + watch
+                fun current() = pinWatchCurrent(watch)
+                fun stable(version: Long) = pinStable(watch, version)
+                suspend fun dispatch(request: TdFunction<out TdObject>, version: Long, mutation: Boolean): TdObject = coroutineScope {
+                    val pending = identityLock.withLock {
+                        if (!stable(version)) throw PinnedViewChanged()
+                        async(start = CoroutineStart.UNDISPATCHED) { client.send(request) }
+                    }
+                    pending.await().also {
+                        if (!current() || (!mutation && !stable(version))) throw PinnedViewChanged()
+                    }
+                }
+                TdPinnedMessagesSession(chatId, watch.version, ::current, ::stable, ::dispatch,
+                    commit = { version, render -> identityLock.withLock {
+                        if (!stable(version)) throw PinnedViewChanged()
+                        render()
+                    } },
+                    chatAllowed = { chat -> archiveLock.withLock {
+                        current() && pinAuthority.value?.facts?.allowsChat(chat.id) == true &&
+                            chat.id !in archiveProtectedChats && chat.id !in archiveAutoDeleteChats && chat.id !in revokedMediaChats.value
+                    } },
+                    rowAllowed = { message, floor -> current() && pinAuthority.value?.facts?.allowsRow(message) == true &&
+                        !isDeletedMessage(chatId, message.id) && messageRevisionOf(chatId, message.id) <= floor },
+                    mediaRevision = { mediaRevision.value },
+                    onMutation = { identityLock.withLock { if (current()) watch.version.update { it + 2L } } },
+                    onClose = { identityLock.withLock { pinWatches.value = pinWatches.value - watch } },
+                )
+            }
+            if (!retry) return opened
+        }
+    }
     // Music owns no anonymous session. A positive actual GetMe is required, not just Ready.
     private val verifiedMusicAuthority = MutableStateFlow<MusicAuthority?>(null)
     private data class MusicAuthority(val identity: TelegramMusicIdentity,val client: TdClient,val generation: Long) {
         val owner get() = identity.owner
     }
     private val deniedMusic = MutableStateFlow<Set<TelegramMusicDenial>>(emptySet())
+    // Search proof uses an ordered bounded receipt history; saved-session denials remain
+    // its original separate set. Repeated observations still advance this history.
+    private val musicDenialHistory = MutableStateFlow(TelegramMusicDenialHistory())
     private class MusicTransfer(val grant: MusicGrant) {
         val authority get() = grant.authority
         val update = MutableStateFlow<ChatMediaFile?>(null)
@@ -456,11 +603,13 @@ class TdGateway internal constructor(
         musicGrants.value = emptySet()
         musicTransfers.value = emptyMap()
         deniedMusic.value = emptySet()
+        musicDenialHistory.update { it.copy(events = emptyList()) }
     }
 
     private fun recordMusicDenial(authority: MusicAuthority,chat: Long,message: Long? = null) {
         if (!musicCurrent(authority)) return
         val denial = TelegramMusicDenial(authority.identity,chat,message)
+        musicDenialHistory.update { if (musicCurrent(authority)) it.append(denial) else it }
         deniedMusic.update { if (musicCurrent(authority)) (it.toList().takeLast(159)+denial).toSet() else it }
     }
 
@@ -509,13 +658,66 @@ class TdGateway internal constructor(
                 ref.allowed,ref.message,ref.revision,ref.musicProbe)
             return mediaAllowed(grant)
         }
+        override val librarySupported get() = supportsTelegramMusicFiles
+        override suspend fun openLibrarySearch(query: String, identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? =
+            identityLock.withLock {
+                val needle = query.trim()
+                if (needle.isBlank() || needle.length > TELEGRAM_LIBRARY_QUERY_LIMIT || !connectedNow()) return@withLock null
+                val authority = musicAuthorityNow()?.takeIf { it.identity == identity } ?: return@withLock null
+                val version = musicFactsRevision.value
+                val denialCursor = musicDenialHistory.value.sequence
+                fun current() = musicCurrent(authority) && musicFactsRevision.value == version && connectedNow()
+                val validity = combine(verifiedMusicAuthority, musicFactsRevision, connectionState, musicDenialHistory) { _, _, _, _ -> current() }
+                OwnedTelegramMusicLibrarySearch(identity, needle, ::current, validity,
+                    fetch = { offset, wanted ->
+                        // Search exactly this account's private/global message index, not public chats/bots.
+                        val found = musicRequest(authority, { current() && wanted() }) { client ->
+                            client.send(SearchMessages(
+                                chatList = null, query = needle, offset = offset,
+                                limit = TELEGRAM_LIBRARY_PAGE_SIZE, filter = SearchMessagesFilterAudio,
+                                chatTypeFilter = null, minDate = 0, maxDate = 0,
+                            ))
+                        }
+                        found?.let { page ->
+                            // Treat search results only as candidate origins. Never display raw search
+                            // metadata, nor fetch/issue media from this response.
+                            TelegramMusicLibraryRawPage(
+                                page.messages.asSequence().take(TELEGRAM_LIBRARY_PAGE_SIZE).filterNotNull()
+                                    .filter { it.id > 0L && it.chatId != 0L && it.content is MessageAudio &&
+                                        it.canEnterMusicLibrary() }
+                                    .map { TelegramMusicOrigin(authority.owner,it.chatId,it.id) }.toList(),
+                                page.nextOffset,
+                            )
+                        }
+                    },
+                    validate = { origin, wanted ->
+                        when (val result = currentMusicAudio(authority, origin, issueRef = false,
+                            expectedFacts = version, stillWanted = { current() && wanted() })) {
+                            is MusicAudioResult.Denied -> TelegramMusicLibraryValidation.Denied(result.chatWide)
+                            MusicAudioResult.Unavailable -> TelegramMusicLibraryValidation.Unavailable
+                            is MusicAudioResult.Found -> {
+                                val audio = result.audio.audio
+                                TelegramMusicLibraryValidation.Found(TelegramMusicLibraryMetadata(
+                                    fileId = result.audio.ref.fileId,
+                                    title = audio.title.ifBlank { audio.fileName.ifBlank { "Аудио" } }.take(256),
+                                    artist = audio.performer.orEmpty().take(256),
+                                    durationMs = audio.duration.takeIf { it > 0 }?.times(1_000L),
+                                ))
+                            }
+                        }
+                    },
+                    sharedDenialsNow = { musicDenialHistory.value.since(denialCursor,identity) },
+                    publish = { action -> identityLock.withLock { action() } },
+                )
+            }
+
         override suspend fun inspect(origin: TelegramMusicOrigin,identity: TelegramMusicIdentity): TelegramMusicLookup {
             val authority = identityLock.withLock {
                 musicAuthorityNow()?.takeIf { it.identity == identity && origin.valid && origin.owner == it.owner }
             } ?: return TelegramMusicLookup.Unavailable
             val resolved = when (val result = currentMusicAudio(authority,origin)) {
                 is MusicAudioResult.Found -> result.audio
-                MusicAudioResult.Denied -> return TelegramMusicLookup.Denied
+                is MusicAudioResult.Denied -> return TelegramMusicLookup.Denied
                 MusicAudioResult.Unavailable -> return TelegramMusicLookup.Unavailable
             }
             val grant = MusicGrant(authority,origin,resolved.ref)
@@ -541,28 +743,34 @@ class TdGateway internal constructor(
     private data class MusicAudio(val audio: Audio,val ref: ChatMediaRef,val factsRevision: Long)
     private sealed interface MusicAudioResult {
         data class Found(val audio: MusicAudio) : MusicAudioResult
-        data object Denied : MusicAudioResult
+        data class Denied(val chatWide: Boolean) : MusicAudioResult
         data object Unavailable : MusicAudioResult
     }
 
     /** Authoritative negative facts clear only the same verified owner's matching saved origin. */
-    private suspend fun currentMusicAudio(authority: MusicAuthority, origin: TelegramMusicOrigin): MusicAudioResult {
+    private suspend fun currentMusicAudio(
+        authority: MusicAuthority, origin: TelegramMusicOrigin,
+        issueRef: Boolean = true, expectedFacts: Long? = null,
+        stillWanted: () -> Boolean = { true },
+    ): MusicAudioResult {
         val unavailable = MusicAudioResult.Unavailable
         if (!musicCurrent(authority) || origin.owner != authority.owner) return unavailable
-        val version = musicFactsRevision.value
-        fun current() = musicCurrent(authority) && musicFactsRevision.value == version
-        suspend fun denied(): MusicAudioResult = identityLock.withLock {
+        val version = expectedFacts ?: musicFactsRevision.value
+        fun current() = musicCurrent(authority) && musicFactsRevision.value == version && stillWanted()
+        suspend fun denied(chatWide: Boolean = false): MusicAudioResult = identityLock.withLock {
             if (!current()) return@withLock unavailable
-            recordMusicDenial(authority,origin.chat,origin.message)
-            musicGrants.update { grants -> grants.filterNot { it.authority === authority && it.origin == origin }.toSet() }
-            MusicAudioResult.Denied
+            recordMusicDenial(authority,origin.chat,if (chatWide) null else origin.message)
+            musicGrants.update { grants -> grants.filterNot {
+                it.authority === authority && it.origin.chat == origin.chat && (chatWide || it.origin == origin)
+            }.toSet() }
+            MusicAudioResult.Denied(chatWide)
         }
         val chat = try { musicRequest(authority,{ current() }) { it.send(GetChat(chatId = origin.chat)) } ?: return unavailable }
             catch (e: CancellationException) { throw e }
-            catch (e: TdException) { return if (e.code == 404) denied() else unavailable }
+            catch (e: TdException) { return if (e.code == 404) denied(chatWide = true) else unavailable }
             catch (_: Exception) { return unavailable }
         if (!current() || chat.id != origin.chat) return unavailable
-        if (!chat.canEnterGhostArchive() || origin.chat in revokedMediaChats.value) return denied()
+        if (!chat.canEnterGhostArchive() || origin.chat in revokedMediaChats.value) return denied(chatWide = true)
         val revision = effectiveRevision(origin.chat,origin.message)
         fun fresh() = current() && revision == effectiveRevision(origin.chat,origin.message)
         val message = try { musicRequest(authority,{ fresh() }) {
@@ -572,14 +780,16 @@ class TdGateway internal constructor(
             catch (e: TdException) { return if (e.code == 404 && fresh()) denied() else unavailable }
             catch (_: Exception) { return unavailable }
         if (!fresh() || message.chatId != origin.chat || message.id != origin.message) return unavailable
-        if (isDeletedMessage(origin.chat,origin.message) || message.sendingState != null ||
-            message.schedulingState != null || !message.canEnterGhostArchive()) return denied()
+        if (isDeletedMessage(origin.chat,origin.message) || !message.canEnterMusicLibrary()) return denied()
         val audio = (message.content as? MessageAudio)?.audio ?: return denied()
         val ref = message.mediaSummary(allowed = true)?.file?.copy(messageId = origin.message,revision = revision,
             musicProbe = authority.identity.probe) ?: return denied()
         if (!ref.canDownload || ref.kind != ChatMediaKind.Audio || ref.sizeBytes?.let { it > ref.byteLimit } == true) return denied()
         return identityLock.withLock {
             if (!fresh()) return@withLock unavailable
+            // Search is metadata-only. It shares all fresh identity/policy/size checks,
+            // but must neither issue a UI media grant nor change the allowed-chat ledger.
+            if (!issueRef) return@withLock MusicAudioResult.Found(MusicAudio(audio,ref,version))
             allowedChats.update { it+(origin.chat to true) }
             val issuedRef = issued(ref,authority.generation) ?: return@withLock unavailable
             if (!fresh() || !mediaAllowed(issuedRef)) unavailable
@@ -740,7 +950,13 @@ class TdGateway internal constructor(
         val triggerScope = receivedTrigger?.let { TriggerNativeScope(source,it.account,it.epoch,receivedGeneration) }
         val receivedTriggerPrivacy = (update as? UpdateNewMessage)?.message?.let { effectiveRevision(it.chatId,it.id) }
         fun sameMediaSource() = source === td && mediaAccountRevision.value == receivedGeneration && !shuttingDown
-        val receivedTriggerMetadata = if (observeTrigger) identityLock.withLock {
+        val pinReceipt = PinReceipt(source, documentOwner.value, _authEpoch.value, identityProbeVersion.value, receivedGeneration)
+        val pinScope = pinAffectedScope(update)
+        var pinnedUpdate: PinUpdate? = null
+        try {
+        val receivedTriggerMetadata = if (observeTrigger || pinScope != null) identityLock.withLock {
+            if (pinScope != null) pinnedUpdate = beginPinnedUpdateLocked(pinReceipt, update, pinScope)
+            if (!observeTrigger) return@withLock null
             // No network or disk call in this receipt transaction. Drop a retired
             // collector/probe rather than poisoning the current account's ledger.
             if (!sameMediaSource() || _authEpoch.value != triggerEpoch) null
@@ -758,7 +974,7 @@ class TdGateway internal constructor(
             val event = when (update) {
                 is UpdateNewChat -> if (!update.chat.canEnterGhostArchive())
                     MusicInvalidation(update.chat.id,denied = true) else null
-                is UpdateNewMessage -> if (!update.message.canEnterGhostArchive() || update.message.schedulingState != null || update.message.sendingState != null)
+                is UpdateNewMessage -> if (!update.message.canEnterMusicLibrary())
                     MusicInvalidation(update.message.chatId,listOf(update.message.id),true) else null
                 is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) MusicInvalidation(update.chatId,denied = true) else null
                 is UpdateChatMessageAutoDeleteTime -> if (update.messageAutoDeleteTime > 0) MusicInvalidation(update.chatId,denied = true) else null
@@ -923,6 +1139,14 @@ class TdGateway internal constructor(
         resetUnsupportedClient?.let { client ->
             lifetime.launch { resetUnsupportedAuthorization(client) }
         }
+        } finally {
+            pinnedUpdate?.let { changed -> withContext(NonCancellable) {
+                identityLock.withLock {
+                    pendingPinUpdates.value = pendingPinUpdates.value - changed.gate
+                    changed.watches.forEach { watch -> watch.version.update { it + 1L } }
+                }
+            } }
+        }
     }
 
     private suspend fun completeOwnedDocument(source: TdClient, key: UploadKey, boundOnly: Boolean = false) {
@@ -1028,6 +1252,7 @@ class TdGateway internal constructor(
             if (changed) _authEpoch.update { it + 1L }
             if (triggerWordsSupported) tdTriggerWords.activate(TriggerNativeScope(client,me.id,_authEpoch.value,mediaAccountRevision.value))
             identityVerified.value = true
+            activatePinAuthority(client, me.id, _authEpoch.value)
             documentOwner.value = me.id
             _notificationOwner.value = NotificationOwner(me.id,_authEpoch.value,probe)
             // Replay only the current complete folder snapshot for the same

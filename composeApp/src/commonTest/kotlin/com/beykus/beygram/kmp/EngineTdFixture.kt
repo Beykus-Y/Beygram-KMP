@@ -165,12 +165,22 @@ internal class EngineTdFixture(
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
+    data class MusicSearchFixturePage(val messages: List<JsonObject>, val nextOffset: String = "")
+    val musicSearchPages = mutableMapOf<Pair<String, String>, MusicSearchFixturePage>()
     data class ChatSearchFixturePage(val messages: List<JsonObject>, val nextId: Long, val total: Int = messages.size)
     val chatSearchPages = mutableMapOf<Triple<Long, String, Long>, ChatSearchFixturePage>()
     @Volatile var deferNextChatSearch = false
     @Volatile var deferredChatSearch: Pair<Pending, JsonObject>? = null
     @Volatile var deferNextContextHistory = false
     @Volatile var deferredContextHistory: Pair<Pending, JsonObject>? = null
+    data class PinnedFixturePage(val rows: List<JsonObject>, val nextId: Long)
+    val pinnedFixturePages = MutableStateFlow<Map<Triple<Long, String, Long>, PinnedFixturePage>>(emptyMap())
+    val pinnedContextPages = MutableStateFlow<Map<Pair<Long, Long>, List<JsonObject>>>(emptyMap())
+    val pinPermissions = MutableStateFlow<Set<Pair<Long, Long>>>(emptySet())
+    @Volatile var deferNextPinProperties = false
+    @Volatile var deferredPinProperties: Pair<Pending, JsonObject>? = null
+    @Volatile var deferNextPinnedContext = false
+    @Volatile var deferredPinnedContext: Pair<Pending, JsonObject>? = null
     @Volatile var deferNextGetMessage = false
     @Volatile var deferredGetMessage: Pair<Pending,JsonObject>? = null
     @Volatile var deferNextMusicDownload = false
@@ -424,6 +434,31 @@ internal class EngineTdFixture(
         pendingDraftWrite = null
         if (!fail && apply) applyDraftWrite(pending.request)
         respond(pending.clientId, pending.extra, if (fail) error(500, "Draft fixture failure") else ok())
+    }
+
+    fun answerDeferredPinProperties() {
+        val (pending, body) = checkNotNull(deferredPinProperties)
+        deferredPinProperties = null
+        respond(pending.clientId, pending.extra, body)
+    }
+
+    fun answerDeferredPinnedContext() {
+        val (pending, body) = checkNotNull(deferredPinnedContext)
+        deferredPinnedContext = null
+        respond(pending.clientId, pending.extra, body)
+    }
+
+    fun emitPinned(chatId: Long, messageId: Long, pinned: Boolean) {
+        chatHistories[chatId]?.let { rows ->
+            val index = rows.indexOfFirst { it["id"]?.jsonPrimitive?.long == messageId }
+            if (index >= 0) rows[index] = JsonObject(rows[index] + ("is_pinned" to JsonPrimitive(pinned)))
+        }
+        emitUpdate(buildJsonObject {
+            put("@type", "updateMessageIsPinned")
+            put("chat_id", chatId)
+            put("message_id", messageId)
+            put("is_pinned", pinned)
+        })
     }
 
     fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
@@ -811,21 +846,62 @@ internal class EngineTdFixture(
                     answer(ok())
                 }
             }
+            "searchMessages" -> {
+                val query = json["query"]?.jsonPrimitive?.content.orEmpty()
+                val offset = json["offset"]?.jsonPrimitive?.content.orEmpty()
+                val page = musicSearchPages[query to offset] ?: MusicSearchFixturePage(emptyList())
+                answer(buildJsonObject {
+                    put("@type","foundMessages"); put("total_count",page.messages.size)
+                    put("next_offset",page.nextOffset)
+                    put("messages",buildJsonArray { page.messages.forEach { add(it) } })
+                })
+            }
             "searchChatMessages" -> {
                 val chatId = json.getValue("chat_id").jsonPrimitive.long
                 val query = json["query"]?.jsonPrimitive?.content.orEmpty()
                 val cursor = json["from_message_id"]?.jsonPrimitive?.long ?: 0L
-                val page = chatSearchPages[Triple(chatId, query, cursor)] ?: ChatSearchFixturePage(emptyList(), 0)
-                val response = buildJsonObject {
-                    put("@type", "foundChatMessages")
-                    put("total_count", page.total)
-                    put("next_from_message_id", page.nextId)
-                    put("messages", buildJsonArray { page.messages.forEach { add(it) } })
+                val filter = json["filter"]?.jsonObject?.get("@type")?.jsonPrimitive?.content
+                if (filter == "searchMessagesFilterPinned") {
+                    val page = pinnedFixturePages.value[Triple(chatId, query, cursor)] ?: PinnedFixturePage(
+                        chatHistories[chatId].orEmpty().filter { it["is_pinned"]?.jsonPrimitive?.boolean == true &&
+                            (cursor == 0L || it.getValue("id").jsonPrimitive.long < cursor) &&
+                            (query.isBlank() || it.toString().contains(query, ignoreCase = true)) }.sortedByDescending { it.getValue("id").jsonPrimitive.long }, 0L)
+                    answer(buildJsonObject {
+                        put("@type", "foundChatMessages")
+                        put("total_count", page.rows.size)
+                        put("messages", buildJsonArray { page.rows.forEach { add(it) } })
+                        put("next_from_message_id", page.nextId)
+                    })
+                } else {
+                    val page = chatSearchPages[Triple(chatId, query, cursor)] ?: ChatSearchFixturePage(emptyList(), 0)
+                    val response = buildJsonObject {
+                        put("@type", "foundChatMessages")
+                        put("total_count", page.total)
+                        put("next_from_message_id", page.nextId)
+                        put("messages", buildJsonArray { page.messages.forEach { add(it) } })
+                    }
+                    if (deferNextChatSearch) {
+                        deferNextChatSearch = false
+                        deferredChatSearch = Pending(clientId, extra, json) to response
+                    } else answer(response)
                 }
-                if (deferNextChatSearch) {
-                    deferNextChatSearch = false
-                    deferredChatSearch = Pending(clientId, extra, json) to response
-                } else answer(response)
+            }
+            "getMessageProperties" -> {
+                val key = json.getValue("chat_id").jsonPrimitive.long to json.getValue("message_id").jsonPrimitive.long
+                val body = buildJsonObject { put("@type", "messageProperties"); put("can_be_pinned", key in pinPermissions.value) }
+                if (deferNextPinProperties) {
+                    deferNextPinProperties = false
+                    deferredPinProperties = Pending(clientId, extra, json) to body
+                } else answer(body)
+            }
+            "pinChatMessage", "unpinChatMessage" -> {
+                val chat = json.getValue("chat_id").jsonPrimitive.long
+                val id = json.getValue("message_id").jsonPrimitive.long
+                val key = chat to id
+                if (key !in pinPermissions.value) answer(error(403, "Pin not permitted")) else {
+                    emitPinned(chat, id, json.getValue("@type").jsonPrimitive.content == "pinChatMessage")
+                    answer(ok())
+                }
             }
             "getChatHistory" -> {
                 val chatId = json.getValue("chat_id").jsonPrimitive.long
@@ -833,7 +909,8 @@ internal class EngineTdFixture(
                 val offset = json["offset"]?.jsonPrimitive?.int ?: 0
                 val limit = json["limit"]?.jsonPrimitive?.int ?: 50
                 val all = chatHistories[chatId].orEmpty().sortedByDescending { it["id"]?.jsonPrimitive?.long ?: 0L }
-                val messages = if (offset < 0 && from > 0) {
+                val messages = if (offset < 0 && pinnedContextPages.value.containsKey(chatId to from)) pinnedContextPages.value.getValue(chatId to from)
+                else if (offset < 0 && from > 0) {
                     val anchor = all.indexOfFirst { (it["id"]?.jsonPrimitive?.long ?: 0L) <= from }
                     if (anchor < 0) emptyList() else all.drop((anchor + offset).coerceAtLeast(0)).take(limit)
                 } else all.filter { from == 0L || (it["id"]?.jsonPrimitive?.long ?: 0L) < from }.take(limit)
@@ -842,7 +919,10 @@ internal class EngineTdFixture(
                     put("total_count", messages.size)
                     put("messages", buildJsonArray { messages.forEach { add(it) } })
                 }
-                if (offset < 0 && deferNextContextHistory) {
+                if (offset < 0 && deferNextPinnedContext) {
+                    deferNextPinnedContext = false
+                    deferredPinnedContext = Pending(clientId, extra, json) to response
+                } else if (offset < 0 && deferNextContextHistory) {
                     deferNextContextHistory = false
                     deferredContextHistory = Pending(clientId, extra, json) to response
                 } else answer(response)

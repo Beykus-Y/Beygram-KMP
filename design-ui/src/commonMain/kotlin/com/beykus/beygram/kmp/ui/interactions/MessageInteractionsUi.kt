@@ -67,6 +67,7 @@ fun MessageContextMenuAnchor(
     canDelete: Boolean = true,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
+    onManagePin: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -99,6 +100,7 @@ fun MessageContextMenuAnchor(
             canEdit = canEdit,
             canForward = canForward,
             canDelete = canDelete,
+            onManagePin = onManagePin?.let { action -> { open = false; action() } },
             onAction = { action -> open = false; onAction(action) },
             onReaction = { emoji -> open = false; onReaction(emoji) },
         )
@@ -119,6 +121,7 @@ fun MessageContextMenu(
     canEdit: Boolean = false,
     canForward: Boolean = true,
     canDelete: Boolean = true,
+    onManagePin: (() -> Unit)? = null,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest, modifier = modifier) {
         if (quickReactions.isNotEmpty()) {
@@ -144,6 +147,7 @@ fun MessageContextMenu(
         if (canCopy) MenuAction("Копировать", onAction, UiMessageAction.Copy)
         if (canEdit) MenuAction("Изменить", onAction, UiMessageAction.Edit)
         if (canForward) MenuAction("Переслать", onAction, UiMessageAction.Forward)
+        if (onManagePin != null) DropdownMenuItem(text = { Text("Закрепление…") }, onClick = onManagePin, modifier = Modifier.testTag("messageManagePin"))
         if (canDelete) MenuAction("Удалить", onAction, UiMessageAction.Delete)
     }
 }

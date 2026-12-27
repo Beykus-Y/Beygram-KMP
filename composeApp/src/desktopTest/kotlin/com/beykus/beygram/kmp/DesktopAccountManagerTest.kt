@@ -93,6 +93,11 @@ class DesktopAccountManagerTest {
                 login(first.gateway, 99L)
                 val notificationOwner = first.gateway.notificationOwner.first { it != null }!!
                 assertTrue(first.gateway.notificationOwnerCurrent(notificationOwner))
+                native.chatHistories[42L] = mutableListOf(pinFixtureRow(20L,42L,"Retiring owner pin"))
+                native.pinPermissions.value = setOf(42L to 20L)
+                val oldPin = assertNotNull(first.gateway.openPinnedMessages(42L, first.gateway.pinnedOwnerRevision.value))
+                val oldPinTarget = assertNotNull(oldPin.inspect(20L))
+                assertEquals(listOf(20L), assertNotNull(oldPin.page()).rows.map { it.id })
                 val oldId = native.currentClientId
                 native.deferClose = true
                 val switching = async { manager.add(first.gateway) }
@@ -107,6 +112,13 @@ class DesktopAccountManagerTest {
                 assertFails { first.gateway.configure(123, "fixture-app-key") }
                 assertFails { first.gateway.logout() }
                 assertNull(first.gateway.verifiedDocumentOwner.value)
+                assertFalse(oldPin.isCurrent())
+                assertFails { oldPin.page() }
+                assertFails { oldPin.context(20L) }
+                assertFails { oldPin.inspect(20L) }
+                assertFails { oldPin.setPinned(oldPinTarget) }
+                assertNull(first.gateway.openPinnedMessages(42L, first.gateway.pinnedOwnerRevision.value))
+                oldPin.close()
                 assertNull(first.gateway.notificationOwner.value)
                 assertFalse(first.gateway.notificationSessionRetired.value,"Non-destructive switch does not invalidate retained session")
                 assertFalse(first.gateway.notificationOwnerCurrent(notificationOwner))
@@ -129,8 +141,15 @@ class DesktopAccountManagerTest {
                 native.chatTitles[42L] = "New account fixture"
                 assertEquals(listOf(42L), second.gateway.chats().map { it.id })
                 assertEquals(native.currentClientId, native.requestsOf("getChats").last()["@client_id"]!!.jsonPrimitive.int)
+                native.chatHistories[42L] = mutableListOf(pinFixtureRow(20L,42L,"New owner pin"))
+                val freshPin = assertNotNull(second.gateway.openPinnedMessages(42L,second.gateway.pinnedOwnerRevision.value))
+                try {
+                    assertEquals("New owner pin", assertNotNull(freshPin.page()).rows.single().preview)
+                    assertFalse(oldPin.isCurrent())
+                } finally { freshPin.close() }
                 val newCount = native.requests.size
                 assertFails { first.gateway.send(42L, "fixture stale after switch") }
+                assertFails { oldPin.setPinned(oldPinTarget) }
                 assertEquals(newCount, native.requests.size)
             } finally { manager.shutdown(); native.finish(); root.toFile().deleteRecursively() }
         }
