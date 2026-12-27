@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 data class UiVoiceState(val loading: Boolean = false, val playing: Boolean = false,
     val positionMs: Long = 0, val durationMs: Long = 0, val error: Boolean = false)
@@ -33,7 +32,8 @@ internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
     val controls = LocalChatVoiceControls.current ?: return false
     if (ref?.allowed != true || ref.message == null) return false
     if (duration != null && duration > 120) {
-        Text("Эта сборка воспроизводит голосовые сообщения до 2 минут.", style = MaterialTheme.typography.bodySmall)
+        Text("Эта сборка воспроизводит голосовые сообщения до 2 минут.",
+            color = workspacePalette.current.outgoingMuted, style = MaterialTheme.typography.bodySmall)
         return true
     }
     val p = workspacePalette.current
@@ -51,41 +51,39 @@ internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
         else -> 0L
     }
     val progress = if (totalMs > 0L) (state.positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 0f
-    Column(
-        modifier = Modifier.padding(top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.widthIn(min = 190.dp, max = 300.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(p.accent)
                     .clickable(role = Role.Button, onClickLabel = actionLabel) { controls.toggle(ref) }
                     .semantics { contentDescription = actionLabel }
                     .testTag("voiceNotePlayPause"),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.loading) {
-                    CircularProgressIndicator(Modifier.size(18.dp), color = p.onAccent, strokeWidth = 2.dp)
-                } else {
-                    DesktopGlyphIcon(
-                        glyph = if (state.playing) DesktopGlyph.Pause else DesktopGlyph.Play,
-                        tint = p.onAccent,
-                        modifier = Modifier.size(18.dp),
-                        strokeScale = 1.1f,
-                    )
+                Box(Modifier.size(40.dp).clip(CircleShape).background(p.accent),contentAlignment = Alignment.Center) {
+                    if (state.loading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = p.onAccent, strokeWidth = 2.dp)
+                    } else {
+                        DesktopGlyphIcon(
+                            glyph = if (state.playing) DesktopGlyph.Pause else DesktopGlyph.Play,
+                            tint = p.onAccent,
+                            modifier = Modifier.size(18.dp),
+                            strokeScale = 1.1f,
+                        )
+                    }
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 AudioWaveformStrip(
                     progress = progress,
                     activeColor = p.accent,
-                    restColor = p.muted.copy(alpha = 0.45f),
+                    restColor = p.outgoingMuted.copy(alpha = 0.60f),
                     seed = ref.file,
                     modifier = Modifier.fillMaxWidth().height(22.dp),
                 )
@@ -93,17 +91,15 @@ internal fun VoiceNoteActions(ref: UiMediaRef?, duration: Int?): Boolean {
                     Text(
                         text = voiceClock(state.positionMs) + " / " + voiceClock(state.durationMs),
                         modifier = Modifier.testTag("chatVoiceClock"),
-                        color = p.muted,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
+                        color = p.outgoingMuted,
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 } else if (duration != null && duration > 0) {
                     Text(
                         text = voiceClock(duration.toLong() * 1000L),
                         modifier = Modifier.testTag("chatVoiceDuration"),
-                        color = p.muted,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
+                        color = p.outgoingMuted,
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 }
             }

@@ -498,16 +498,26 @@ fun Modifier.workspaceSurface(
     }
 }
 
+/** Chat bubbles sit on the feed, not the workspace chrome. Keep a little
+ * translucency in Glass but let the fill, not a bright control rim, define each message.
+ */
+internal fun messageBubbleFill(fill: Color, geometry: WorkspaceGeometry): Color =
+    if (geometry.glass) fill.copy(alpha = maxOf(fill.alpha, 0.92f)) else fill
+
+internal fun messageBubbleRim(p: WorkspacePalette): Color =
+    p.rim.copy(alpha = if (p.feed.luminance() < 0.5f) 0.16f else 0.20f)
+
 @Composable
 fun Modifier.workspaceBubble(shape: Shape, fill: Color): Modifier {
     val p = workspacePalette.current
     val g = workspaceGeometry()
-    val base = this.clip(shape).background(fill, shape)
+    val base = this.clip(shape).background(messageBubbleFill(fill,g), shape)
     return if (g.glass) {
+        val rim = messageBubbleRim(p)
         base.border(
             1.dp,
             Brush.linearGradient(
-                listOf(p.rim, p.rim.copy(alpha = 0.35f), p.rim.copy(alpha = 0.7f)),
+                listOf(rim, rim.copy(alpha = rim.alpha * 0.5f), rim.copy(alpha = rim.alpha * 0.75f)),
             ),
             shape,
         )

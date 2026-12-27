@@ -139,9 +139,10 @@ class ComposerAndMediaUiTest {
         val fileRef = UiMediaRef(42, 2, UiMediaKind.Photo, 5_000, 120, 80, allowed = true)
         val loads = mutableListOf<Int>()
         val fullState = MutableStateFlow<UiMediaState>(UiMediaState.Cached(image))
+        val thumbState = MutableStateFlow<UiMediaState>(UiMediaState.Downloading(5,100))
         val loader = UiMediaLoader { ref ->
             loads += ref.file
-            if (ref == fileRef) fullState else flowOf(UiMediaState.Cached(image))
+            if (ref == fileRef) fullState else thumbState
         }
         setContent {
             CompositionLocalProvider(LocalChatMediaLoader provides loader) {
@@ -161,6 +162,9 @@ class ComposerAndMediaUiTest {
                 }
             }
         }
+        onNodeWithTag("photoPreviewPlaceholder").assertIsDisplayed()
+        val loadingBounds = onNodeWithTag("photoPreviewPlaceholder").fetchSemanticsNode().boundsInRoot
+        runOnIdle { thumbState.value = UiMediaState.Cached(image) }
         waitUntil(timeoutMillis = 3_000) {
             onAllNodesWithContentDescription("Фото").fetchSemanticsNodes().isNotEmpty()
         }
@@ -169,6 +173,8 @@ class ComposerAndMediaUiTest {
         onNodeWithText("View photo").assertDoesNotExist()
         onNodeWithText("Photo").assertDoesNotExist()
         val previewBounds = onNodeWithContentDescription("Фото").fetchSemanticsNode().boundsInRoot
+        assertTrue(kotlin.math.abs(loadingBounds.width-previewBounds.width) <= 1f)
+        assertTrue(kotlin.math.abs(loadingBounds.height-previewBounds.height) <= 1f)
         val captionBounds = onNodeWithText("Photo caption below").fetchSemanticsNode().boundsInRoot
         assertTrue(captionBounds.top >= previewBounds.bottom - 1f, "Caption must sit below the photo preview")
         runOnIdle {
@@ -263,6 +269,10 @@ class ComposerAndMediaUiTest {
         // Idle bubble: round Play control, waveform, duration from the message.
         onNodeWithContentDescription("Воспроизвести голосовое сообщение").assertIsDisplayed()
         onNodeWithTag("voiceNotePlayPause").assertIsDisplayed()
+        val transportBounds = onNodeWithTag("voiceNotePlayPause").fetchSemanticsNode().boundsInRoot
+        val density = onNodeWithTag("voiceNotePlayPause").fetchSemanticsNode().layoutInfo.density
+        assertTrue(transportBounds.width >= with(density) { 48.dp.toPx() } - 1f)
+        assertTrue(transportBounds.height >= with(density) { 48.dp.toPx() } - 1f)
         onNodeWithContentDescription("Аудиодорожка").assertIsDisplayed()
         onNodeWithText("0:05").assertIsDisplayed()
         onNodeWithText("Голосовое сообщение").assertDoesNotExist()

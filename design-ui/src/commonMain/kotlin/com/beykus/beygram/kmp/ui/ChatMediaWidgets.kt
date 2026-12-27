@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -104,14 +105,17 @@ internal fun AudioWaveformStrip(
     barCount: Int = 28,
 ) {
     Canvas(modifier.semantics { contentDescription = "Аудиодорожка" }) {
-        val count = barCount
-        val barWidth = (size.width / (count * 1.55f)).coerceAtLeast(2f)
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        // At narrow widths (split panes, accessibility text) fit fewer bars
+        // rather than drawing overlapping or negative gaps.
+        val count = minOf(barCount.coerceAtLeast(1), (size.width / 3.dp.toPx()).toInt().coerceAtLeast(1))
+        val barWidth = size.width / (count * 1.55f)
         val gap = if (count > 1) (size.width - count * barWidth) / (count - 1) else 0f
         val midY = size.height / 2f
         val played = progress.coerceIn(0f, 1f)
         for (i in 0 until count) {
             val pattern = 0.26f + 0.74f * abs(sin((i + seed) * 0.63f + seed * 0.17f)).toFloat()
-            val h = (size.height * pattern.coerceIn(0.18f, 1f)).coerceAtLeast(3f)
+            val h = (size.height * pattern.coerceIn(0.18f, 1f)).coerceAtLeast(2.dp.toPx()).coerceAtMost(size.height)
             val x = i * (barWidth + gap)
             val fraction = (i + 0.5f) / count
             drawRoundRect(
@@ -141,6 +145,8 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
     val p = workspacePalette.current
     val hasLoader = LocalChatMediaLoader.current != null
     val allowed = media.file?.allowed == true && hasLoader
+    val geometry = workspaceGeometry()
+    val thumbnailShape = RoundedCornerShape((geometry.bubbleRadius - 6.dp).coerceIn(4.dp,16.dp))
     val thumbState = mediaState(media.thumbnail, 1)
     // Without a thumbnail preview the full photo is fetched automatically so the bubble never
     // stays a bare "Photo / View photo" text placeholder.
@@ -159,13 +165,12 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
     val interactive = Modifier.then(
         if (allowed) Modifier.clickable(role = Role.Button, onClickLabel = "Открыть фото") { openOrReveal() } else Modifier,
     )
+    // Loading/error and decoded photo use exactly the same geometry. The
+    // timeline does not jump when a thumbnail arrives or is reloaded.
+    val frame = Modifier.widthIn(max = 260.dp).aspectRatio(ratio).clip(thumbnailShape)
     if (image != null) {
         Box(
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .widthIn(max = 260.dp)
-                .aspectRatio(ratio)
-                .clip(RoundedCornerShape(12.dp)),
+            modifier = frame,
             contentAlignment = Alignment.Center,
         ) {
             Image(
@@ -190,36 +195,35 @@ private fun PhotoBubble(media: UiChatMedia, onOpenViewer: () -> Unit) {
         }
         val failed = isFailure(thumbState) || isFailure(fullState)
         Box(
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .width(250.dp)
-                .height(150.dp)
-                .clip(RoundedCornerShape(12.dp))
+            modifier = frame
                 .background(p.soft)
+                .testTag("photoPreviewPlaceholder")
                 .then(if (allowed && revealed) interactive else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             Column(
+                modifier = Modifier.padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (!allowed) {
                     DesktopGlyphIcon(DesktopGlyph.Image, p.muted, Modifier.size(28.dp), strokeScale = 1f)
-                    Text("Фото недоступно", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Фото недоступно", color = p.outgoingMuted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                 } else if (failed) {
                     DesktopGlyphIcon(DesktopGlyph.Image, p.muted, Modifier.size(28.dp), strokeScale = 1f)
-                    Text("Не удалось загрузить фото", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    Text("Не удалось загрузить фото", color = p.outgoingMuted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                 } else {
                     CircularProgressIndicator(Modifier.size(22.dp), color = p.accent, strokeWidth = 2.dp)
                     val total = downloading?.total
                     if (downloading != null && total != null && total > 0) {
                         Text(
                             "Загрузка фото: ${(100 * downloading.downloaded.toDouble() / total).toInt().coerceIn(0, 100)}%",
-                            color = p.muted,
+                            color = p.outgoingMuted,
                             style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
                         )
                     } else {
-                        Text("Загрузка фото…", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Загрузка фото…", color = p.outgoingMuted, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -253,16 +257,13 @@ private fun AudioBubble(media: UiChatMedia) {
         is UiMediaState.Cached -> 1f
         else -> 0f
     }
+    val status = if (!available) "Недоступно здесь" else state?.let(::transferLabel)
     Column(
-        modifier = Modifier.widthIn(max = 300.dp).padding(top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.widthIn(max = 300.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(p.soft)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -270,12 +271,12 @@ private fun AudioBubble(media: UiChatMedia) {
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(if (available) p.accent else p.line),
+                    .background(if (available) p.accent else p.soft),
                 contentAlignment = Alignment.Center,
             ) {
                 DesktopGlyphIcon(
                     glyph = if (media.kind == UiMediaKind.Voice) DesktopGlyph.Mic else DesktopGlyph.Music,
-                    tint = if (available) p.onAccent else p.muted,
+                    tint = if (available) p.onAccent else p.outgoingMuted,
                     modifier = Modifier.size(18.dp),
                     strokeScale = 1f,
                 )
@@ -294,18 +295,18 @@ private fun AudioBubble(media: UiChatMedia) {
                 AudioWaveformStrip(
                     progress = progress,
                     activeColor = p.accent,
-                    restColor = p.muted.copy(alpha = 0.45f),
+                    restColor = p.outgoingMuted.copy(alpha = 0.60f),
                     seed = media.file?.file ?: 0,
                     modifier = Modifier.fillMaxWidth().height(18.dp),
                 )
                 if (duration != null) {
                     Text(
                         text = durationLabel(duration),
-                        color = p.muted,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
+                        color = p.outgoingMuted,
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 }
+                status?.let { Text(it, color = p.outgoingMuted, style = MaterialTheme.typography.bodySmall) }
             }
         }
         val play = LocalTelegramMusicAction.current
@@ -315,10 +316,7 @@ private fun AudioBubble(media: UiChatMedia) {
                 Text("Играть")
             }
         }
-        if (!available) {
-            Text("Недоступно здесь", color = p.muted, style = MaterialTheme.typography.bodySmall)
-        } else {
-            state?.let { Text(transferLabel(it), color = p.muted, style = MaterialTheme.typography.bodySmall) }
+        if (available) {
             when (state) {
                 null, UiMediaState.Failed -> TextButton(onClick = { version++; request = version }) {
                     Text(if (request == 0) "Скачать" else "Повторить загрузку")
@@ -337,24 +335,23 @@ private fun DocumentBubble(media: UiChatMedia) {
     var version by remember(media) { mutableStateOf(0) }
     val state = mediaState(media.file, request)
     val available = media.file?.allowed == true && LocalChatMediaLoader.current != null
+    val status = if (!available) "Недоступно здесь" else state?.let(::transferLabel)
+    val iconShape = RoundedCornerShape(workspaceGeometry().cardRadius.coerceIn(6.dp,12.dp))
     Column(
-        modifier = Modifier.widthIn(max = 300.dp).padding(top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.widthIn(max = 300.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(p.soft)
-                .padding(horizontal = 9.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Box(
-                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(p.selection),
+                modifier = Modifier.size(36.dp).clip(iconShape).background(if (available) p.selection else p.soft),
                 contentAlignment = Alignment.Center,
             ) {
-                DesktopGlyphIcon(DesktopGlyph.File, tint = p.accentInk, modifier = Modifier.size(19.dp), strokeScale = 1f)
+                DesktopGlyphIcon(DesktopGlyph.File, tint = if (available) p.accentInk else p.outgoingMuted,
+                    modifier = Modifier.size(19.dp), strokeScale = 1f)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -362,19 +359,17 @@ private fun DocumentBubble(media: UiChatMedia) {
                     color = p.text,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val bytes = media.file?.bytes
                 if (bytes != null && bytes > 0) {
-                    Text(formatFileSize(bytes), color = p.muted, fontSize = 11.sp, lineHeight = 13.sp)
+                    Text(formatFileSize(bytes), color = p.outgoingMuted, style = MaterialTheme.typography.labelSmall)
                 }
+                status?.let { Text(it, color = p.outgoingMuted, style = MaterialTheme.typography.bodySmall) }
             }
         }
-        if (!available) {
-            Text("Недоступно здесь", color = p.muted, style = MaterialTheme.typography.bodySmall)
-        } else {
-            state?.let { Text(transferLabel(it), color = p.muted, style = MaterialTheme.typography.bodySmall) }
+        if (available) {
             when (state) {
                 null, UiMediaState.Failed -> TextButton(onClick = { version++; request = version }) {
                     Text(if (request == 0) "Скачать" else "Повторить загрузку")

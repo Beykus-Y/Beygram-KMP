@@ -110,15 +110,21 @@ private fun AppearanceSettings(
         onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val compact = maxWidth < 360.dp || maxHeight < 600.dp
+            // Unlike the backdrop chrome, a blocking preferences sheet must
+            // never expose the text or controls underneath it (including auth).
             Column(
                 Modifier
+                    .padding(if (compact) 12.dp else 24.dp)
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
                     .heightIn(max = 720.dp)
-                    .workspaceSurface(shape, p.panel, outline = geometry.classic, elevated = geometry.glass),
+                    .workspaceSurface(shape, p.panel.copy(alpha = 1f), outline = geometry.classic, elevated = geometry.glass)
+                    .testTag("appearanceDialogSurface"),
             ) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 14.dp else 20.dp,
+                    vertical = if (compact) 10.dp else 16.dp)) {
                     Text("Оформление", color = p.text, style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(4.dp))
                     Text("Применяется только на этом устройстве.", color = p.muted, style = MaterialTheme.typography.bodyMedium)
@@ -128,19 +134,19 @@ private fun AppearanceSettings(
                     Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 4.dp else 10.dp),
                 ) {
-                    Text("Цветовая тема", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
+                    Text("Цветовая тема", Modifier.padding(horizontal = 8.dp, vertical = if (compact) 4.dp else 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
                     Column(Modifier.selectableGroup()) {
                         Choice("Как в системе", value.mode == BeyGramThemeMode.System, "appearanceChoiceSystem") { change(value.copy(mode = BeyGramThemeMode.System)) }
                         Choice("Светлая", value.mode == BeyGramThemeMode.Light, "appearanceChoiceLight") { change(value.copy(mode = BeyGramThemeMode.Light)) }
                         Choice("Тёмная", value.mode == BeyGramThemeMode.Dark, "appearanceChoiceDark") { change(value.copy(mode = BeyGramThemeMode.Dark)) }
                         Choice("AMOLED", value.mode == BeyGramThemeMode.Amoled, "appearanceChoiceAmoled") { change(value.copy(mode = BeyGramThemeMode.Amoled)) }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
                     if (!geometry.dividers) HorizontalDivider(color = p.line.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 8.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Стиль", Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                    Text("Стиль", Modifier.padding(horizontal = 8.dp, vertical = if (compact) 4.dp else 6.dp), color = p.text, style = MaterialTheme.typography.titleSmall)
                     Column(Modifier.selectableGroup()) {
                         Choice("Classic", value.style == BeyGramStyle.MaterialClassic, "appearanceStyleClassic") { change(value.copy(style = BeyGramStyle.MaterialClassic)) }
                         Choice("Material 3", value.style == BeyGramStyle.Material, "appearanceStyleMaterial") { change(value.copy(style = BeyGramStyle.Material)) }
@@ -156,7 +162,7 @@ private fun AppearanceSettings(
                     }
                 }
                 if (geometry.dividers) HorizontalDivider(color = p.line)
-                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 8.dp), contentAlignment = Alignment.CenterEnd) {
                     TextButton(onClick = dismiss, modifier = Modifier.testTag("appearanceDone")) { Text("Готово", color = p.accent) }
                 }
             }
