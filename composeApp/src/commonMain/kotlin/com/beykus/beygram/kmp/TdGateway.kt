@@ -509,6 +509,56 @@ class TdGateway internal constructor(
                 ref.allowed,ref.message,ref.revision,ref.musicProbe)
             return mediaAllowed(grant)
         }
+        override val librarySupported get() = supportsTelegramMusicFiles
+        override suspend fun openLibrarySearch(query: String, identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? =
+            identityLock.withLock {
+                val needle = query.trim()
+                if (needle.isBlank() || needle.length > TELEGRAM_LIBRARY_QUERY_LIMIT || !connectedNow()) return@withLock null
+                val authority = musicAuthorityNow()?.takeIf { it.identity == identity } ?: return@withLock null
+                val version = musicFactsRevision.value
+                fun current() = musicCurrent(authority) && musicFactsRevision.value == version && connectedNow()
+                val validity = combine(verifiedMusicAuthority, musicFactsRevision, connectionState) { _, _, _ -> current() }
+                OwnedTelegramMusicLibrarySearch(identity, needle, ::current, validity,
+                    fetch = { offset, wanted ->
+                        // Search exactly this account's private/global message index, not public chats/bots.
+                        val found = musicRequest(authority, { current() && wanted() }) { client ->
+                            client.send(SearchMessages(
+                                chatList = null, query = needle, offset = offset,
+                                limit = TELEGRAM_LIBRARY_PAGE_SIZE, filter = SearchMessagesFilterAudio,
+                                chatTypeFilter = null, minDate = 0, maxDate = 0,
+                            ))
+                        }
+                        found?.let { page ->
+                            // Treat search results only as candidate origins. Never display raw search
+                            // metadata, nor fetch/issue media from this response.
+                            TelegramMusicLibraryRawPage(
+                                page.messages.asSequence().take(TELEGRAM_LIBRARY_PAGE_SIZE).filterNotNull()
+                                    .filter { it.id > 0L && it.chatId != 0L && it.content is MessageAudio &&
+                                        it.sendingState == null && it.schedulingState == null && it.canEnterGhostArchive() }
+                                    .map { TelegramMusicOrigin(authority.owner,it.chatId,it.id) }.toList(),
+                                page.nextOffset,
+                            )
+                        }
+                    },
+                    validate = { origin, wanted ->
+                        when (val result = currentMusicAudio(authority, origin, issueRef = false,
+                            expectedFacts = version, stillWanted = { current() && wanted() })) {
+                            MusicAudioResult.Denied -> TelegramMusicLibraryValidation.Denied
+                            MusicAudioResult.Unavailable -> TelegramMusicLibraryValidation.Unavailable
+                            is MusicAudioResult.Found -> {
+                                val audio = result.audio.audio
+                                TelegramMusicLibraryValidation.Found(TelegramMusicLibraryMetadata(
+                                    fileId = result.audio.ref.fileId,
+                                    title = audio.title.ifBlank { audio.fileName.ifBlank { "Аудио" } }.take(256),
+                                    artist = audio.performer.orEmpty().take(256),
+                                    durationMs = audio.duration.takeIf { it > 0 }?.times(1_000L),
+                                ))
+                            }
+                        }
+                    },
+                )
+            }
+
         override suspend fun inspect(origin: TelegramMusicOrigin,identity: TelegramMusicIdentity): TelegramMusicLookup {
             val authority = identityLock.withLock {
                 musicAuthorityNow()?.takeIf { it.identity == identity && origin.valid && origin.owner == it.owner }
@@ -546,11 +596,15 @@ class TdGateway internal constructor(
     }
 
     /** Authoritative negative facts clear only the same verified owner's matching saved origin. */
-    private suspend fun currentMusicAudio(authority: MusicAuthority, origin: TelegramMusicOrigin): MusicAudioResult {
+    private suspend fun currentMusicAudio(
+        authority: MusicAuthority, origin: TelegramMusicOrigin,
+        issueRef: Boolean = true, expectedFacts: Long? = null,
+        stillWanted: () -> Boolean = { true },
+    ): MusicAudioResult {
         val unavailable = MusicAudioResult.Unavailable
         if (!musicCurrent(authority) || origin.owner != authority.owner) return unavailable
-        val version = musicFactsRevision.value
-        fun current() = musicCurrent(authority) && musicFactsRevision.value == version
+        val version = expectedFacts ?: musicFactsRevision.value
+        fun current() = musicCurrent(authority) && musicFactsRevision.value == version && stillWanted()
         suspend fun denied(): MusicAudioResult = identityLock.withLock {
             if (!current()) return@withLock unavailable
             recordMusicDenial(authority,origin.chat,origin.message)
@@ -580,6 +634,9 @@ class TdGateway internal constructor(
         if (!ref.canDownload || ref.kind != ChatMediaKind.Audio || ref.sizeBytes?.let { it > ref.byteLimit } == true) return denied()
         return identityLock.withLock {
             if (!fresh()) return@withLock unavailable
+            // Search is metadata-only. It shares all fresh identity/policy/size checks,
+            // but must neither issue a UI media grant nor change the allowed-chat ledger.
+            if (!issueRef) return@withLock MusicAudioResult.Found(MusicAudio(audio,ref,version))
             allowedChats.update { it+(origin.chat to true) }
             val issuedRef = issued(ref,authority.generation) ?: return@withLock unavailable
             if (!fresh() || !mediaAllowed(issuedRef)) unavailable

@@ -48,6 +48,8 @@ internal sealed interface TelegramMusicLookup {
 }
 internal interface TelegramMusicGateway {
     val supported: Boolean
+    val librarySupported: Boolean get() = false
+    suspend fun openLibrarySearch(query: String, identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? = null
     val identity: Flow<TelegramMusicIdentity?>
     val owner: Flow<Long?> get() = identity.map { it?.owner }.distinctUntilChanged()
     val denials: Flow<Set<TelegramMusicDenial>>
@@ -227,12 +229,25 @@ private data class ResumeWrite(
  * Actual workspace owner: an explicit user click resolves one audio message, while startup
  * revalidates saved message identities without preparing/downloading or playing anything.
  */
+internal enum class TelegramMusicLibraryPlayResult { Started, Denied, Unavailable }
+internal class TelegramMusicActions(
+    val playChat: (UiMediaRef) -> Unit,
+    val playLibrary: (TelegramMusicLibrarySearch, TelegramMusicLibraryRow, () -> Boolean, (TelegramMusicLibraryPlayResult) -> Unit) -> Unit,
+)
+
 @Composable
 internal fun rememberTelegramMusicAction(
     session: MusicSession,
     gateway: TelegramMusicGateway?,
     storageOverride: TelegramMusicStorage? = null,
-): ((UiMediaRef) -> Unit)? {
+): ((UiMediaRef) -> Unit)? = rememberTelegramMusicActions(session,gateway,storageOverride)?.playChat
+
+@Composable
+internal fun rememberTelegramMusicActions(
+    session: MusicSession,
+    gateway: TelegramMusicGateway?,
+    storageOverride: TelegramMusicStorage? = null,
+): TelegramMusicActions? {
     if (gateway == null || !gateway.supported || !session.available) return null
     val storage = storageOverride ?: rememberTelegramMusicStorage()
     val store = remember(storage) { storage?.let { TelegramMusicSessionStore(it) } }
@@ -294,24 +309,40 @@ internal fun rememberTelegramMusicAction(
     }
 
     val captured = identity ?: return null
-    return { ref ->
-        val account = captured.owner
-        val message = ref.message
-        if (gateway.validClick(captured,ref) && ref.kind == UiMediaKind.Audio && ref.allowed && message != null && message > 0L) {
-            val ticket = intent.updateAndGet { it+1 }
-            val generation = session.playbackGeneration
-            selecting?.cancel()
-            selecting = scope.launch {
-                val track = withTimeoutOrNull(12_000) {
-                    try { gateway.inspect(TelegramMusicOrigin(account,ref.chat,message),captured) }
-                    catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                }
-                if (track == TelegramMusicLookup.Denied && gateway.currentIdentity() == captured) store?.clearDenied(TelegramMusicDenial(captured,ref.chat,message)) { gateway.currentIdentity() == captured }
-                val playable = (track as? TelegramMusicLookup.Found)?.track
-                if (playable != null && playable.fileId == ref.file && playable.allowed() &&
-                    gateway.validClick(captured,ref) && ticket == intent.value &&
-                    session.playbackGeneration == generation) session.playQueue(listOf(playable.queueTrack()))
+    fun select(origin: TelegramMusicOrigin, fileId: Int, valid: () -> Boolean, completed: (TelegramMusicLibraryPlayResult) -> Unit) {
+        if (!valid()) { completed(TelegramMusicLibraryPlayResult.Unavailable); return }
+        val ticket = intent.updateAndGet { it+1 }
+        val generation = session.playbackGeneration
+        selecting?.cancel()
+        selecting = scope.launch {
+            val result = withTimeoutOrNull(12_000) {
+                try { gateway.inspect(origin,captured) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
+            if (result == TelegramMusicLookup.Denied && gateway.currentIdentity() == captured)
+                store?.clearDenied(TelegramMusicDenial(captured,origin.chat,origin.message)) { gateway.currentIdentity() == captured }
+            if (!valid() || ticket != intent.value || session.playbackGeneration != generation) {
+                completed(TelegramMusicLibraryPlayResult.Unavailable)
+                return@launch
+            }
+            val playable = (result as? TelegramMusicLookup.Found)?.track
+            if (playable != null && playable.origin == origin && playable.fileId == fileId && playable.allowed()) {
+                session.playQueue(listOf(playable.queueTrack()))
+                completed(TelegramMusicLibraryPlayResult.Started)
+            } else completed(if (result == TelegramMusicLookup.Denied) TelegramMusicLibraryPlayResult.Denied else TelegramMusicLibraryPlayResult.Unavailable)
         }
     }
+    return TelegramMusicActions(
+        playChat = { ref ->
+            val message = ref.message
+            if (gateway.validClick(captured,ref) && ref.kind == UiMediaKind.Audio && ref.allowed && message != null && message > 0L)
+                select(TelegramMusicOrigin(captured.owner,ref.chat,message),ref.file,{ gateway.validClick(captured,ref) },{})
+        },
+        playLibrary = { source,row,wanted,completed ->
+            select(row.origin,row.metadata.fileId,{
+                source.identity == captured && row.origin.owner == captured.owner && gateway.currentIdentity() == captured &&
+                    gateway.connectedNow() && source.validRow(row) && wanted()
+            },completed)
+        },
+    )
 }

@@ -976,7 +976,8 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val scope=rememberCoroutineScope()
     val arbiter=remember { ChatAudioArbiter() }
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
-    val playTelegramMusic = rememberTelegramMusicAction(s,telegramMusic)
+    val telegramActions = rememberTelegramMusicActions(s,telegramMusic)
+    val playTelegramMusic = telegramActions?.playChat
     // App-lifetime catalog transport: owned by the music workspace frame, not individual tabs,
     // so closing a catalog panel or leaving the music screen never kills its HTTP engine.
     val runtime = remember { MusicRuntime() }
@@ -984,6 +985,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     var music by remember(sessionKey) { mutableStateOf(false) }
     var playerSidePanelOpen by remember(sessionKey) { mutableStateOf(false) }
     var playerExpanded by remember(sessionKey) { mutableStateOf(false) }
+    val libraryBinding = telegramMusic?.takeIf { it.librarySupported }?.let { TelegramMusicLibraryBinding(it,telegramActions?.playLibrary, !playerExpanded) }
     var drawerOpen by remember(sessionKey) { mutableStateOf(false) }
     val nightToggle = LocalAppearanceNightToggle.current
     val darkTheme = p.background.luminance() < 0.5f
@@ -1117,7 +1119,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     val child = measurable.measure(constraints)
                     layout(child.width, child.height) { if (!playerExpanded) child.place(0, 0) }
                 }) {
-                    CompositionLocalProvider(LocalMusicRuntime provides runtime) {
+                    CompositionLocalProvider(LocalMusicRuntime provides runtime, LocalTelegramMusicLibrary provides libraryBinding) {
                         MusicLibraryScreen(
                             s,
                             onBack = { if (!playerExpanded) showMusic(false) },
