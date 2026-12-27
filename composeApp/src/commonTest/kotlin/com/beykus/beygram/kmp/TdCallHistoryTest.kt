@@ -150,7 +150,7 @@ class TdCallHistoryTest {
                     while (native.deferredGetMessage == null) delay(10)
                     val revision = gateway.callHistoryRevision.value
                     native.emitDelete(42, listOf(9))
-                    gateway.callHistoryRevision.first { it >= revision + 2 }
+                    gateway.callHistoryRevision.first { it > revision }
                     native.answerDeferredGetMessage()
                     delayed.await()
                     assertFalse(session.isCurrent())
@@ -186,6 +186,117 @@ class TdCallHistoryTest {
                     gateway.callHistoryOwner.first { it == 101L }
                     assertFalse(next.isCurrent())
                 } finally { next.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
+    @Test fun unrelatedTrafficAndPinChangesRetainRowsAndExactCursor(): Unit = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val first = callFixtureRow(8, 42)
+            val second = callFixtureRow(7, 43)
+            val native = EngineTdFixture().apply {
+                chatHistories[42] = mutableListOf(first)
+                chatHistories[43] = mutableListOf(second)
+                callSearchPages.value = mapOf(
+                    "" to EngineTdFixture.CallSearchFixturePage(listOf(first), "more"),
+                    "more" to EngineTdFixture.CallSearchFixturePage(listOf(second)),
+                )
+            }
+            val gateway = TdGateway("fixture-call-unrelated-receipts", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val session = open(gateway)
+                try {
+                    session.loadMore()
+                    assertEquals(listOf(8L), session.state.value.rows.map { it.messageId })
+                    val revision = gateway.callHistoryRevision.value
+                    native.deferNextGetMessage = true
+                    val nextPage = async { session.loadMore() }
+                    while (native.deferredGetMessage == null) delay(10)
+                    // The second page has installed its exact in-flight
+                    // candidate watch and is waiting for the fresh message.
+                    val unrelated = async(start = CoroutineStart.UNDISPATCHED) { gateway.changedChats.first { it == 88L } }
+                    native.emitContent(88, 8, "Unrelated synthetic text")
+                    unrelated.await()
+                    val deleted = async(start = CoroutineStart.UNDISPATCHED) { gateway.changedChats.first { it == 89L } }
+                    native.emitDelete(89, listOf(8))
+                    deleted.await()
+                    // Even a pin update with the call's numeric key is not a
+                    // change in the privacy or call metadata contract.
+                    val pins = assertNotNull(gateway.openPinnedMessages(42, gateway.pinnedOwnerRevision.value))
+                    try {
+                        val pinRevision = pins.revision.value
+                        native.emitPinned(42, 8, true)
+                        pins.revision.first { it >= pinRevision + 2 }
+                    } finally { pins.close() }
+                    assertEquals(revision, gateway.callHistoryRevision.value)
+                    assertTrue(session.isCurrent())
+                    assertEquals(listOf(8L), session.state.value.rows.map { it.messageId })
+                    native.answerDeferredGetMessage()
+                    nextPage.await()
+                    assertEquals(listOf(8L, 7L), session.state.value.rows.map { it.messageId })
+                    assertEquals(listOf("", "more"), native.requestsOf("searchCallMessages")
+                        .map { it.getValue("offset").jsonPrimitive.content })
+                    // Ready-to-Ready must hide even the same owner's stale
+                    // snapshot while its fresh GetMe is held.
+                    val probe = gateway.callHistoryProbe.value
+                    native.deferNextGetMe = true
+                    native.emitAuth("authorizationStateReady")
+                    gateway.callHistoryOwner.first { it == null }
+                    assertFalse(session.isCurrent())
+                    assertNull(gateway.openCallHistory(probe))
+                    while (native.deferredGetMe == null) delay(10)
+                    native.answerDeferredGetMe()
+                    gateway.callHistoryOwner.first { it == 99L }
+                    assertFalse(session.isCurrent())
+                } finally { session.close() }
+                val reopened = open(gateway)
+                try {
+                    reopened.loadMore()
+                    assertEquals(listOf(8L), reopened.state.value.rows.map { it.messageId })
+                    val revision = gateway.callHistoryRevision.value
+                    native.emitDelete(42, listOf(8))
+                    gateway.callHistoryRevision.first { it > revision }
+                    assertFalse(reopened.isCurrent())
+                } finally { reopened.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
+    @Test fun freshChatPrivacyFromAnotherGatewayReadRevokesOnlyMatchingCall(): Unit = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val row = callFixtureRow(8, 42)
+            val native = EngineTdFixture().apply {
+                chatIds += listOf(42L, 88L)
+                chatHistories[42] = mutableListOf(row)
+                callSearchPages.value = mapOf("" to EngineTdFixture.CallSearchFixturePage(listOf(row)))
+            }
+            val gateway = TdGateway("fixture-call-cross-chat-metadata", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val session = open(gateway)
+                try {
+                    session.loadMore()
+                    assertEquals(listOf(8L), session.state.value.rows.map { it.messageId })
+                    val revision = gateway.callHistoryRevision.value
+                    // No native update is emitted: actual GetChat reads are
+                    // the sole evidence of this privacy change.
+                    native.chatProtected += 88L
+                    gateway.chats()
+                    assertEquals(revision, gateway.callHistoryRevision.value)
+                    assertTrue(session.isCurrent())
+                    assertEquals(listOf(8L), session.state.value.rows.map { it.messageId })
+                    native.chatAutoDelete[42] = 60
+                    gateway.chats()
+                    assertTrue(gateway.callHistoryRevision.value > revision)
+                    assertFalse(session.isCurrent())
+                } finally { session.close() }
+                native.chatAutoDelete[42] = 0
+                val reopened = open(gateway)
+                try {
+                    reopened.loadMore()
+                    assertTrue(reopened.state.value.rows.isEmpty(), "Contradictory later metadata cannot revive denied chat")
+                } finally { reopened.close() }
             } finally { gateway.shutdown(); native.finish() }
         } }
     }

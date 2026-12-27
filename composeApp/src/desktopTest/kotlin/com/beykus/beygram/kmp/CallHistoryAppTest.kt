@@ -5,6 +5,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ui.AppearanceStore
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.*
@@ -58,6 +61,17 @@ class CallHistoryAppTest {
                 onAllNodesWithText("Synthetic second caller").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("Входящий · Пропущенный · звонок").assertIsDisplayed()
+            val stableRevision = gateway.callHistoryRevision.value
+            runBlocking {
+                val receipt = async(start = CoroutineStart.UNDISPATCHED) { gateway.changedChats.first { it == 88L } }
+                native.emitContent(88, 8, "Unrelated synthetic update")
+                withTimeout(3_000) { receipt.await() }
+            }
+            waitForIdle()
+            assertEquals(stableRevision, gateway.callHistoryRevision.value)
+            onNodeWithText("Synthetic caller").assertIsDisplayed()
+            onNodeWithText("Synthetic second caller").assertIsDisplayed()
+            onNodeWithTag("callHistoryRefresh").assertDoesNotExist()
             native.emitDelete(42, listOf(8))
             waitUntil(timeoutMillis = 8_000) { exists("callHistoryRefresh") && !exists("callHistoryRow") }
             onNodeWithText("Synthetic caller").assertDoesNotExist()
@@ -75,6 +89,44 @@ class CallHistoryAppTest {
                 try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
                 finally { native.finish() }
             }
+        }
+    }
+
+    @Test fun musicChatPrivacyRevokesCallHistoryButNotNonAudioDenial(): Unit = runBlocking {
+        withTimeout(15_000) {
+            val native = fixture()
+            val gateway = TdGateway("fixture-call-music-privacy", native, GhostModeController())
+            try {
+                gateway.start()
+                gateway.login.first { it == LoginStep.Ready }
+                val source = gateway.telegramMusicGateway
+                val identity = source.identity.first { it?.owner == 99L }!!
+                gateway.callHistoryOwner.first { it == 99L }
+                val session = assertNotNull(gateway.openCallHistory(gateway.callHistoryProbe.value))
+                try {
+                    session.loadMore()
+                    assertEquals(listOf(8L), session.state.value.rows.map { it.messageId })
+                    val revision = gateway.callHistoryRevision.value
+                    // Same MessageCall is intentionally not an audio track.
+                    // A row-specific media type denial is not call privacy.
+                    assertEquals(TelegramMusicLookup.Denied,
+                        source.inspect(TelegramMusicOrigin(99, 42, 8), identity))
+                    assertTrue(session.isCurrent())
+                    assertEquals(revision, gateway.callHistoryRevision.value)
+                    native.chatProtected += 88L
+                    assertEquals(TelegramMusicLookup.Denied,
+                        source.inspect(TelegramMusicOrigin(99, 88, 8), identity))
+                    assertTrue(session.isCurrent())
+                    assertEquals(revision, gateway.callHistoryRevision.value)
+                    // Fresh native GetChat, no protective update dispatched.
+                    native.chatProtected += 42L
+                    assertEquals(TelegramMusicLookup.Denied,
+                        source.inspect(TelegramMusicOrigin(99, 42, 8), identity))
+                    assertFalse(session.isCurrent())
+                    assertTrue(gateway.callHistoryRevision.value > revision)
+                    assertTrue(native.requestsOf("downloadFile").isEmpty())
+                } finally { session.close() }
+            } finally { gateway.shutdown(); native.finish() }
         }
     }
 

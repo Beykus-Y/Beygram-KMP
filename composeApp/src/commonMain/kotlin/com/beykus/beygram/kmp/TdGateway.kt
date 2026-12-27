@@ -165,6 +165,17 @@ class TdGateway internal constructor(
         val exhausted: Boolean = false,
     )
     private val callHistoryAuthority = MutableStateFlow<CallHistoryAuthority?>(null)
+    private class CallHistoryWatch(val source: TdClient, val owner: Long, val epoch: Long, val probe: Long, val generation: Long) {
+        // Accessed only under identityLock. In-flight candidate ids are
+        // installed before any fresh GetChat/GetMessage reads.
+        var published: Set<Pair<Long, Long>> = emptySet()
+        var inFlight: Set<Pair<Long, Long>> = emptySet()
+        fun affected(chat: Long, message: Long? = null) = affectedPublished(chat, message) ||
+            if (message == null) inFlight.any { it.first == chat } else (chat to message) in inFlight
+        fun affectedPublished(chat: Long, message: Long? = null) =
+            if (message == null) published.any { it.first == chat } else (chat to message) in published
+    }
+    private val activeCallWatch = MutableStateFlow<CallHistoryWatch?>(null)
     override val callHistoryRevision: StateFlow<Long> = callHistoryChanges.asStateFlow()
     private class PinWatch(val chat: Long, val client: TdClient, val owner: Long, val epoch: Long, val probe: Long, val generation: Long) {
         val version = MutableStateFlow(0L)
@@ -238,9 +249,9 @@ class TdGateway internal constructor(
         val all = chat == null || facts?.exhausted == true
         val gate = PinUpdateGate(receipt.source, if (all) null else chat)
         pendingPinUpdates.value = pendingPinUpdates.value + gate
-        // The global read-only call history shares the same pre-suspension
-        // privacy receipt barrier. No call row can survive this revision.
-        callHistoryChanges.update { it + 1L }
+        // Only a receipt that can change the active call metadata invalidates
+        // that view. Another chat's edits and pin changes must not clear it.
+        invalidateCallHistoryReceiptLocked(receipt, update, global = all)
         val watches = live.filter { all || it.chat == chat }
         watches.forEach { it.version.update { value -> value + 1L } }
         if (authority != null && facts != null) {
@@ -284,6 +295,8 @@ class TdGateway internal constructor(
                     }
                     pending.await().also {
                         if (!current() || (!mutation && !stable(version))) throw PinnedViewChanged()
+                        observeCallChatResponse(PinReceipt(client, owner, watch.epoch, watch.probe, generation), request, it)
+                        if (!current() || (!mutation && !stable(version))) throw PinnedViewChanged()
                     }
                 }
                 TdPinnedMessagesSession(chatId, watch.version, ::current, ::stable, ::dispatch,
@@ -305,30 +318,129 @@ class TdGateway internal constructor(
             if (!retry) return opened
         }
     }
+    /** Existing receipt facts protect call metadata without coupling the call
+     * list to unrelated pin mutations or other chat traffic. Caller holds identityLock. */
+    private fun invalidateCallHistoryReceiptLocked(receipt: PinReceipt, update: Update, global: Boolean) {
+        val watch = activeCallWatch.value ?: return
+        if (watch.source !== receipt.source || watch.source !== td ||
+            watch.owner != documentOwner.value || watch.epoch != receipt.epoch ||
+            watch.generation != receipt.generation || watch.probe != identityProbeVersion.value) return
+        val affected = global || when (update) {
+            is UpdateMessageContent -> watch.affected(update.chatId, update.messageId)
+            is UpdateMessageEdited -> watch.affected(update.chatId, update.messageId)
+            is UpdateMessageEphemeralContent -> watch.affected(update.chatId, update.messageId)
+            is UpdateDeleteMessages -> !update.fromCache && update.messageIds.any { watch.affected(update.chatId, it) }
+            is UpdateChatHasProtectedContent -> update.hasProtectedContent && watch.affected(update.chatId)
+            is UpdateChatMessageAutoDeleteTime -> update.messageAutoDeleteTime != 0 && watch.affected(update.chatId)
+            is UpdateNewChat -> !update.chat.canEnterGhostArchive() && watch.affected(update.chat.id)
+            is UpdateNewMessage -> isPrivacySensitivePinReceipt(update.message) &&
+                watch.affected(update.message.chatId, update.message.id)
+            else -> false
+        }
+        if (affected) retireCallWatchLocked(watch)
+    }
+
+    private fun retireCallWatchLocked(watch: CallHistoryWatch) {
+        if (activeCallWatch.compareAndSet(watch, null)) callHistoryChanges.update { it + 1L }
+    }
+
+    private fun callPrivacyReceipt(source: TdClient = td, generation: Long = mediaAccountRevision.value): PinReceipt =
+        PinReceipt(source, documentOwner.value, _authEpoch.value, identityProbeVersion.value, generation)
+
+    private fun callPrivacyCurrent(receipt: PinReceipt): Boolean =
+        receipt.owner != null && receipt.owner > 0L && receipt.owner == documentOwner.value &&
+            !shuttingDown && !retiringAccount && receipt.source === td &&
+            receipt.epoch == _authEpoch.value && receipt.probe == identityProbeVersion.value &&
+            currentMediaAccount(receipt.generation) && _authorizationState.value is AuthorizationStateReady &&
+            receipt.source.authorizationState.value is AuthorizationStateReady
+
+    private fun callFacts(receipt: PinReceipt): CallHistoryAuthority? = callHistoryAuthority.value?.takeIf {
+        it.client === receipt.source && it.owner == receipt.owner && it.epoch == receipt.epoch &&
+            it.generation == receipt.generation
+    }
+
+    /** Positive owner/probe and chat-wide native privacy observations only.
+     * A non-audio message, media sizing error or transient RPC failure is not
+     * a privacy denial. This is the same lock as the receipt and view commit. */
+    private fun recordCallDenialLocked(receipt: PinReceipt, chat: Long, message: Long? = null,
+        fromWatch: CallHistoryWatch? = null) {
+        if (!callPrivacyCurrent(receipt) || chat == 0L) return
+        val owner = receipt.owner ?: return
+        val facts = callFacts(receipt) ?: CallHistoryAuthority(receipt.source, owner, receipt.epoch, receipt.generation)
+        if (facts.exhausted) return
+        val chats = if (message == null) facts.deniedChats + chat else facts.deniedChats
+        val rows = if (message == null) facts.deniedRows else facts.deniedRows + (chat to message)
+        val exhausted = chats.size + rows.size > 10_000
+        callHistoryAuthority.value = if (exhausted)
+            CallHistoryAuthority(receipt.source, owner, receipt.epoch, receipt.generation, exhausted = true)
+            else facts.copy(deniedChats = chats, deniedRows = rows)
+        val watch = activeCallWatch.value ?: return
+        if (watch.source === receipt.source && watch.owner == owner && watch.epoch == receipt.epoch &&
+            watch.probe == receipt.probe && watch.generation == receipt.generation &&
+            (exhausted || if (watch === fromWatch) watch.affectedPublished(chat, message)
+                else watch.affected(chat, message))) {
+            retireCallWatchLocked(watch)
+        }
+    }
+
+    /** The caller already proved this exact GetChat belongs to the receipt. */
+    private fun observeCallChatLocked(receipt: PinReceipt, chat: Chat) {
+        if (!chat.canEnterGhostArchive()) recordCallDenialLocked(receipt, chat.id)
+    }
+
+    /** Existing GetChat observations can discover protected/TTL metadata
+     * before UpdateChatHasProtectedContent arrives. Capture the exact native
+     * source/probe at dispatch, and record only the matching result/404.
+     * This helper adds no RPC and does not change legacy media permissions. */
+    private suspend fun callObservedChat(client: TdClient, chatId: Long,
+        generation: Long = mediaAccountRevision.value): Chat = supervisorScope {
+        val (receipt, pending) = identityLock.withLock {
+            callPrivacyReceipt(client, generation) to async(start = CoroutineStart.UNDISPATCHED) {
+                client.send(GetChat(chatId = chatId))
+            }
+        }
+        try {
+            pending.await().also { chat ->
+                if (chat.id == chatId && !chat.canEnterGhostArchive())
+                    identityLock.withLock { observeCallChatLocked(receipt, chat) }
+            }
+        } catch (e: TdException) {
+            if (e.code == 404) identityLock.withLock { recordCallDenialLocked(receipt, chatId) }
+            throw e
+        }
+    }
+
+    /** Authenticated generic request paths already capture and verify a source.
+     * Record only the privacy-bearing GetChat response, not other media denials. */
+    private suspend fun observeCallChatResponse(receipt: PinReceipt,
+        request: TdFunction<out TdObject>, response: TdObject) {
+        if (response !is Chat || response.canEnterGhostArchive()) return
+        val matching = when (request) {
+            is GetChat -> response.id == request.chatId
+            is CreatePrivateChat -> response.id != 0L && (response.type as? ChatTypePrivate)?.userId == request.userId
+            else -> false
+        }
+        if (matching) identityLock.withLock { observeCallChatLocked(receipt, response) }
+    }
+
     override suspend fun openCallHistory(ownerProbe: Long): CallHistorySession? = identityLock.withLock {
-        val owner = documentOwner.value ?: return@withLock null
-        val client = td
-        val epoch = _authEpoch.value
-        val generation = mediaAccountRevision.value
-        fun identityCurrent(): Boolean = !shuttingDown && !retiringAccount && client === td &&
-            owner > 0L && owner == documentOwner.value && epoch == _authEpoch.value &&
-            ownerProbe == identityProbeVersion.value && identityVerified.value &&
-            currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady &&
-            client.authorizationState.value is AuthorizationStateReady &&
-            pendingPinUpdates.value.none { it.client === client } &&
-            pinAuthority.value?.let { it.source === client && it.owner == owner && it.epoch == epoch && !it.facts.exhausted } == true
-        if (!identityCurrent()) return@withLock null
-        fun exactAuthority(facts: CallHistoryAuthority) = facts.client === client && facts.owner == owner &&
-            facts.epoch == epoch && facts.generation == generation
-        val prior = callHistoryAuthority.value?.takeIf(::exactAuthority)
+        val receipt = callPrivacyReceipt()
+        val owner = receipt.owner ?: return@withLock null
+        val client = receipt.source
+        if (ownerProbe != receipt.probe || !callPrivacyCurrent(receipt) ||
+            pendingPinFor(client, 0L) ||
+            pinAuthority.value?.let { it.source === client && it.owner == owner && it.epoch == receipt.epoch && !it.facts.exhausted } != true)
+            return@withLock null
+        val prior = callFacts(receipt)
         if (prior?.exhausted == true) return@withLock null
-        callHistoryAuthority.value = prior ?: CallHistoryAuthority(client, owner, epoch, generation)
-        // One active snapshot. A replacement page host retires the previous
-        // view; same-owner Ready holds preserve only its negative facts.
+        callHistoryAuthority.value = prior ?: CallHistoryAuthority(client, owner, receipt.epoch, receipt.generation)
+        val watch = CallHistoryWatch(client, owner, receipt.epoch, receipt.probe, receipt.generation)
+        activeCallWatch.value = watch
         val receiptVersion = callHistoryChanges.updateAndGet { it + 1L }
-        fun factsNow() = callHistoryAuthority.value?.takeIf(::exactAuthority)
-        fun current(): Boolean = identityCurrent() && callHistoryChanges.value == receiptVersion &&
-            factsNow()?.exhausted == false
+        fun current(): Boolean = activeCallWatch.value === watch && callPrivacyCurrent(receipt) &&
+            callHistoryChanges.value == receiptVersion && callFacts(receipt)?.exhausted == false &&
+            pinAuthority.value?.let { it.source === client && it.owner == owner && it.epoch == receipt.epoch && !it.facts.exhausted } == true
+
         TdCallHistorySession(::current,
             dispatch = { request, wanted -> coroutineScope {
                 val pending = identityLock.withLock {
@@ -337,35 +449,46 @@ class TdGateway internal constructor(
                 }
                 pending.await().also { if (!current() || !wanted()) throw CallHistoryChanged() }
             } },
+            trackCandidates = { candidates, wanted ->
+                val candidateChats = candidates.map { it.first }.toSet()
+                fun blocked(gates: Set<PinUpdateGate>) = gates.any {
+                    it.client === client && (it.chat == null || it.chat in candidateChats)
+                }
+                while (true) {
+                    if (!current() || !wanted()) throw CallHistoryChanged()
+                    pendingPinUpdates.first { !blocked(it) || !current() || !wanted() }
+                    val installed = identityLock.withLock {
+                        if (!current() || !wanted()) throw CallHistoryChanged()
+                        if (blocked(pendingPinUpdates.value)) false
+                        else { watch.inFlight = candidates; true }
+                    }
+                    if (installed) break
+                }
+            },
             chatAllowed = { chat -> archiveLock.withLock {
                 current() && pinAuthority.value?.facts?.allowsChat(chat.id) == true &&
-                    factsNow()?.let { chat.id !in it.deniedChats } == true &&
+                    callFacts(receipt)?.let { chat.id !in it.deniedChats } == true &&
                     chat.id !in archiveProtectedChats && chat.id !in archiveAutoDeleteChats &&
-                    chat.id !in revokedMediaChats.value && allowedChats.value[chat.id] != false
+                    chat.id !in revokedMediaChats.value
             } },
             rowAllowed = { message, floor -> current() &&
-                pinAuthority.value?.facts?.allowsRow(message) == true &&
-                factsNow()?.let { message.chatId !in it.deniedChats &&
+                pinAuthority.value?.facts?.allowsPrivacyRow(message) == true &&
+                callFacts(receipt)?.let { message.chatId !in it.deniedChats &&
                     (message.chatId to message.id) !in it.deniedRows } == true &&
                 !isDeletedMessage(message.chatId, message.id) &&
                 messageRevisionOf(message.chatId, message.id) <= floor },
             recordDenial = { chat, message -> identityLock.withLock {
                 if (!current()) throw CallHistoryChanged()
-                val facts = factsNow()?.takeUnless { it.exhausted } ?: throw CallHistoryChanged()
-                val chats = if (message == null) facts.deniedChats + chat else facts.deniedChats
-                val rows = if (message == null) facts.deniedRows else facts.deniedRows + (chat to message)
-                val exhausted = chats.size + rows.size > 10_000
-                callHistoryAuthority.value = if (exhausted)
-                    CallHistoryAuthority(client, owner, epoch, generation, exhausted = true)
-                    else facts.copy(deniedChats = chats, deniedRows = rows)
-                if (exhausted) callHistoryChanges.update { it + 1L }
+                recordCallDenialLocked(receipt, chat, message, fromWatch = watch)
                 if (!current()) throw CallHistoryChanged()
             } },
             mediaRevision = { mediaRevision.value },
             commit = { render -> identityLock.withLock {
                 if (!current()) throw CallHistoryChanged()
-                render()
+                watch.published = render()
+                watch.inFlight = emptySet()
             } },
+            onClose = { activeCallWatch.compareAndSet(watch, null) },
         )
     }
 
@@ -448,13 +571,15 @@ class TdGateway internal constructor(
         scope = lifetime,
         accessProvider = { captureFolderAccess(td, identityProbeVersion.value) },
     )
-    private fun searchController(generation: Long) = TdGlobalSearchController({ td }, { chat ->
-        if (currentMediaAccount(generation)) rememberChat(chat)
-    }) { chat ->
-        if (currentMediaAccount(generation))
-            issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
-        else null
-    }
+    private fun searchController(generation: Long) = TdGlobalSearchController(
+        tdProvider = { td },
+        onChatLoaded = { chat -> if (currentMediaAccount(generation)) rememberChat(chat) },
+        issueAvatar = { chat ->
+            if (currentMediaAccount(generation)) issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
+            else null
+        },
+        loadChat = { client, id -> callObservedChat(client, id, generation) },
+    )
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
         databaseDirectory = databaseDirectory,
         tdProvider = { td },
@@ -463,6 +588,7 @@ class TdGateway internal constructor(
         onThumbnailIssued = { ref -> issued(ref?.copy(revision = effectiveRevision(ref.chatId, ref.messageId))) },
         fileLocks = mediaFileLocks,
         accessGate = identityVerified,
+        loadChat = { client, id -> callObservedChat(client, id) },
     )
     @Volatile private var voiceNoteSender = TdVoiceNoteSender(td)
 
@@ -473,7 +599,9 @@ class TdGateway internal constructor(
     fun messageInteractions(): com.beykus.beygram.kmp.interactions.MessageInteractionsGateway {
         val current = td
         interactionsCache?.let { if (it.first === current) return it.second }
-        val created = com.beykus.beygram.kmp.interactions.TdMessageInteractions(current)
+        val created = com.beykus.beygram.kmp.interactions.TdMessageInteractions(current) { id ->
+            callObservedChat(current, id)
+        }
         interactionsCache = current to created
         return created
     }
@@ -493,7 +621,6 @@ class TdGateway internal constructor(
             allowedChats.update { it + (chat.id to true) }
         } else {
             allowedChats.update { it + (chat.id to false) }
-            callHistoryChanges.update { it + 1L }
             val rev = mediaRevision.updateAndGet { it + 1 }
             chatMediaRevisions.update { it + (chat.id to rev) }
             issuedMedia.update { refs -> refs.filterNot { it.chatId == chat.id }.toSet() }
@@ -502,9 +629,11 @@ class TdGateway internal constructor(
     }
 
     @Volatile private var notificationsController = createNotificationsController(td)
-    private fun createNotificationsController(client: TdClient) = TdNotificationsController(client, lifetime, ::rememberChat) {
-        issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
-    }
+    private fun createNotificationsController(client: TdClient) = TdNotificationsController(
+        td = client, scope = lifetime, onChatLoaded = ::rememberChat,
+        issueAvatar = { issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null))) },
+        loadChat = { source, id -> callObservedChat(source, id) },
+    )
 
     internal val triggerWords by lazy {
         TriggerWordsSession(platformTriggerDisk(databaseDirectory),{ triggerIdentityNow(td) },{ nowMillis()/1000L })
@@ -520,6 +649,10 @@ class TdGateway internal constructor(
                     if (triggerIdentityNow(native.client) == owner && mediaAccountRevision.value == native.generation)
                         commit()
                 }
+            },
+            { native, owner, chat ->
+                // TdTriggerWords invokes this only in its exact authority commit.
+                observeCallChatLocked(PinReceipt(native.client, owner.account, owner.epoch, owner.probe, native.generation), chat)
             })
 
     }
@@ -571,7 +704,6 @@ class TdGateway internal constructor(
 
     private suspend fun denyMediaChat(chat: Long) {
         allowedChats.update { it + (chat to false) }
-        callHistoryChanges.update { it + 1L }
         val rev = mediaRevision.updateAndGet { it + 1 }
         chatMediaRevisions.update { it + (chat to rev) }
         issuedMedia.update { refs -> refs.filterNot { it.chatId == chat }.toSet() }
@@ -628,7 +760,7 @@ class TdGateway internal constructor(
 
     private suspend fun loadMediaChat(chat: Long, generation: Long = mediaAccountRevision.value): Chat? {
         if (!currentMediaAccount(generation)) return null
-        val native = try { td.send(GetChat(chatId = chat)) }
+        val native = try { callObservedChat(td, chat, generation) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) {
             if (currentMediaAccount(generation)) denyMediaChat(chat)
@@ -841,6 +973,8 @@ class TdGateway internal constructor(
         suspend fun denied(chatWide: Boolean = false): MusicAudioResult = identityLock.withLock {
             if (!current()) return@withLock unavailable
             recordMusicDenial(authority,origin.chat,if (chatWide) null else origin.message)
+            if (chatWide) recordCallDenialLocked(PinReceipt(authority.client, authority.owner,
+                authority.identity.epoch, authority.identity.probe, authority.generation), origin.chat)
             musicGrants.update { grants -> grants.filterNot {
                 it.authority === authority && it.origin.chat == origin.chat && (chatWide || it.origin == origin)
             }.toSet() }
@@ -1034,15 +1168,9 @@ class TdGateway internal constructor(
         val pinReceipt = PinReceipt(source, documentOwner.value, _authEpoch.value, identityProbeVersion.value, receivedGeneration)
         val pinScope = pinAffectedScope(update)
         var pinnedUpdate: PinUpdate? = null
-        val newCall = update is UpdateNewMessage && update.message.content is MessageCall
         try {
-        val receivedTriggerMetadata = if (observeTrigger || pinScope != null || newCall) identityLock.withLock {
+        val receivedTriggerMetadata = if (observeTrigger || pinScope != null) identityLock.withLock {
             if (pinScope != null) pinnedUpdate = beginPinnedUpdateLocked(pinReceipt, update, pinScope)
-            else if (newCall && sameMediaSource() && !retiringAccount &&
-                pinReceipt.epoch == _authEpoch.value && pinReceipt.probe == identityProbeVersion.value &&
-                pinReceipt.owner != null && pinReceipt.owner == documentOwner.value) {
-                callHistoryChanges.update { it + 1L }
-            }
             if (!observeTrigger) return@withLock null
             // No network or disk call in this receipt transaction. Drop a retired
             // collector/probe rather than poisoning the current account's ledger.
@@ -1230,7 +1358,6 @@ class TdGateway internal constructor(
             pinnedUpdate?.let { changed -> withContext(NonCancellable) {
                 identityLock.withLock {
                     pendingPinUpdates.value = pendingPinUpdates.value - changed.gate
-                    if (changed.gate.client === td) callHistoryChanges.update { it + 1L }
                     changed.watches.forEach { watch -> watch.version.update { it + 1L } }
                 }
             } }
@@ -1370,6 +1497,7 @@ class TdGateway internal constructor(
         try {
             // Keep the authority floor monotonic even when native numeric ids are reused.
             mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
+            activeCallWatch.value = null
             callHistoryAuthority.value = null
             musicFactsRevision.update { it+1L }
             musicGrants.value = emptySet()
@@ -1845,6 +1973,7 @@ class TdGateway internal constructor(
         val ownerClient = td
         val ownerEpoch = _authEpoch.value
         val ownerProbe = identityProbeVersion.value
+        val privacyReceipt = callPrivacyReceipt(ownerClient)
         fun current(): Boolean = !shuttingDown && ownerClient === td &&
             ownerEpoch == _authEpoch.value && ownerProbe == identityProbeVersion.value &&
             identityVerified.value && !mediaResetting.value && _authorizationState.value is AuthorizationStateReady
@@ -1856,7 +1985,11 @@ class TdGateway internal constructor(
                     if (!current()) throw ContactOwnerChanged()
                     async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
                 }
-                pending.await().also { if (!current()) throw ContactOwnerChanged() }
+                pending.await().also {
+                    if (!current()) throw ContactOwnerChanged()
+                    observeCallChatResponse(privacyReceipt, request, it)
+                    if (!current()) throw ContactOwnerChanged()
+                }
             }
         }
     }
@@ -1886,7 +2019,11 @@ class TdGateway internal constructor(
                 onDispatch()
                 async(start = CoroutineStart.UNDISPATCHED) { source.send(request) }
             }
-            pending.await().also { check(current()) { "Draft owner changed" } }
+            pending.await().also {
+                check(current()) { "Draft owner changed" }
+                observeCallChatResponse(PinReceipt(source, ownerId, epoch, probe, generation), request, it)
+                check(current()) { "Draft owner changed" }
+            }
         }
         return DraftAccess(DraftOwner(ownerId, epoch), probe, ::current,
             commit = { mutation ->
@@ -2214,6 +2351,7 @@ class TdGateway internal constructor(
         val ownerEpoch = _authEpoch.value
         val generation = mediaAccountRevision.value
         val owner = if (confirmedOwnerRequired) documentOwner.value ?: return null else null
+        val privacyReceipt = PinReceipt(ownerClient, documentOwner.value, ownerEpoch, ownerRevision, generation)
         fun current(): Boolean = !shuttingDown && ownerClient === td &&
             ownerEpoch == _authEpoch.value && ownerRevision == identityProbeVersion.value &&
             currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady &&
@@ -2224,7 +2362,11 @@ class TdGateway internal constructor(
                 if (!current()) throw ArchiveOwnerChanged()
                 async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
             }
-            pending.await().also { if (!current()) throw ArchiveOwnerChanged() }
+            pending.await().also {
+                if (!current()) throw ArchiveOwnerChanged()
+                observeCallChatResponse(privacyReceipt, request, it)
+                if (!current()) throw ArchiveOwnerChanged()
+            }
         }
         return ArchiveAccess(::current, ::dispatch, acceptChat = { chat ->
             identityLock.withLock {
@@ -2267,6 +2409,7 @@ class TdGateway internal constructor(
         val ownerEpoch = _authEpoch.value
         val ownerProbe = identityProbeVersion.value
         val generation = mediaAccountRevision.value
+        val privacyReceipt = PinReceipt(ownerClient, documentOwner.value, ownerEpoch, ownerProbe, generation)
         fun current(): Boolean = !shuttingDown && ownerClient === td &&
             ownerEpoch == _authEpoch.value && ownerProbe == identityProbeVersion.value &&
             currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady
@@ -2275,7 +2418,11 @@ class TdGateway internal constructor(
                 if (!current()) throw ChatSearchOwnerChanged()
                 async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
             }
-            pending.await().also { if (!current()) throw ChatSearchOwnerChanged() }
+            pending.await().also {
+                if (!current()) throw ChatSearchOwnerChanged()
+                observeCallChatResponse(privacyReceipt, request, it)
+                if (!current()) throw ChatSearchOwnerChanged()
+            }
         }
         val historical = HistoricalReadAccess(generation, ::current, ::dispatch)
         TdChatSearchSession(chatId, ownerProbe, ::current, ::dispatch,
@@ -2351,6 +2498,7 @@ class TdGateway internal constructor(
             selfAvatarRef = { file ->
                 if (currentMediaAccount(generation)) selfAvatarRef(file, generation) else null
             },
+            loadChat = { client, id -> callObservedChat(client, id, generation) },
         )
         if (!currentMediaAccount(generation)) return created
         profilesCache.compareAndSet(null, created)
@@ -2494,6 +2642,7 @@ class TdGateway internal constructor(
                 }
             retiringAccount = true
             shuttingDown = true
+            activeCallWatch.value = null
             callHistoryAuthority.value = null
             _notificationOwner.value = null
             if (logout) _notificationSessionRetired.value = true
@@ -2526,6 +2675,7 @@ class TdGateway internal constructor(
     override suspend fun shutdown() {
         identityLock.withLock {
             shuttingDown = true
+            activeCallWatch.value = null
             callHistoryAuthority.value = null
             callHistoryChanges.update { it + 1L }
             _notificationOwner.value = null
@@ -2543,6 +2693,7 @@ class TdGateway internal constructor(
 
     override fun close() {
         shuttingDown = true
+        activeCallWatch.value = null
         callHistoryAuthority.value = null
         callHistoryChanges.update { it + 1L }
         _notificationOwner.value = null

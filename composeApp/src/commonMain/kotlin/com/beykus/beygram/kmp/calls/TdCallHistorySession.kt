@@ -33,11 +33,13 @@ internal fun CallDiscardReason?.callHistoryStatus(duration: Int, outgoing: Boole
 internal class TdCallHistorySession(
     private val current: () -> Boolean,
     private val dispatch: suspend (TdFunction<out TdObject>, () -> Boolean) -> TdObject,
+    private val trackCandidates: suspend (Set<Pair<Long, Long>>, () -> Boolean) -> Unit,
     private val chatAllowed: suspend (Chat) -> Boolean,
     private val rowAllowed: (Message, Long) -> Boolean,
     private val recordDenial: suspend (Long, Long?) -> Unit,
     private val mediaRevision: () -> Long,
-    private val commit: suspend (() -> Unit) -> Unit,
+    private val commit: suspend (() -> Set<Pair<Long, Long>>) -> Unit,
+    private val onClose: () -> Unit,
 ) : CallHistorySession {
     private val closed = MutableStateFlow(false)
     private val lock = Mutex()
@@ -48,11 +50,18 @@ internal class TdCallHistorySession(
     private val deniedChats = mutableSetOf<Long>()
     private val deniedRows = mutableSetOf<Pair<Long, Long>>()
     override fun isCurrent() = !closed.value && current()
-    override fun close() { closed.value = true; _state.value = CallHistoryState() }
+    override fun close() {
+        if (closed.compareAndSet(false, true)) onClose()
+        _state.value = CallHistoryState()
+    }
 
     private suspend fun publish(action: () -> Unit) {
         coroutineContext.ensureActive()
-        commit { if (isCurrent()) action() else throw CallHistoryChanged() }
+        commit {
+            if (!isCurrent()) throw CallHistoryChanged()
+            action()
+            _state.value.rows.map { it.chatId to it.messageId }.toSet()
+        }
     }
 
     private suspend fun <T : TdObject> request(function: TdFunction<T>): T {
@@ -81,9 +90,14 @@ internal class TdCallHistorySession(
             val found = request(SearchCallMessages(offset, CALL_PAGE_SIZE, false))
             // A search response is only a set of candidate ids. It may be
             // stale or contain another content type. Never publish its metadata.
-            val candidates = found.messages.asSequence().take(CALL_PAGE_SIZE).filterNotNull()
-                .filter { it.id > 0 && it.chatId != 0L && it.content is MessageCall }
-                .groupBy { it.chatId to it.id }.values.mapNotNull { copies ->
+            val rawCandidates = found.messages.asSequence().take(CALL_PAGE_SIZE).filterNotNull()
+                .filter { it.id > 0 && it.chatId != 0L && it.content is MessageCall }.toList()
+            // Install the exact candidate watch under the native receipt lock
+            // before any GetChat/GetMessage or publication. A receipt before
+            // registration is covered by the shared sticky privacy facts.
+            trackCandidates(rawCandidates.filter { it.canEnterCallHistory() }
+                .map { it.chatId to it.id }.toSet(), ::isCurrent)
+            val candidates = rawCandidates.groupBy { it.chatId to it.id }.values.mapNotNull { copies ->
                     if (copies.any { !it.canEnterCallHistory() || !rowAllowed(it, floor) }) {
                         denyRow(copies.first().chatId to copies.first().id)
                         null
@@ -138,7 +152,7 @@ internal class TdCallHistorySession(
             if (malformed) error("Некорректный курсор истории")
             publish {
                 // Commit against the same owner/probe/receipt version. Any
-                // privacy update while fetching makes this entire page stale.
+                // matching privacy update while fetching makes this page stale.
                 usedOffsets += offset
                 next = continuation
                 val limit = usedOffsets.size >= MAX_CALL_PAGES && next.isNotEmpty()
@@ -151,6 +165,8 @@ internal class TdCallHistorySession(
                 )
             }
         } catch (e: CancellationException) {
+            // Cancelled host no longer has a publishable in-flight page.
+            close()
             throw e
         } catch (_: Exception) {
             // A transient error retains completed, still-authorized pages and

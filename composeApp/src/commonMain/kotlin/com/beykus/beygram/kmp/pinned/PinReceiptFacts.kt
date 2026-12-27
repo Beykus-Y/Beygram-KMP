@@ -36,8 +36,10 @@ internal data class PinReceiptFacts(
         PinReceiptFacts(exhausted = true) else this
 
     fun allowsChat(chat: Long): Boolean = !exhausted && chat !in protectedChats && chat !in ttlChats
-    fun allowsRow(message: Message): Boolean = allowsChat(message.chatId) &&
-        (message.chatId to message.id) !in deniedRows &&
+    fun allowsPrivacyRow(message: Message): Boolean = allowsChat(message.chatId) &&
+        (message.chatId to message.id) !in deniedRows
+
+    fun allowsRow(message: Message): Boolean = allowsPrivacyRow(message) &&
         (knownPins[message.chatId to message.id]?.let { it == message.isPinned } != false)
 
     /** The held snapshot contains only conservative facts; they dominate earlier positives. */

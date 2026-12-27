@@ -6,7 +6,10 @@ import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
 
 /** TDLib adapter for message actions. Raw TDLib objects never leave this class. */
-internal class TdMessageInteractions(private val td: TdClient) : MessageInteractionsGateway {
+internal class TdMessageInteractions(
+    private val td: TdClient,
+    private val loadChat: suspend (Long) -> Chat = { id -> td.send(GetChat(chatId = id)) },
+) : MessageInteractionsGateway {
     override suspend fun sendReply(chatId: Long, replyToMessageId: Long, text: String): Long {
         require(text.isNotBlank() && text.length <= 4096)
         require(replyToMessageId > 0L)
@@ -144,7 +147,7 @@ internal class TdMessageInteractions(private val td: TdClient) : MessageInteract
             ""
         }
         is MessageSenderChat -> try {
-            td.send(GetChat(chatId = sender.chatId)).title
+            loadChat(sender.chatId).title
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
