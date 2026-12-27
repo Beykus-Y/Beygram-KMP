@@ -808,7 +808,10 @@ class TdGateway internal constructor(
 
     private fun musicCurrent(authority: MusicAuthority): Boolean = musicAuthorityNow() === authority
     private fun musicAllowed(grant: MusicGrant): Boolean =
-        musicCurrent(grant.authority) && grant in musicGrants.value && mediaAllowed(grant.ref)
+        musicCurrent(grant.authority) && grant in musicGrants.value && mediaAllowed(grant.ref) &&
+            // The media check reads separate state; a denial may have revoked
+            // this grant in the meantime. Linearize the final grant check last.
+            musicCurrent(grant.authority) && grant in musicGrants.value
 
     private fun retireMusicAuthority() {
         verifiedMusicAuthority.value = null
@@ -830,10 +833,13 @@ class TdGateway internal constructor(
 
     // Caller holds identityLock and checks the immutable receipt authority.
     private fun invalidateMusic(authority: MusicAuthority,chat: Long, messages: Collection<Long>? = null, denied: Boolean = false) {
-        musicFactsRevision.update { it+1L }
+        // Revoke the lock-free playback grant before publishing the search
+        // invalidation signal. Observers of an invalid search must never still
+        // see an authorized matching playback grant.
         musicGrants.update { grants -> grants.filterNot {
             it.authority === authority && it.origin.chat == chat && (messages == null || it.origin.message in messages)
         }.toSet() }
+        musicFactsRevision.update { it+1L }
         if (denied) {
             if (messages == null) recordMusicDenial(authority,chat)
             else messages.forEach { recordMusicDenial(authority,chat,it) }
@@ -1003,12 +1009,13 @@ class TdGateway internal constructor(
         fun current() = musicCurrent(authority) && musicFactsRevision.value == version && stillWanted()
         suspend fun denied(chatWide: Boolean = false): MusicAudioResult = identityLock.withLock {
             if (!current()) return@withLock unavailable
-            recordMusicDenial(authority,origin.chat,if (chatWide) null else origin.message)
-            if (chatWide) recordCallDenialLocked(PinReceipt(authority.client, authority.owner,
-                authority.identity.epoch, authority.identity.probe, authority.generation), origin.chat)
+            // Publish denial receipts only after revoking matching playback grants.
             musicGrants.update { grants -> grants.filterNot {
                 it.authority === authority && it.origin.chat == origin.chat && (chatWide || it.origin == origin)
             }.toSet() }
+            recordMusicDenial(authority,origin.chat,if (chatWide) null else origin.message)
+            if (chatWide) recordCallDenialLocked(PinReceipt(authority.client, authority.owner,
+                authority.identity.epoch, authority.identity.probe, authority.generation), origin.chat)
             MusicAudioResult.Denied(chatWide)
         }
         val chat = try { musicRequest(authority,{ current() }) { it.send(GetChat(chatId = origin.chat)) } ?: return unavailable }
