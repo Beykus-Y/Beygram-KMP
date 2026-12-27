@@ -1,5 +1,12 @@
 package com.beykus.beygram.kmp
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -52,6 +59,55 @@ class RemoteArtworkCacheTest {
         lru.clear()
         assertEquals(0L, lru.sizeBytes)
         assertEquals(0, lru.size)
+    }
+
+    @Test fun cancelledCoverOwnerTransfersLoadToVisibleWaiterWithoutNegativeCache(): Unit = runTest {
+        val cache = ArtworkLoadCache<String>(100L) { it.length.toLong() }
+        val url = "https://fixture.invalid/cover.png"
+        val ownerEntered = CompletableDeferred<Unit>()
+        var ownerCalls = 0
+        val owner = launch(start = CoroutineStart.UNDISPATCHED) {
+            cache.load(url) {
+                ownerCalls++
+                ownerEntered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        ownerEntered.await()
+        val retryGate = CompletableDeferred<Unit>()
+        var retryCalls = 0
+        suspend fun retryLoader(): String {
+            retryCalls++
+            retryGate.await()
+            return "decoded synthetic picture"
+        }
+        val first = async(start = CoroutineStart.UNDISPATCHED) { cache.load(url, ::retryLoader) }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { cache.load(url, ::retryLoader) }
+        owner.cancelAndJoin()
+        retryGate.complete(Unit)
+        assertEquals("decoded synthetic picture", first.await())
+        assertEquals("decoded synthetic picture", second.await())
+        assertEquals(1, ownerCalls)
+        assertEquals(1, retryCalls)
+        assertEquals("decoded synthetic picture", cache.load(url) { error("Positive cache lost result") })
+    }
+
+    @Test fun actualFailedCoverRemainsNegativeCachedButCancelledOnlyLoadCanRetry(): Unit = runTest {
+        val cache = ArtworkLoadCache<String>(100L) { it.length.toLong() }
+        var attempts = 0
+        assertNull(cache.load("https://fixture.invalid/missing.png") { attempts++; null })
+        assertNull(cache.load("https://fixture.invalid/missing.png") { error("Negative cache retried immediately") })
+        assertEquals(1, attempts)
+        val entered = CompletableDeferred<Unit>()
+        val owner = launch(start = CoroutineStart.UNDISPATCHED) {
+            cache.load("https://fixture.invalid/cancelled.png") {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        entered.await()
+        owner.cancelAndJoin()
+        assertEquals("new request succeeded", cache.load("https://fixture.invalid/cancelled.png") { "new request succeeded" })
     }
 
     @Test fun artworkUrlValidationRejectsNonHttpsAndControlCharacters() {

@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import io.ktor.client.HttpClient
@@ -16,6 +17,7 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -103,56 +105,82 @@ internal class ByteBoundedLru<V : Any>(
  * - Byte-bounded LRU (48 MB) instead of 64 raw 2048² bitmaps (~1 GB).
  * - Short negative cache for failed URLs.
  */
-private object RemoteArtworkCache {
-    private val lock = Mutex()
-    private val lru = ByteBoundedLru<ImageBitmap>(MAX_ARTWORK_CACHE_BYTES) { image ->
-        image.width.toLong() * image.height.toLong() * 4L
+internal class ArtworkLoadCache<V : Any>(
+    maxBytes: Long,
+    weigh: (V) -> Long,
+) {
+    private sealed interface Completion<out V> {
+        data class Finished<V>(val value: V?) : Completion<V>
+        data object Retry : Completion<Nothing>
     }
-    private val inFlight = HashMap<String, CompletableDeferred<ImageBitmap?>>()
+
+    private val lock = Mutex()
+    private val lru = ByteBoundedLru(maxBytes, weigh)
+    private val inFlight = HashMap<String, CompletableDeferred<Completion<V>>>()
     private val negative = HashMap<String, TimeMark>()
     private val negativeTtl: Duration = 60.seconds
 
-    suspend fun load(url: String, loader: suspend () -> ImageBitmap?): ImageBitmap? {
-        var owner = false
-        val deferred: CompletableDeferred<ImageBitmap?>
-        lock.withLock {
-            lru.get(url)?.let { return it }
-            val failedAt = negative[url]
-            if (failedAt != null) {
-                if (failedAt.elapsedNow() < negativeTtl) return null
-                negative.remove(url)
+    suspend fun load(url: String, loader: suspend () -> V?): V? {
+        while (true) {
+            var owner = false
+            val deferred: CompletableDeferred<Completion<V>>
+            lock.withLock {
+                lru.get(url)?.let { return it }
+                val failedAt = negative[url]
+                if (failedAt != null) {
+                    if (failedAt.elapsedNow() < negativeTtl) return null
+                    negative.remove(url)
+                }
+                val existing = inFlight[url]
+                if (existing != null) {
+                    deferred = existing
+                } else {
+                    deferred = CompletableDeferred()
+                    inFlight[url] = deferred
+                    owner = true
+                }
             }
-            val existing = inFlight[url]
-            if (existing != null) {
-                deferred = existing
-            } else {
-                deferred = CompletableDeferred()
-                inFlight[url] = deferred
-                owner = true
+            if (!owner) {
+                when (val completed = deferred.await()) {
+                    is Completion.Finished -> return completed.value
+                    Completion.Retry -> continue
+                }
+            }
+            try {
+                val result = try { loader() }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                lock.withLock {
+                    inFlight.remove(url)
+                    if (result != null) {
+                        lru.put(url, result)
+                        negative.remove(url)
+                    } else {
+                        negative[url] = TimeSource.Monotonic.markNow()
+                    }
+                    deferred.complete(Completion.Finished(result))
+                }
+                return result
+            } catch (e: CancellationException) {
+                // A mini-player or catalog row leaving composition is not
+                // a failed cover. Always retire its lease despite cancellation;
+                // another still-visible surface can take ownership and retry.
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        if (inFlight[url] === deferred) {
+                            inFlight.remove(url)
+                            deferred.complete(Completion.Retry)
+                        }
+                    }
+                }
+                throw e
             }
         }
-        if (!owner) return deferred.await()
-        var result: ImageBitmap? = null
-        try {
-            result = loader()
-        } catch (e: CancellationException) {
-            lock.withLock { inFlight.remove(url)?.let { it.complete(null) } }
-            throw e
-        } catch (_: Exception) {
-            result = null
-        }
-        lock.withLock {
-            inFlight.remove(url)
-            if (result != null) {
-                lru.put(url, result)
-                negative.remove(url)
-            } else {
-                negative[url] = TimeSource.Monotonic.markNow()
-            }
-            deferred.complete(result)
-        }
-        return result
     }
+}
+
+private val remoteArtworkCache = ArtworkLoadCache<ImageBitmap>(MAX_ARTWORK_CACHE_BYTES) { image ->
+    image.width.toLong() * image.height.toLong() * 4L
 }
 
 private var sharedArtworkClient: HttpClient? = null
@@ -224,22 +252,27 @@ internal suspend fun fetchArtworkBytes(url: String): ByteArray? {
     }
 }
 
+/** A new URL gets a new Compose state immediately. Never draw the previous
+ * track/owner's decoded bitmap as the answer to a newly selected request. */
+@Composable
+internal fun rememberArtworkForRequest(
+    url: String?,
+    loader: suspend (String) -> ImageBitmap?,
+): ImageBitmap? = key(url) {
+    val image by produceState<ImageBitmap?>(initialValue = null) {
+        if (!url.isNullOrBlank()) value = loader(url)
+    }
+    image
+}
+
 /** Loads and decodes a remote cover once per URL. Missing platforms (no HTTP engine) honestly return null. */
 @Composable
-internal fun rememberRemoteArtwork(url: String?): ImageBitmap? {
-    val image by produceState<ImageBitmap?>(initialValue = null, url) {
-        if (url.isNullOrBlank()) {
-            value = null
-            return@produceState
+internal fun rememberRemoteArtwork(url: String?): ImageBitmap? = rememberArtworkForRequest(url) { request ->
+    remoteArtworkCache.load(request) {
+        withContext(Dispatchers.Default) {
+            val bytes = fetchArtworkBytes(request) ?: return@withContext null
+            if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) return@withContext null
+            decodeChatMedia(bytes)
         }
-        val loaded = RemoteArtworkCache.load(url) {
-            withContext(Dispatchers.Default) {
-                val bytes = fetchArtworkBytes(url) ?: return@withContext null
-                if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) return@withContext null
-                decodeChatMedia(bytes)
-            }
-        }
-        value = loaded
     }
-    return image
 }
