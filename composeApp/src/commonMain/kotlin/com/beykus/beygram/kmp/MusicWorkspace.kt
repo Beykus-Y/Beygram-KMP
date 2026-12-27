@@ -122,6 +122,7 @@ internal class MusicSession(
     private var preparation: Job? = null
     private var seekJob: Job? = null
     private var generation = 0L
+    private var telegramRecentSeekRevision by mutableLongStateOf(0L)
     private val soundCloudQueueOwner = Any()
     private var queueRevision by mutableLongStateOf(0L)
     private var handledEndGeneration = -1L
@@ -142,6 +143,15 @@ internal class MusicSession(
     val playbackGeneration: Long get() = generation
     internal fun telegramPersistenceStamp() = TelegramMusicPersistenceStamp(generation,queueRevision,queueIndex,
         currentTrack?.key,currentTrack?.telegramMusic?.origin)
+
+    /** Sample the real prepared native deck state; dormant resume metadata is not a listen. */
+    internal fun telegramRecentSample(): TelegramRecentSample? {
+        val track = currentTrack?.telegramMusic ?: return null
+        if (preparedTelegram !== track || dormantTelegramRestore || busy || error.isNotEmpty() || !track.allowed()) return null
+        val duration = status.durationMs.takeIf { it > 0L } ?: track.durationMs ?: 0L
+        return TelegramRecentSample(track,generation,telegramRecentSeekRevision,status.positionMs,duration,
+            status.playing && !status.starting,seeking)
+    }
 
     // Owned by the persistent player, not a catalog panel. The runtime transport
     // lives equally long; the per-device token store is retained across remounts.
@@ -681,6 +691,7 @@ internal class MusicSession(
             lastKnownPositionMs = target
             return
         }
+        telegramRecentSeekRevision++
         seeking = true
         seekJob?.cancel()
         val active = generation
@@ -985,6 +996,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
     val telegramActions = rememberTelegramMusicActions(s,telegramMusic)
     val playTelegramMusic = telegramActions?.playChat
+    val recentStore = rememberTelegramRecentHistory(s,telegramMusic)
     // App-lifetime catalog transport: owned by the music workspace frame, not individual tabs,
     // so closing a catalog panel or leaving the music screen never kills its HTTP engine.
     val runtime = remember { MusicRuntime() }
@@ -1184,7 +1196,8 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     val child = measurable.measure(constraints)
                     layout(child.width, child.height) { if (!playerExpanded) child.place(0, 0) }
                 }) {
-                    CompositionLocalProvider(LocalMusicRuntime provides runtime, LocalTelegramMusicLibrary provides libraryBinding) {
+                    CompositionLocalProvider(LocalMusicRuntime provides runtime, LocalTelegramMusicLibrary provides libraryBinding,
+                        LocalTelegramRecentStore provides recentStore) {
                         MusicLibraryScreen(
                             s,
                             onBack = { if (!playerExpanded) showMusic(false) },

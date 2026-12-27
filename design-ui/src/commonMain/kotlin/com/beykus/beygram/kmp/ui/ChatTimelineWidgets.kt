@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 internal fun WorkspaceMessageMetaRow(
     message: UiMessage,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val sent = message.outgoing && message.status == UiMessageStatus.Sent
     if (message.timeLabel.isBlank() && !sent) return
@@ -43,9 +44,9 @@ internal fun WorkspaceMessageMetaRow(
             Spacer(Modifier.width(3.dp))
             DesktopGlyphIcon(
                 glyph = if (message.read) DesktopGlyph.CheckDouble else DesktopGlyph.Check,
-                tint = if (message.read) p.accent else p.muted,
+                tint = if (compact || message.read) p.accent else p.muted,
                 modifier = Modifier
-                    .size(13.dp)
+                    .size(if (compact) 16.dp else 13.dp)
                     .clearAndSetSemantics { contentDescription = if (message.read) "Прочитано" else "Отправлено" },
                 strokeScale = 1.15f,
             )
@@ -54,10 +55,11 @@ internal fun WorkspaceMessageMetaRow(
 }
 
 @Composable
-internal fun ColumnScope.WorkspaceMessageMeta(message: UiMessage) {
+internal fun ColumnScope.WorkspaceMessageMeta(message: UiMessage, compact: Boolean = false) {
     if (message.timeLabel.isBlank() && !(message.outgoing && message.status == UiMessageStatus.Sent)) return
     WorkspaceMessageMetaRow(
         message = message,
-        modifier = Modifier.align(Alignment.End).padding(top = 1.dp),
+        modifier = Modifier.align(Alignment.End).padding(top = if (compact) 2.dp else 1.dp),
+        compact = compact,
     )
 }

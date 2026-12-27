@@ -17,7 +17,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TELEGRAM_LIBRARY_PAGE_SIZE = 20
 internal const val TELEGRAM_LIBRARY_QUERY_LIMIT = 256
-private const val TELEGRAM_LIBRARY_MAX_ROWS = 160
+internal const val TELEGRAM_LIBRARY_MAX_ROWS = 160
 private const val TELEGRAM_LIBRARY_MAX_PAGES = 12
 private const val TELEGRAM_LIBRARY_OFFSET_LIMIT = 2048
 internal const val TELEGRAM_LIBRARY_DENIAL_LIMIT = 256
@@ -100,7 +100,9 @@ internal class OwnedTelegramMusicLibrarySearch(
     // Native adapter uses the same identity lock as fresh denial receipt, so the
     // final proof and issued metadata are published in one short transaction.
     private val publish: suspend (() -> TelegramMusicLibraryResult) -> TelegramMusicLibraryResult = { it() },
+    private val maxRows: Int = TELEGRAM_LIBRARY_MAX_ROWS,
 ) : TelegramMusicLibrarySearch {
+    init { require(maxRows in 1..TELEGRAM_RECENT_LIMIT) }
     private val closed = MutableStateFlow(false)
     private val issued = MutableStateFlow<Set<TelegramMusicLibraryRow>>(emptySet())
     private val denied = MutableStateFlow(SearchDenialLedger())
@@ -188,7 +190,7 @@ internal class OwnedTelegramMusicLibrarySearch(
             // Bounded in-memory search, no files or persisted result history.
             val proof = currentDenials() ?: run { close(); return@publishResult TelegramMusicLibraryResult.Invalidated }
             val nextRows = checked.rows.filterNot { row -> proof.any { it.matches(row.origin) } }
-                .take((TELEGRAM_LIBRARY_MAX_ROWS - issued.value.size).coerceAtLeast(0))
+                .take((maxRows - issued.value.size).coerceAtLeast(0))
             seenOrigins.addAll(checked.origins)
             seenOffsets.add(requestedOffset)
             pages++
@@ -198,7 +200,7 @@ internal class OwnedTelegramMusicLibrarySearch(
             }.orEmpty()
             issued.value = issued.value + nextRows
             finished = offset.isEmpty() || pages >= TELEGRAM_LIBRARY_MAX_PAGES ||
-                issued.value.size >= TELEGRAM_LIBRARY_MAX_ROWS
+                issued.value.size >= maxRows
             if (!isCurrent()) {
                 close()
                 TelegramMusicLibraryResult.Invalidated

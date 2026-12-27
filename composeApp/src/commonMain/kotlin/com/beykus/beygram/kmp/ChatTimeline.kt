@@ -19,6 +19,8 @@ internal class ChatTimeline {
         private set
     var reachedStart = false
         private set
+    /** A clipped or disjoint window is not the proven beginning of the conversation. */
+    val oldestBoundaryKnown get() = reachedStart && !windowCapped && !hasGap
 
     private fun visible(row: TextRow): Boolean =
         row.id !in removed && (row.id in pendingEdits || row.contentRevision >= (edited[row.id] ?: 0L))
@@ -33,7 +35,12 @@ internal class ChatTimeline {
             } else null
             kept ?: versions.filter(::visible).maxByOrNull(TextRow::contentRevision)
         }.sortedBy(TextRow::id)
-        if (merged.size > HISTORY_WINDOW_LIMIT) windowCapped = true
+        if (merged.size > HISTORY_WINDOW_LIMIT) {
+            windowCapped = true
+            // A previously proven beginning was clipped; paging can resume
+            // after the window drops below the cap.
+            reachedStart = false
+        }
         rows = merged.takeLast(HISTORY_WINDOW_LIMIT)
     }
 
@@ -153,6 +160,7 @@ internal class ChatTimeline {
         if (gap) {
             // A refresh jumped past unloaded ids: drop the disjoint tail and expose the gap for paging.
             hasGap = true
+            reachedStart = false
             nativeOlderCursor = null
             assign(latest)
             return

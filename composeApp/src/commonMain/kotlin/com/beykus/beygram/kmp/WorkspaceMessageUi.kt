@@ -123,6 +123,14 @@ internal fun projectWorkspaceMessages(
     readThrough: Long?,
     reactions: Map<Long, List<UiReaction>>,
     timeLabel: (Long) -> String,
+): List<UiMessage> = projectWorkspaceMessages(rows, readThrough, reactions, timeLabel, WorkspaceDayContext.current())
+
+internal fun projectWorkspaceMessages(
+    rows: List<TextRow>,
+    readThrough: Long?,
+    reactions: Map<Long, List<UiReaction>>,
+    timeLabel: (Long) -> String,
+    dayContext: WorkspaceDayContext,
 ): List<UiMessage> = rows.map { row ->
     UiMessage(
         id = row.id,
@@ -141,5 +149,7 @@ internal fun projectWorkspaceMessages(
         edited = row.edited,
         originalText = row.originalBody,
         reactions = reactions[row.id].orEmpty(),
+        // Ghost-memory-only/deleted rows have no fresh native time authority.
+        day = row.sentAtEpochSeconds.takeUnless { row.deleted }?.let(dayContext::messageDay),
     )
 }

@@ -35,10 +35,15 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
     val identity by gateway.identity.collectAsState(initial = null)
     val connected by gateway.connected.collectAsState(initial = false)
     val currentBinding by rememberUpdatedState(binding)
+    val recentStore = LocalTelegramRecentStore.current?.takeIf { gateway.recentSupported }
+    val recentRevision by (recentStore?.revision?.collectAsState() ?: remember { mutableStateOf(0L) })
     val p = workspaceColors()
     val scope = rememberCoroutineScope()
     var query by remember(gateway, identity) { mutableStateOf("") }
     var submission by remember(gateway, identity) { mutableStateOf(0) }
+    val showingRecent = query.isBlank() && recentStore != null
+    // Recent store updates must not reset an unrelated active search query.
+    val activeRevision = if (showingRecent) recentRevision else 0L
     var active by remember(gateway, identity) { mutableStateOf<TelegramMusicLibrarySearch?>(null) }
     var rows by remember(gateway, identity) { mutableStateOf(emptyList<TelegramMusicLibraryRow>()) }
     var loading by remember(gateway, identity) { mutableStateOf(false) }
@@ -65,7 +70,7 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
         searched = true
         if (!source.isCurrent() || result == TelegramMusicLibraryResult.Invalidated) {
             reset()
-            error = "Данные Telegram изменились. Повторите поиск."
+            error = "Данные Telegram изменились. Повторите запрос."
             return
         }
         when (result) {
@@ -85,22 +90,42 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
     DisposableEffect(gateway, identity) {
         onDispose { active?.close() }
     }
-    LaunchedEffect(gateway, identity, connected, query, submission) {
+    LaunchedEffect(gateway, identity, connected, query, submission, recentStore, activeRevision) {
         reset()
         val needle = query.trim()
         val owner = identity ?: return@LaunchedEffect
-        if (needle.isBlank() || !connected) return@LaunchedEffect
+        if (!connected || (needle.isBlank() && recentStore == null)) return@LaunchedEffect
         loading = true
-        delay(350)
-        if (gateway.currentIdentity() != owner || !gateway.connectedNow()) { loading = false; return@LaunchedEffect }
-        val source = gateway.openLibrarySearch(needle, owner)
+        if (needle.isNotBlank()) delay(350)
+        fun wanted() = gateway.currentIdentity() == owner && gateway.connectedNow() && query.trim() == needle &&
+            (needle.isNotBlank() || recentStore?.revision?.value == activeRevision)
+        if (!wanted()) { loading = false; return@LaunchedEffect }
+        val source = if (needle.isBlank() && recentStore != null) {
+            when (val saved = recentStore.load(owner.owner,::wanted)) {
+                TelegramRecentRead.Unavailable -> {
+                    loading = false
+                    searched = true
+                    error = "Не удалось прочитать недавние аудиозаписи. Повторите запрос."
+                    return@LaunchedEffect
+                }
+                is TelegramRecentRead.Ready -> {
+                    if (!wanted()) { loading = false; return@LaunchedEffect }
+                    if (saved.entries.isEmpty()) {
+                        loading = false
+                        searched = true
+                        return@LaunchedEffect
+                    }
+                    gateway.openRecentLibrary(saved.entries.map { it.origin },owner)
+                }
+            }
+        } else gateway.openLibrarySearch(needle,owner)
         if (source == null) {
             loading = false
             searched = true
-            error = "Поиск Telegram недоступен. Повторите запрос."
+            error = if (needle.isBlank()) "Недавние аудиозаписи недоступны. Повторите запрос." else "Поиск Telegram недоступен. Повторите запрос."
             return@LaunchedEffect
         }
-        if (gateway.currentIdentity() != owner || query.trim() != needle || !source.isCurrent()) {
+        if (!wanted() || !source.isCurrent()) {
             source.close()
             loading = false
             return@LaunchedEffect
@@ -118,7 +143,7 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
         }
     }
     fun submit() {
-        if (!currentBinding.visible || query.isBlank() || !connected) return
+        if (!currentBinding.visible || (query.isBlank() && recentStore == null) || !connected) return
         reset()
         submission++
     }
@@ -141,11 +166,13 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
             colors = TextFieldDefaults.textFieldColors(backgroundColor = p.soft, textColor = p.text, cursorColor = p.accentInk),
             shape = RoundedCornerShape(16.dp),
         )
+        if (showingRecent) Text("Недавние", color = p.text, fontSize = 19.sp, modifier = Modifier.testTag("telegramRecentHeading"))
         when {
             identity == null || !connected -> Text("Подключитесь к Telegram для поиска аудио.", color = p.muted)
-            query.isBlank() -> Text("Поиск по аудиосообщениям вашего аккаунта Telegram.", color = p.muted)
-            loading -> Text("Поиск и проверка доступа…", color = p.muted, modifier = Modifier.testTag("telegramMusicLoading"))
-            error != null -> Text(error.orEmpty(), color = p.muted, modifier = Modifier.testTag("telegramMusicError"))
+            loading -> Text(if (showingRecent) "Проверяем доступ к недавним аудиозаписям…" else "Поиск и проверка доступа…", color = p.muted, modifier = Modifier.testTag(if (showingRecent) "telegramRecentLoading" else "telegramMusicLoading"))
+            error != null -> Text(error.orEmpty(), color = p.muted, modifier = Modifier.testTag(if (showingRecent) "telegramRecentError" else "telegramMusicError"))
+            showingRecent && searched && rows.isEmpty() -> Text("Нет доступных недавних аудиозаписей. Здесь появятся прослушанные треки.", color = p.muted, modifier = Modifier.testTag("telegramRecentEmpty"))
+            !showingRecent && query.isBlank() -> Text("Поиск по аудиосообщениям вашего аккаунта Telegram.", color = p.muted)
             searched && rows.isEmpty() -> Text("Доступных аудиозаписей не найдено.", color = p.muted, modifier = Modifier.testTag("telegramMusicEmpty"))
         }
         val source = active
@@ -170,7 +197,7 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
                                     }
                                 }
                             }
-                        }.testTag("telegramMusicRow-$index").padding(12.dp),
+                        }.testTag(if (showingRecent) "telegramRecentRow-$index" else "telegramMusicRow-$index").padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -187,14 +214,14 @@ internal fun TelegramMusicLibraryPanel(binding: TelegramMusicLibraryBinding) {
             }
             if (more) TextButton(
                 enabled = binding.visible && !loading,
-                modifier = Modifier.testTag("telegramMusicMore"),
+                modifier = Modifier.testTag(if (showingRecent) "telegramRecentMore" else "telegramMusicMore"),
                 onClick = {
                     if (loading || !currentBinding.visible || active !== source || !source.isCurrent()) return@TextButton
                     loading = true
                     scope.launch { apply(source,source.loadNext()) }
                 },
             ) { Text(if (error != null) "Повторить" else "Показать ещё", color = p.accentInk) }
-        } else if (error != null && query.isNotBlank()) {
+        } else if (error != null && (query.isNotBlank() || showingRecent)) {
             TextButton(onClick = { submit() }, enabled = binding.visible && connected) { Text("Повторить", color = p.accentInk) }
         }
         playbackNote?.let { Text(it, color = p.muted) }
