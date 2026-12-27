@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -74,6 +75,8 @@ fun LyricsPanel(
      * [positionMs] value every 180 ms keeps the lyrics panel and its parent from recomposing.
      */
     positionMsProvider: (() -> Long)? = null,
+    presentation: LyricsPresentation = LyricsPresentation.Lines,
+    onPresentationChange: ((LyricsPresentation) -> Unit)? = null,
 ) {
     val p = workspaceColors()
     val geometry = workspaceGeometry()
@@ -142,6 +145,28 @@ fun LyricsPanel(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp).testTag("lyricsCopyError"),
             )
         }
+        if (onPresentationChange != null && (state as? LyricsLoadState.Ready)?.document?.isSynced == true) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LyricsPresentation.entries.forEach { option ->
+                    TextButton(
+                        onClick = { onPresentationChange(option) },
+                        modifier = Modifier.testTag("lyricsPresentation-${option.name}")
+                            .semantics { selected = presentation == option },
+                    ) {
+                        Text(
+                            if (option == LyricsPresentation.Lines) "Строки" else "Чернила",
+                            color = if (option == presentation) p.accentInk else p.muted,
+                            fontWeight = if (option == presentation) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+        }
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         Box(Modifier.fillMaxSize()) {
             when (state) {
@@ -168,12 +193,21 @@ fun LyricsPanel(
                             title = "Текст не найден",
                             subtitle = "Для этого трека текст пока не добавлен.",
                         )
-                        document.isSynced -> SyncedLyricsView(
-                            document = document,
-                            positionMs = positionMs,
-                            positionMsProvider = positionMsProvider,
-                            onSeekTo = onSeekTo,
-                        )
+                        document.isSynced -> {
+                            val ink = if (presentation == LyricsPresentation.Ink) {
+                                remember(document) { InkKineticTimeline(document) }
+                            } else null
+                            if (ink != null && ink.phrases.isNotEmpty()) {
+                                InkKineticStage(ink, positionMs, positionMsProvider, onSeekTo)
+                            } else {
+                                SyncedLyricsView(
+                                    document = document,
+                                    positionMs = positionMs,
+                                    positionMsProvider = positionMsProvider,
+                                    onSeekTo = onSeekTo,
+                                )
+                            }
+                        }
                         else -> PlainLyricsView(document)
                     }
                 }

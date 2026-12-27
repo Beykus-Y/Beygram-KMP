@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.TextButton
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -290,7 +291,19 @@ internal fun LyricsWorkspaceHost(
     session: MusicSession,
     modifier: Modifier = Modifier,
 ) {
-    val controller = rememberLyricsWorkspaceController(session)
+    LyricsWorkspaceContent(
+        session, rememberLyricsWorkspaceController(session), rememberLyricsPresentationStore(), modifier,
+    )
+}
+
+@Composable
+internal fun LyricsWorkspaceContent(
+    session: MusicSession,
+    controller: LyricsWorkspaceController,
+    presentationStore: LyricsPresentationStore,
+    modifier: Modifier = Modifier,
+) {
+    val presentation by presentationStore.mode.collectAsState()
     val visibleState by remember(controller) { derivedStateOf { controller.displayedState() } }
     val canAuthorize by remember(controller) { derivedStateOf { controller.canRequestExternalLyrics } }
     val playbackPosition = remember(session) { { session.status.positionMs } }
@@ -309,6 +322,8 @@ internal fun LyricsWorkspaceHost(
             positionMsProvider = playbackPosition,
             onSeekTo = controller::seekTo,
             onRetry = controller::retry,
+            presentation = presentation,
+            onPresentationChange = presentationStore::select,
             modifier = Modifier.weight(1f),
         )
     }
