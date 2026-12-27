@@ -10,6 +10,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -28,6 +33,15 @@ class CompactThreadParityTest {
         assertEquals(0.dp,compactThreadCadence(true,false))
         assertEquals(8.dp,compactThreadCadence(false,false))
         assertEquals(12.dp,compactThreadCadence(false,true))
+        val classic = compactChatTextStyle(classicGeometry)
+        val material = compactChatTextStyle(material3Geometry)
+        val glass = compactChatTextStyle(glassGeometry)
+        assertEquals(listOf(0.sp,0.5.sp,(-0.05).sp),listOf(classic.letterSpacing,material.letterSpacing,glass.letterSpacing))
+        assertEquals(listOf(24.sp,24.sp,21.sp),listOf(classic.lineHeight,material.lineHeight,glass.lineHeight))
+        listOf(classic,material,glass).forEach {
+            assertEquals(FontFamily.Default,it.fontFamily)
+            assertEquals(FontWeight.Normal,it.fontWeight)
+        }
     }
 
     @Test fun compactThreadUsesSourceBubbleGeometryMeasuredTimesAndSeparateComposerControls() = runDesktopComposeUiTest(360,780) {
@@ -67,8 +81,34 @@ class CompactThreadParityTest {
             }
         }
         fun bounds(tag: String) = onNodeWithTag(tag,useUnmergedTree=true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun layout(tag: String): TextLayoutResult {
+            val result = mutableListOf<TextLayoutResult>()
+            onNodeWithTag(tag, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+                check(it(result))
+            }
+            return result.single()
+        }
         for (requested in BeyGramStyle.entries) {
             runOnIdle { style=requested }
+            val tracking = when (requested) {
+                BeyGramStyle.MaterialClassic -> 0.sp
+                BeyGramStyle.Material -> 0.5.sp
+                BeyGramStyle.LiquidGlass -> (-0.05).sp
+            }
+            val textStyle = layout("compactMessageText-4").layoutInput.style
+            val metaStyle = layout("compactMessageTime-4").layoutInput.style
+            val titleStyle = layout("chatHeaderTitle").layoutInput.style
+            val statusStyle = layout("chatHeaderStatus").layoutInput.style
+            for (typography in listOf(textStyle,metaStyle,titleStyle,statusStyle)) {
+                assertEquals(tracking,typography.letterSpacing)
+                assertEquals(FontFamily.Default,typography.fontFamily)
+            }
+            assertEquals(16.sp,textStyle.fontSize)
+            assertEquals(22.sp,textStyle.lineHeight)
+            assertEquals(12.sp,metaStyle.fontSize)
+            assertEquals(FontWeight.Medium,metaStyle.fontWeight)
+            assertEquals(17.sp,titleStyle.fontSize)
+            assertEquals(13.sp,statusStyle.fontSize)
             val first = bounds("compactMessageBubble-1")
             val second = bounds("compactMessageBubble-2")
             val longBody = bounds("compactMessageText-1")

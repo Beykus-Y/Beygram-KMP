@@ -92,6 +92,7 @@ internal fun WorkspaceHistoryDateLabel(day: UiMessageDay, messageId: Long) {
                 }
                 Text(
                     day.label, color = ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    style = workspaceChatTextStyle(),
                     textAlign = TextAlign.Center, modifier = Modifier.testTag("historyDateLabel-$messageId"),
                 )
             }
