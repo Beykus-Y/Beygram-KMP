@@ -494,7 +494,7 @@ class AndroidSerialAccountAndroidTest {
             assertEquals(0,fake.createCount)
             assertEquals("preserve",File(legacy,"primary-marker").readText())
             // Unlink only this synthetic alias before recursive cleanup.
-            android.system.Os.unlink(File(secondary,"tdlib").absolutePath)
+            android.system.Os.remove(File(secondary,"tdlib").absolutePath)
         } finally { fake.finish(); root.deleteRecursively() }
     }
 
