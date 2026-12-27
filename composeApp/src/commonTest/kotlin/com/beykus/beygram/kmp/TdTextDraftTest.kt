@@ -476,11 +476,20 @@ class TdTextDraftTest {
 
     @Test fun actualNativeDraftHoldDefersReadWriteAndAcceptedClearUntilLatest() = runTest {
         withContext(Dispatchers.Default) { withTimeout(25_000) {
-            val native = EngineTdFixture().apply { draftMessages.value = mapOf(42L to tdPlainDraftFixture("cloud draft")) }
+            val native = EngineTdFixture().apply {
+                chatIds += 42L
+                draftMessages.value = mapOf(42L to tdPlainDraftFixture("cloud draft"))
+            }
             val gateway = TdGateway("fixture-draft-historical", native, GhostModeController())
             try {
                 loginEngineGatewayToReady(gateway)
                 awaitDraft { gateway.draftIdentityVerified.value }
+                // Hydrate the independent Main projection first. Draft updates
+                // also carry complete list positions; a previously unseen chat
+                // would correctly trigger a separate folder GetChat, unrelated
+                // to the draft controller's historical read fence.
+                gateway.selectChatList(com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main).getOrThrow()
+                assertEquals(listOf(42L), gateway.activeChats.value.map { it.id })
                 val session = assertNotNull(gateway.openTextDraft(42, gateway.draftOwnerRevision.value))
                 awaitDraft { session.state.value.text == "cloud draft" && session.state.value.status == TextDraftStatus.Synced }
                 native.deferNextDraftSend = true
