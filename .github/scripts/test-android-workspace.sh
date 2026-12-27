@@ -30,6 +30,10 @@ grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 for frame in compact-chat-list compact-chat-thread; do
     test -s "build/chat-media-proof/$frame.png"
 done
+if cmp -s build/chat-media-proof/compact-chat-list.png build/chat-media-proof/compact-chat-thread.png; then
+    echo "Compact list and thread proof are byte-identical; refusing stale render evidence" >&2
+    exit 1
+fi
 
 # Exact compact historical search path, including real system Back.
 test_class=com.beykus.beygram.kmp.android.ChatSearchAndroidTest

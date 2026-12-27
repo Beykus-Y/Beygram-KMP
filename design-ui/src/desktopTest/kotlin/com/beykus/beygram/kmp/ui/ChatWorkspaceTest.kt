@@ -3,8 +3,15 @@ package com.beykus.beygram.kmp.ui
 import androidx.compose.runtime.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.ImageBitmap
@@ -148,12 +155,16 @@ class ChatWorkspaceTest {
         val rootWidth = onRoot(useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
         val feedWidth = onNodeWithTag("chatTimeline", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
         assertTrue(feedWidth >= rootWidth * 0.90f, "Compact thread must use >=90% of the viewport ($feedWidth/$rootWidth)")
+        writeFrame("phone-320x640-compact-chat", onRoot().captureToImage())
+        val normalHeader = onNodeWithTag("chatHeader", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(normalHeader.height in 48f..72f, "Normal 320dp header remains a single original-style row")
         for (tag in listOf("chatHeaderTitle", "chatHeaderStatus")) {
             val layouts = mutableListOf<TextLayoutResult>()
             onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(layouts)) }
             assertTrue(layouts.isNotEmpty())
-            assertTrue(layouts.none { it.hasVisualOverflow }, "Short fixture title/status must fit: $tag")
+            assertTrue(layouts.none { it.hasVisualOverflow }, "Short fixture title/status must fit: $tag " +
+                layouts.joinToString { "size=${it.size}, constraints=${it.layoutInput.constraints}, paragraphWidth=${it.multiParagraph.width}, lines=${it.lineCount}/${it.layoutInput.maxLines}, widthOverflow=${it.didOverflowWidth}, heightOverflow=${it.didOverflowHeight}" })
         }
         for (node in listOf(onNodeWithTag("chatBackButton", useUnmergedTree = true),
             onNodeWithTag("chatHeaderOverflow", useUnmergedTree = true),
@@ -161,7 +172,6 @@ class ChatWorkspaceTest {
             val bounds = node.fetchSemanticsNode().boundsInRoot
             assertTrue(bounds.width >= 48f && bounds.height >= 48f, "Compact header tap target must stay 48dp: $bounds")
         }
-        writeFrame("phone-320x640-compact-chat", onRoot().captureToImage())
         onNodeWithContentDescription("Поиск по сообщениям").performClick()
         runOnIdle { assertEquals(chat.id,searched) }
         onNodeWithTag("chatHeaderOverflow").performClick()
@@ -194,6 +204,72 @@ class ChatWorkspaceTest {
         onNodeWithContentDescription("Назад").performClick()
         onNodeWithTag("workspaceCompactNavigation").assertIsDisplayed()
         onNodeWithText("Compact folders").assertIsDisplayed()
+    }
+
+    @Test fun compactHeaderKeepsFullIdentityWidthAtNarrowAndAccessibleSizesAndBoundsLongNames() = runDesktopComposeUiTest(320,640) {
+        var fontScale by mutableStateOf(1f)
+        var widthDp by mutableStateOf(280)
+        var title by mutableStateOf("Inbox fixture")
+        var called = 0L
+        var searched = 0L
+        var profiled = 0L
+        setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+                BeyGramTheme(BeyGramThemeMode.Dark, BeyGramStyle.Material) {
+                    Box(Modifier.width(widthDp.dp).fillMaxHeight()) {
+                        val chat = UiChat(42, title, statusText = "был(а) недавно")
+                        ChatWorkspace(
+                            ChatWorkspaceState(listOf(chat), chat.id, listOf(UiMessage(1,"Fixture",false))),
+                            ChatWorkspaceActions({},{},{_,_->}, searchInChat = { searched = it }, callChat = { called = it }),
+                            hooks = ChatWorkspaceHooks(onOpenProfile = { profiled = it }),
+                        )
+                    }
+                }
+            }
+        }
+        fun layout(tag: String): TextLayoutResult {
+            val results = mutableListOf<TextLayoutResult>()
+            onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(results)) }
+            return results.single()
+        }
+        fun bounds(tag: String) = onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        for ((width, scale) in listOf(280 to 1f, 320 to 2f)) {
+            runOnIdle { widthDp = width; fontScale = scale; title = "Inbox fixture" }
+            val back = bounds("chatBackButton")
+            val overflow = bounds("chatHeaderOverflow")
+            val search = onNodeWithContentDescription("Поиск по сообщениям", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val profile = bounds("chatHeaderProfile")
+            for (hit in listOf(back, search, overflow, profile)) {
+                assertTrue(hit.width >= 48f && hit.height >= 48f, "All header actions retain 48dp hit targets: $hit")
+            }
+            assertTrue(profile.top >= maxOf(back.bottom, search.bottom, overflow.bottom) - 0.5f,
+                "Narrow/large-text identity occupies a separate full-width row")
+            assertEquals(width.toFloat(), profile.width, 1f)
+            for (tag in listOf("chatHeaderTitle","chatHeaderStatus")) {
+                val result = layout(tag)
+                assertTrue(!result.hasVisualOverflow, "Short identity fits at ${width}dp / ${scale}x: $tag")
+                assertTrue(result.size.width >= width - 60, "Identity text uses its allocated row, not intrinsic width")
+            }
+            writeFrame("compact-header-${width}dp-${scale}x", onRoot().captureToImage())
+            onNodeWithContentDescription("Поиск по сообщениям").performClick()
+            onNodeWithTag("chatHeaderProfile", useUnmergedTree = true).performClick()
+            onNodeWithTag("chatHeaderOverflow").performClick()
+            onNodeWithTag("chatOverflowCall").assertIsEnabled().performClick()
+            runOnIdle { assertEquals(42L,searched); assertEquals(42L,profiled); assertEquals(42L,called) }
+
+            runOnIdle { title = "Максимилиан Александрович ".repeat(12) }
+            val longTitle = layout("chatHeaderTitle")
+            assertEquals(2, longTitle.lineCount)
+            assertEquals(TextOverflow.Ellipsis, longTitle.layoutInput.overflow)
+            assertTrue(longTitle.isLineEllipsized(longTitle.lineCount - 1), "Long names must use bounded ellipsis")
+            assertTrue(!layout("chatHeaderStatus").hasVisualOverflow)
+            assertTrue(bounds("chatHeaderStatus").top >= bounds("chatHeaderTitle").bottom - 0.5f)
+            assertTrue(bounds("chatTimeline").top >= bounds("chatHeaderStatus").bottom - 0.5f)
+        }
     }
 
     @Test fun compactUsesOriginalWarmCanvasAndBottomAlignedThreadAcrossStyles() = runDesktopComposeUiTest(320,640) {

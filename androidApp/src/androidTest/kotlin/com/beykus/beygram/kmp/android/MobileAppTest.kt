@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp.android
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.text.TextLayoutResult
 import android.view.KeyEvent
 import androidx.compose.ui.test.junit4.ComposeTestRule
@@ -25,9 +26,14 @@ class MobileAppTest {
         onNodeWithTag("musicClock", useUnmergedTree = true)
             .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
 
-    private fun saveCompactProof(name: String) {
+    @OptIn(ExperimentalTestApi::class)
+    private fun ComposeTestRule.saveCompactProof(name: String) {
         val instrument = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-        val shot = requireNotNull(instrument.uiAutomation.takeScreenshot())
+        // The semantics tree may already be on the next route while UiAutomation
+        // still reads the previously submitted display frame. The Compose capture
+        // forces an actual window draw and copies its rendered pixels (PixelCopy).
+        waitForIdle()
+        val shot = onRoot(useUnmergedTree = true).captureToImage().asAndroidBitmap()
         try {
             java.io.File(instrument.targetContext.filesDir, name).outputStream().use {
                 check(shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
@@ -42,7 +48,7 @@ class MobileAppTest {
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(layouts)) }
         assertTrue("Expected laid-out text for $tag", layouts.isNotEmpty())
         assertTrue("Compact fixture title/status must fit: $tag " +
-            layouts.joinToString { "size=${it.size}, constraints=${it.layoutInput.constraints}, lines=${it.lineCount}, widthOverflow=${it.didOverflowWidth}, heightOverflow=${it.didOverflowHeight}" },
+            layouts.joinToString { "size=${it.size}, constraints=${it.layoutInput.constraints}, paragraphWidth=${it.multiParagraph.width}, lines=${it.lineCount}/${it.layoutInput.maxLines}, widthOverflow=${it.didOverflowWidth}, heightOverflow=${it.didOverflowHeight}" },
             layouts.none { it.hasVisualOverflow })
     }
 
@@ -149,6 +155,17 @@ class MobileAppTest {
         saveCompactProof("compact-chat-thread.png")
         assertHeaderTextFits("chatHeaderTitle")
         assertHeaderTextFits("chatHeaderStatus")
+        val minHitPx = 48f * activity.resources.displayMetrics.density
+        for (target in listOf(
+            onNodeWithTag("chatBackButton", useUnmergedTree = true),
+            onNodeWithTag("chatHeaderOverflow", useUnmergedTree = true),
+            onNodeWithTag("chatHeaderProfile", useUnmergedTree = true),
+            onNodeWithContentDescription("Поиск по сообщениям", useUnmergedTree = true),
+        )) {
+            val hit = target.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("Header target must retain at least 48dp: $hit",
+                hit.width >= minHitPx - 0.5f && hit.height >= minHitPx - 0.5f)
+        }
         val message = onNodeWithText("Gateway history fixture", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         val composer = onNodeWithTag("compactComposerPill", useUnmergedTree = true)

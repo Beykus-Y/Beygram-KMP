@@ -110,7 +110,11 @@ fun ChatWorkspace(
         // The original uses a 32dp avatar in its compressed header. At a phone
         // width or enlarged font, prioritize title/status without shrinking the
         // 48dp action targets or the 17/13sp typography.
-        val tightHeader = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.3f
+        val fontScale = LocalDensity.current.fontScale
+        val tightHeader = maxWidth < 360.dp || fontScale >= 1.3f
+        // For genuinely narrow or accessibility-sized headers, give identity its
+        // own row instead of stealing the space needed by the three 48dp actions.
+        val stackedHeader = maxWidth < 300.dp || fontScale >= 1.6f
         CompositionLocalProvider(workspacePalette provides p) {
         if (split && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize().background(p.feed))
@@ -259,6 +263,7 @@ fun ChatWorkspace(
                                 back = true,
                                 compactBubbleMaxWidth = bubbleMaxWidth,
                                 tightHeader = tightHeader,
+                                stackedHeader = stackedHeader,
                                 actionAllowed = { !compactProfileNow },
                                 drafts = drafts,
                                 pending = pending,
@@ -356,6 +361,7 @@ private fun ChatThreadSlot(
     modifier: Modifier,
     compactBubbleMaxWidth: Dp? = null,
     tightHeader: Boolean = false,
+    stackedHeader: Boolean = false,
     actionAllowed: () -> Boolean = { true },
 ) {
     val scope = rememberCoroutineScope()
@@ -392,6 +398,7 @@ private fun ChatThreadSlot(
         back = back,
         compactBubbleMaxWidth = compactBubbleMaxWidth,
         tightHeader = tightHeader,
+        stackedHeader = stackedHeader,
         draft = draft,
         enabled = enabled,
         failed = failed[id] == true,
@@ -657,6 +664,7 @@ private fun ThreadPane(
     back: Boolean,
     compactBubbleMaxWidth: Dp?,
     tightHeader: Boolean,
+    stackedHeader: Boolean,
     draft: String,
     enabled: Boolean,
     failed: Boolean,
@@ -682,115 +690,11 @@ private fun ThreadPane(
         { chatId -> if (profileAllowed) action(chatId) }
     } else null
     Column(modifier.fillMaxSize()) {
-        // 52dp chat header: avatar/title/status + Search/Call/Profile icons.
-        Row(
-            Modifier.fillMaxWidth().then(if (back) Modifier.heightIn(min = 56.dp) else Modifier.height(DesktopMetrics.chatHeaderHeight))
-                .background(p.panel).padding(horizontal = if (tightHeader) 0.dp else if (back) 4.dp else 6.dp)
-                .testTag("chatHeader"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (back) {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Back,
-                    contentDescription = labels.back,
-                    onClick = goBack,
-                    size = 48.dp,
-                    glyphSize = 18.dp,
-                    tint = p.text,
-                    tooltip = labels.back,
-                    modifier = Modifier.testTag("chatBackButton"),
-                )
-            }
-            val anchorInteraction = remember(id) { MutableInteractionSource() }
-            val anchorHovered by anchorInteraction.collectIsHoveredAsState()
-            val anchorShape = RoundedCornerShape(geometry.rowRadius.coerceAtMost(10.dp))
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(anchorShape)
-                    .background(if (anchorHovered) p.hover else Color.Transparent, anchorShape)
-                    .hoverable(anchorInteraction)
-                    .then(
-                        if (openProfile != null) {
-                            Modifier
-                                .clickable(
-                                    interactionSource = anchorInteraction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = "Открыть профиль",
-                                ) { openProfile(id) }
-                                .pointerHoverIcon(PointerIcon.Hand)
-                        } else Modifier
-                    )
-                    .padding(horizontal = if (tightHeader) 0.dp else if (back) 2.dp else 6.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (chat != null) {
-                    WorkspaceAvatar(chat.title, chat.avatar, if (tightHeader) 32.dp else if (back) 40.dp else 36.dp)
-                    Spacer(Modifier.width(if (tightHeader) 6.dp else if (back) 8.dp else 9.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = chat?.title.orEmpty(),
-                        modifier = Modifier.testTag("chatHeaderTitle"),
-                        color = p.text,
-                        fontSize = if (back) 17.sp else 14.sp,
-                        lineHeight = if (back) 21.sp else 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = if (tightHeader) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val online = chat?.isOnline == true || chat?.statusText.equals("online", ignoreCase = true)
-                    val status = when {
-                        chat == null -> ""
-                        listedChat == null && chat.statusText.isBlank() -> ""
-                        online -> "в сети"
-                        chat.statusText.isNotBlank() -> chat.statusText
-                        else -> "был(а) недавно"
-                    }
-                    if (status.isNotBlank()) {
-                        Text(
-                            text = status,
-                            modifier = Modifier.testTag("chatHeaderStatus"),
-                            color = p.muted,
-                            fontSize = if (back) 13.sp else 12.sp,
-                            lineHeight = if (back) 16.sp else 14.sp,
-                            maxLines = if (tightHeader) 2 else 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            DesktopIconButton(
-                glyph = DesktopGlyph.Search,
-                contentDescription = "Поиск по сообщениям",
-                onClick = { searchChat?.invoke() },
-                enabled = searchChat != null,
-                size = if (back) 48.dp else 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Поиск",
-            )
-            if (back) {
-                CompactChatActions(callChat, openProfile?.let { action -> { action(id) } })
-            } else {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Phone,
-                    contentDescription = "Позвонить",
-                    onClick = { callChat?.invoke() },
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tooltip = "Позвонить",
-                )
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Info,
-                    contentDescription = "Профиль",
-                    onClick = { openProfile?.invoke(id) },
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tooltip = "Профиль",
-                )
-            }
-        }
+        WorkspaceThreadHeader(
+            id = id, chat = chat, listed = listedChat != null, labels = labels,
+            back = back, tightHeader = tightHeader, stackedHeader = stackedHeader,
+            goBack = goBack, searchChat = searchChat, callChat = callChat, openProfile = openProfile,
+        )
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
 
         hooks.historyContextSlot?.invoke()
@@ -884,6 +788,168 @@ private fun ThreadPane(
             onClearVoiceError = hooks.onClearComposerVoiceError,
             compact = back,
         )
+    }
+}
+
+/** Compact identity always receives its full allocated width. At accessibility font sizes or
+ * exceptionally narrow widths, its own row keeps the title legible without reducing action targets. */
+@Composable
+private fun WorkspaceThreadHeader(
+    id: Long,
+    chat: UiChat?,
+    listed: Boolean,
+    labels: ChatLabels,
+    back: Boolean,
+    tightHeader: Boolean,
+    stackedHeader: Boolean,
+    goBack: () -> Unit,
+    searchChat: (() -> Unit)?,
+    callChat: (() -> Unit)?,
+    openProfile: ((Long) -> Unit)?,
+) {
+    val p = workspacePalette.current
+    val geometry = workspaceGeometry()
+    val backAction: @Composable () -> Unit = {
+        DesktopIconButton(
+            glyph = DesktopGlyph.Back,
+            contentDescription = labels.back,
+            onClick = goBack,
+            size = 48.dp,
+            glyphSize = 18.dp,
+            tint = p.text,
+            tooltip = labels.back,
+            modifier = Modifier.testTag("chatBackButton"),
+        )
+    }
+    val identity: @Composable (Modifier) -> Unit = { anchorModifier ->
+        val anchorInteraction = remember(id) { MutableInteractionSource() }
+        val anchorHovered by anchorInteraction.collectIsHoveredAsState()
+        val anchorShape = RoundedCornerShape(geometry.rowRadius.coerceAtMost(10.dp))
+        Row(
+            modifier = anchorModifier
+                .then(if (back) Modifier.heightIn(min = 48.dp) else Modifier)
+                .testTag("chatHeaderProfile")
+                .clip(anchorShape)
+                .background(if (anchorHovered) p.hover else Color.Transparent, anchorShape)
+                .hoverable(anchorInteraction)
+                .then(
+                    if (openProfile != null) {
+                        Modifier
+                            .clickable(
+                                interactionSource = anchorInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = "Открыть профиль",
+                            ) { openProfile(id) }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    } else Modifier
+                )
+                .padding(
+                    horizontal = if (stackedHeader) 8.dp else if (tightHeader) 0.dp else if (back) 2.dp else 6.dp,
+                    vertical = 3.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (chat != null) {
+                WorkspaceAvatar(chat.title, chat.avatar, if (tightHeader) 32.dp else if (back) 40.dp else 36.dp)
+                Spacer(Modifier.width(if (tightHeader) 6.dp else if (back) 8.dp else 9.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                // In Compose 1.13 String Text semantics reconstructs MultiParagraph
+                // at the max constraint but keeps the actual intrinsic layout size.
+                // Measure the compact labels at the allocated width, not wrap-content:
+                // real line wrapping/ellipsis and GetTextLayoutResult agree.
+                val labelWidth = if (back) Modifier.fillMaxWidth() else Modifier
+                Text(
+                    text = chat?.title.orEmpty(),
+                    modifier = labelWidth.testTag("chatHeaderTitle"),
+                    color = p.text,
+                    fontSize = if (back) 17.sp else 14.sp,
+                    lineHeight = if (back) 21.sp else 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = if (tightHeader) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val online = chat?.isOnline == true || chat?.statusText.equals("online", ignoreCase = true)
+                val status = when {
+                    chat == null -> ""
+                    !listed && chat.statusText.isBlank() -> ""
+                    online -> "в сети"
+                    chat.statusText.isNotBlank() -> chat.statusText
+                    else -> "был(а) недавно"
+                }
+                if (status.isNotBlank()) {
+                    Text(
+                        text = status,
+                        modifier = labelWidth.testTag("chatHeaderStatus"),
+                        color = p.muted,
+                        fontSize = if (back) 13.sp else 12.sp,
+                        lineHeight = if (back) 16.sp else 14.sp,
+                        maxLines = if (tightHeader) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+    val searchAction: @Composable () -> Unit = {
+        DesktopIconButton(
+            glyph = DesktopGlyph.Search,
+            contentDescription = "Поиск по сообщениям",
+            onClick = { searchChat?.invoke() },
+            enabled = searchChat != null,
+            size = if (back) 48.dp else 36.dp,
+            glyphSize = 18.dp,
+            tooltip = "Поиск",
+        )
+    }
+    val secondaryActions: @Composable () -> Unit = {
+        if (back) {
+            CompactChatActions(callChat, openProfile?.let { action -> { action(id) } })
+        } else {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Phone,
+                contentDescription = "Позвонить",
+                onClick = { callChat?.invoke() },
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Позвонить",
+            )
+            DesktopIconButton(
+                glyph = DesktopGlyph.Info,
+                contentDescription = "Профиль",
+                onClick = { openProfile?.invoke(id) },
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Профиль",
+            )
+        }
+    }
+    if (back && stackedHeader) {
+        Column(Modifier.fillMaxWidth().background(p.panel).testTag("chatHeader")) {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                backAction()
+                Spacer(Modifier.weight(1f))
+                searchAction()
+                secondaryActions()
+            }
+            identity(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().then(if (back) Modifier.heightIn(min = 56.dp) else Modifier.height(DesktopMetrics.chatHeaderHeight))
+                .background(p.panel).padding(horizontal = if (tightHeader) 0.dp else if (back) 4.dp else 6.dp)
+                .testTag("chatHeader"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (back) backAction()
+            identity(Modifier.weight(1f))
+            searchAction()
+            secondaryActions()
+        }
     }
 }
 
