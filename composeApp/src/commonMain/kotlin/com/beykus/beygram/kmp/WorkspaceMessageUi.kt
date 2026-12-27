@@ -170,14 +170,14 @@ internal fun workspaceMessageFooter(
     return { msg ->
         val reactions = msg.reactions
         if (reactions.isNotEmpty()) {
-            val lifetime = remember(chat.id, msg.id, participantsOwner, participantsProbe) { ReactionMenuLifetime() }
+            val filters = reactions.mapNotNull { reaction -> reaction.participantFilter()?.let { it to reaction.count } }.distinctBy { it.first }
+            val lifetime = remember(chat.id, msg.id, participantsOwner, participantsProbe, filters.map { it.first }) { ReactionMenuLifetime() }
             DisposableEffect(lifetime) { onDispose { lifetime.mounted = false } }
             var requested by remember(lifetime) { mutableStateOf<ParticipantReaction?>(null) }
             val currentDeleted by rememberUpdatedState(msg.deleted)
             fun currentOwner() = lifetime.mounted && participantsOwner != null && participantsOwner > 0L &&
                 participantsGateway != null && participantsGateway.reactionParticipantsOwner.value == participantsOwner &&
                 participantsGateway.reactionParticipantsProbe.value == participantsProbe && !currentDeleted && msg.id > 0L
-            val filters = reactions.mapNotNull { reaction -> reaction.participantFilter()?.let { it to reaction.count } }.distinctBy { it.first }
             val currentFilters by rememberUpdatedState(filters)
             Spacer(Modifier.height(4.dp))
             MessageReactionBar(
@@ -200,7 +200,7 @@ internal fun workspaceMessageFooter(
                 }) else null,
             )
             val initial = requested
-            if (initial != null && currentOwner() && participantsGateway != null && participantsOwner != null) {
+            if (initial != null && currentFilters.any { it.first == initial } && currentOwner() && participantsGateway != null && participantsOwner != null) {
                 ReactionParticipantsDialog(participantsGateway, participantsOwner, participantsProbe, chat.id, msg.id,
                     initial, filters, onDismiss = { requested = null })
             }

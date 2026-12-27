@@ -24,6 +24,7 @@ class ReactionParticipantsAppTest {
             waitUntil(timeoutMillis = 8_000) { gateway.reactionParticipantsOwner.value != null && exists("chatListRow-42") }
             onNodeWithTag("chatListRow-42").performClick()
             waitUntil(timeoutMillis = 8_000) { exists("reactionParticipants-0-👍") }
+            val ordinaryViewCount = native.requestsOf("viewMessages").size
             onNodeWithTag("reactionParticipants-0-⭐", useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag("reactionParticipants-0-👍", useUnmergedTree = true).performTouchInput { longClick() }
             waitUntil(timeoutMillis = 8_000) { hasText("Fixture Alice") && exists("reactionParticipantsMore") }
@@ -36,11 +37,25 @@ class ReactionParticipantsAppTest {
             assertEquals(3, requests.size)
             assertEquals("next", requests[1]["offset"]?.jsonPrimitive?.content)
             native.emitUpdate(buildJsonObject {
-                put("@type", "updateChatHasProtectedContent"); put("chat_id", 42L); put("has_protected_content", true)
+                put("@type", "updateChatHasProtectedContent"); put("chat_id", 44L); put("has_protected_content", true)
             })
             waitUntil(timeoutMillis = 8_000) { !hasText("Fixture channel") && !hasText("Fixture Alice") && !hasText("Fixture Bob") }
             assertTrue(native.requestsOf("getMessageAddedReactions").size == 3)
-            for (rpc in listOf("addMessageReaction", "removeMessageReaction", "addPaidMessageReaction", "viewMessages",
+            onNodeWithText("Закрыть", useUnmergedTree = true).performClick()
+            onNodeWithTag("reactionParticipants-0-👍", useUnmergedTree = true).performTouchInput { longClick() }
+            waitUntil(timeoutMillis = 8_000) { hasText("Fixture Alice") }
+            val changed = reactionTarget(42, 20, canList = false)
+            native.chatHistories[42] = mutableListOf(changed)
+            native.emitUpdate(buildJsonObject {
+                put("@type", "updateMessageInteractionInfo")
+                put("chat_id", 42L); put("message_id", 20L)
+                put("interaction_info", changed.getValue("interaction_info"))
+            })
+            waitUntil(timeoutMillis = 8_000) { !exists("reactionParticipantsDialog") && !hasText("Fixture Alice") &&
+                !exists("reactionParticipants-0-👍") }
+            assertEquals(4, native.requestsOf("getMessageAddedReactions").size)
+            assertEquals(ordinaryViewCount, native.requestsOf("viewMessages").size)
+            for (rpc in listOf("addMessageReaction", "removeMessageReaction", "addPaidMessageReaction",
                 "downloadFile", "openMessageContent", "sendMessage", "setChatDraftMessage"))
                 assertTrue(native.requestsOf(rpc).isEmpty(), "Unexpected reaction read RPC $rpc")
         } finally {

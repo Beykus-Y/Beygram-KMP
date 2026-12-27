@@ -106,6 +106,128 @@ class ReactionParticipantsNativeTest {
         } }
     }
 
+    @Test fun dependentSenderPrivacyMissingAndFreshDenialAreExactAndFailClosed() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(25_000) {
+            val native = EngineTdFixture().apply { installReactionParticipants() }
+            val gateway = TdGateway("fixture-reaction-sender-dependencies", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                gateway.reactionParticipantsOwner.first { it != null }
+                val probe = gateway.reactionParticipantsProbe.value
+                suspend fun open() = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
+                fun pages(first: List<JsonObject>, second: List<JsonObject> = emptyList()) {
+                    native.reactionParticipantPages.value = mapOf(
+                        EngineTdFixture.ReactionPageKey(42, 20, "", "") to
+                            EngineTdFixture.ReactionFixturePage(first, if (second.isEmpty()) "" else "next"),
+                        EngineTdFixture.ReactionPageKey(42, 20, "", "next") to
+                            EngineTdFixture.ReactionFixturePage(second))
+                }
+                val sender44 = addedParticipant(44, chat = true)
+                pages(listOf(sender44, addedParticipant(501), addedParticipant(999), addedParticipant(49, chat = true)),
+                    listOf(sender44, addedParticipant(502)))
+                native.failGetChatIds += 49L
+                val first = open()
+                val initial = first.version.value
+                assertEquals(listOf("Fixture channel", "Fixture Alice", "Недоступный участник", "Недоступный участник"),
+                    assertNotNull(first.page(null, "", initial)).rows.map { it.name })
+                assertTrue(first.isCurrent(initial))
+                // No update: exact shared fresh denial on a repeated sender must
+                // invalidate the previous page, not append a duplicate placeholder.
+                native.chatProtected += 44L
+                assertTrue(runCatching { first.page(null, "next", initial) }.isFailure)
+                assertFalse(first.isCurrent(initial))
+                assertFalse(first.isCurrent(first.version.value))
+                first.close()
+
+                // The native API may now return stale positive metadata. An
+                // already recorded chat denial must prevent the title RPC itself.
+                native.chatProtected -= 44L
+                val stale = open()
+                val previous = native.requestsOf("getChat").count { it["chat_id"]?.jsonPrimitive?.long == 44L }
+                assertEquals("Недоступный участник", assertNotNull(stale.page(null, "", stale.version.value)).rows.first().name)
+                assertEquals(previous, native.requestsOf("getChat").count { it["chat_id"]?.jsonPrimitive?.long == 44L })
+                stale.close()
+
+                native.chatTitles[45] = "TTL sender"
+                pages(listOf(addedParticipant(45, chat = true)))
+                val ttl = open()
+                val ttlVersion = ttl.version.value
+                assertEquals("TTL sender", assertNotNull(ttl.page(null, "", ttlVersion)).rows.single().name)
+                native.emitChatAutoDelete(46, 60)
+                native.emitConnectionState("connectionStateConnecting")
+                gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                assertTrue(ttl.isCurrent(ttlVersion))
+                native.emitChatAutoDelete(45, 60)
+                ttl.version.first { it != ttlVersion }
+                assertFalse(ttl.isCurrent(ttl.version.value))
+                ttl.close()
+
+                native.emitConnectionState("connectionStateReady")
+                gateway.connectionState.first { it == TdConnectionStatus.Ready }
+                // A privacy event received before an otherwise stale GetChat.
+                native.chatTitles[47] = "Must not surface"
+                native.emitChatHasProtectedContent(47, true)
+                native.emitConnectionState("connectionStateConnecting")
+                gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                native.chatProtected -= 47L
+                pages(listOf(addedParticipant(47, chat = true)))
+                val preDenied = open()
+                val preCalls = native.requestsOf("getChat").size
+                assertEquals("Недоступный участник", assertNotNull(preDenied.page(null, "", preDenied.version.value)).rows.single().name)
+                assertTrue(native.requestsOf("getChat").drop(preCalls).none { it["chat_id"]?.jsonPrimitive?.long == 47L })
+                preDenied.close()
+
+                pages(listOf(addedParticipant(501)), listOf(addedParticipant(501), addedParticipant(502)))
+                val user = open()
+                val userVersion = user.version.value
+                assertEquals("Fixture Alice", assertNotNull(user.page(null, "", userVersion)).rows.single().name)
+                native.contactUsers.remove(501)
+                assertTrue(runCatching { user.page(null, "next", userVersion) }.isFailure)
+                assertFalse(user.isCurrent(user.version.value))
+                user.close()
+
+                pages(listOf(addedParticipant(502)))
+                val userUpdate = open()
+                val userUpdateVersion = userUpdate.version.value
+                assertEquals("Fixture Bob", assertNotNull(userUpdate.page(null, "", userUpdateVersion)).rows.single().name)
+                native.emitUpdate(buildJsonObject {
+                    put("@type", "updateUser")
+                    put("user", buildJsonObject {
+                        put("@type", "user"); put("id", 502L); put("first_name", "Fixture Bob")
+                        put("have_access", false)
+                        put("type", buildJsonObject { put("@type", "userTypeDeleted") })
+                    })
+                })
+                userUpdate.version.first { it != userUpdateVersion }
+                assertFalse(userUpdate.isCurrent(userUpdate.version.value))
+                userUpdate.close()
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
+    @Test fun heldDependentSenderResponseCannotPublishAfterPrivacyUpdate() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(25_000) {
+            val native = EngineTdFixture().apply { installReactionParticipants() }
+            val gateway = TdGateway("fixture-reaction-held-sender", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                gateway.reactionParticipantsOwner.first { it != null }
+                val session = assertNotNull(gateway.openReactionParticipants(42, 20, gateway.reactionParticipantsProbe.value))
+                val version = session.version.value
+                native.deferredGetChatIds += 44L
+                val delayed = async { runCatching { session.page(null, "", version) } }
+                withTimeout(4_000) { while (native.deferredGetChats[44L] == null) delay(10) }
+                native.emitChatHasProtectedContent(44, true)
+                session.version.first { it != version }
+                native.chatProtected -= 44L // deliberately stale positive native response
+                native.answerDeferredGetChat(44)
+                assertTrue(delayed.await().isFailure)
+                assertFalse(session.isCurrent(session.version.value))
+                session.close()
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun heldParticipantsResponseCannotResolveNamesAfterOwnerProbeOrPrivacyRetiresReceipt() = runTest {
         withContext(Dispatchers.Default) { withTimeout(25_000) {
             val native = EngineTdFixture().apply { installReactionParticipants() }

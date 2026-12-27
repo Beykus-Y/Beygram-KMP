@@ -35,6 +35,7 @@ internal fun Message.canListReactionParticipants(): Boolean = canExposeReactionP
 internal suspend fun readReactionParticipants(
     chatId: Long, messageId: Long, filter: ParticipantReaction?, offset: String,
     dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
+    resolveSender: suspend (TdFunction<out TdObject>) -> TdObject?,
     stillCurrent: () -> Boolean,
     chatAllowed: (Chat) -> Boolean,
     rowAllowed: (Message) -> Boolean,
@@ -72,13 +73,13 @@ internal suspend fun readReactionParticipants(
         val name = if (names.containsKey(key)) names[key] else {
             val label = when (sender) {
                 is MessageSenderUser -> {
-                    val user = dispatch(GetUser(userId = sender.userId)) as User
-                    if (user.id != sender.userId || !user.haveAccess || user.type is UserTypeDeleted) null
+                    val user = resolveSender(GetUser(userId = sender.userId)) as? User
+                    if (user == null || user.id != sender.userId || !user.haveAccess || user.type is UserTypeDeleted) null
                     else listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ").take(256)
                 }
                 is MessageSenderChat -> {
-                    val source = dispatch(GetChat(chatId = sender.chatId)) as Chat
-                    if (source.id != sender.chatId || source.type is ChatTypeSecret || source.hasProtectedContent ||
+                    val source = resolveSender(GetChat(chatId = sender.chatId)) as? Chat
+                    if (source == null || source.id != sender.chatId || source.type is ChatTypeSecret || source.hasProtectedContent ||
                         source.messageAutoDeleteTime != 0) null else source.title.take(256)
                 }
                 else -> null

@@ -587,6 +587,26 @@ private fun TelegramSurface(
         if (selected?.id == chatId) reactionsByMessage = loaded
     }
 
+    LaunchedEffect(tdGateway, selected?.id, pinnedOwner, pinnedProbe, login) {
+        val native = tdGateway ?: return@LaunchedEffect
+        val chatId = selected?.id ?: return@LaunchedEffect
+        val owner = pinnedOwner ?: return@LaunchedEffect
+        if (login != LoginStep.Ready) return@LaunchedEffect
+        fun current() = selected?.id == chatId && native.reactionParticipantsOwner.value == owner &&
+            native.reactionParticipantsProbe.value == pinnedProbe
+        native.reactionParticipantsChanges.collect { change ->
+            if (change.chatId != chatId || change.probe != pinnedProbe || !current() ||
+                change.messageId !in reactionsByMessage) return@collect
+            // A native capability/filter loss is authoritative immediately.
+            // Never enable from update-only metadata; a fresh complete message
+            // projection owns eligibility. Ordinary emoji actions stay intact.
+            reactionsByMessage = reactionsByMessage + (change.messageId to
+                reactionsByMessage[change.messageId].orEmpty().map { reaction ->
+                    reaction.copy(canListParticipants = reaction.participantFilter()?.let { it in change.filters } == true)
+                })
+        }
+    }
+
     if (login == LoginStep.Ready) {
         val chat = selected?.takeUnless { archiveOpen && !archiveVerified }
         val composerWindowRevision = historyScrollRevision

@@ -30,3 +30,5 @@ uses GetChat, GetMessage, then GetMessageAddedReactions with native page size
   compact reaction chip long press, append, filter and removing old names
   on privacy revocation. Synthetic TDLib fixtures only; CI/real-device/account
   unverified at authoring.
+
+Review hardening: sender chat/user dependencies are bounded per exact native session (800 total), registered before lookup and kept until close. A fresh same-sender denial or matching protected/TTL/user-inaccessible update retires previously displayed names; already known chat privacy facts prevent stale positive metadata from being queried. First unseen 404 or inaccessible identity is a placeholder, not a page failure. The selected native reaction capability/filter retiring closes the mounted sheet; changed receipts require a new session.
