@@ -961,6 +961,7 @@ private fun TelegramSurface(
                             loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },
                             canLoadOlder = canPage,
+                            historyStartKnown = gateway.supportsOlderHistory && timeline.oldestBoundaryKnown,
                             loadingOlder = paging,
                             paginationError = pageError,
                             canLoadMoreChats = foldersGateway != null && activeLoadState.hasMore &&

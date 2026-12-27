@@ -27,6 +27,10 @@ data class UiChat(
 
 enum class UiMessageStatus { Sent, Pending, Failed }
 
+/** A civil day projected from the existing authorized message timestamp, not from its display time. */
+@Immutable
+data class UiMessageDay(val key: String, val label: String)
+
 data class UiMessage(
     val id: Long,
     val text: String,
@@ -39,6 +43,7 @@ data class UiMessage(
     val edited: Boolean = false,
     val originalText: String? = null,
     val reactions: List<UiReaction> = emptyList(),
+    val day: UiMessageDay? = null,
     val replyTargetId: Long? = null,
 )
 
@@ -70,6 +75,8 @@ data class ChatWorkspaceState(
     val historyScrollRevision: Long = 0L,
     /** A private chat opened from contacts may not yet be in the active folder. */
     val selectedChat: UiChat? = null,
+    /** True only when the loaded history has a proven native beginning, not merely a disabled paging button. */
+    val historyStartKnown: Boolean = false,
 )
 
 data class ChatWorkspaceActions(
