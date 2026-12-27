@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -638,6 +639,20 @@ fun DesktopIconButton(
     tooltip: String? = contentDescription,
     shape: Shape? = null,
 ) {
+    val compactActionClose = LocalCompactChatActionClose.current
+    if (compactActionClose != null) {
+        val p = workspacePalette.current
+        // Only a compact row-action menu opts in; the real caller supplies the
+        // label and enabled guard, and the original modifier retains its test tag.
+        DropdownMenuItem(
+            text = { Text(contentDescription) },
+            leadingIcon = { DesktopGlyphIcon(glyph, if (enabled) tint ?: p.text else p.disabled, Modifier.size(glyphSize)) },
+            onClick = { compactActionClose(); onClick() },
+            enabled = enabled,
+            modifier = modifier.heightIn(min = 48.dp).semantics { this.contentDescription = contentDescription },
+        )
+        return
+    }
     val p = workspacePalette.current
     val g = workspaceGeometry()
     val effectiveShape = shape ?: if (g.roundButtons) CircleShape else RoundedCornerShape(g.buttonRadius)
