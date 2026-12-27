@@ -21,6 +21,8 @@ data class UiChat(
     val statusText: String = "",
     val lastMessageOutgoing: Boolean = false,
     val lastMessageRead: Boolean = false,
+    /** Native folder summary marks secret chats; compact previews must not display their text. */
+    val isSecret: Boolean = false,
 )
 
 enum class UiMessageStatus { Sent, Pending, Failed }

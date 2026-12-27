@@ -24,7 +24,8 @@ class ChatArchiveAndroidTest {
         waitUntil(timeoutMillis = 8_000) { exists("archiveNav") && exists("chatListRow-22") }
         onNodeWithTag("chatListRow-33").assertDoesNotExist()
         onNodeWithTag("archiveNav").assertIsDisplayed().performClick()
-        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") && exists("archiveMove-33") }
+        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") }
+        onNodeWithTag("archiveMove-33").assertDoesNotExist()
         onNodeWithTag("chatListRow-22").assertDoesNotExist()
         // Actual Back on the archive list exits without a native move,
         // new archive page or change to the selected Main list.
@@ -37,11 +38,20 @@ class ChatArchiveAndroidTest {
             assertEquals(ChatListFilterTarget.Main, fixture.activeChatList.value)
         }
         onNodeWithTag("archiveNav").performClick()
-        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") && exists("archiveMove-33") }
+        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") }
+        onNodeWithTag("chatListRow-33").performTouchInput { longClick() }
+        waitUntil(timeoutMillis = 8_000) { exists("archiveMove-33") }
+        onNodeWithText("Вернуть").assertIsDisplayed()
+        // Opening the real action menu must not itself move anything.
+        runOnIdle { assertEquals(emptyList<Pair<Long, Boolean>>(), fixture.moves) }
         onNodeWithTag("archiveMove-33", useUnmergedTree = true).assertIsEnabled().performClick()
         waitUntil(timeoutMillis = 8_000) { !exists("chatListRow-33") }
         onNodeWithTag("archiveNav").performClick()
-        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") && exists("archiveMove-22") }
+        waitUntil(timeoutMillis = 8_000) { exists("chatListRow-33") && exists("chatListRow-22") }
+        onNodeWithTag("archiveMove-22").assertDoesNotExist()
+        onNodeWithTag("chatListRow-22").performTouchInput { longClick() }
+        waitUntil(timeoutMillis = 8_000) { exists("archiveMove-22") }
+        onNodeWithText("В архив").assertIsDisplayed()
         onNodeWithTag("archiveMove-22", useUnmergedTree = true).assertIsEnabled().performClick()
         waitUntil(timeoutMillis = 8_000) { !exists("chatListRow-22") }
         onNodeWithTag("archiveNav").performClick()
