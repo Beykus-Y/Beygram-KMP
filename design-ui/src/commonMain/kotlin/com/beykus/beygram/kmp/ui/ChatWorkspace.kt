@@ -739,8 +739,8 @@ private fun ThreadPane(
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("chatTimeline"),
                 state = scroll,
                 reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = if (back) 10.dp else 14.dp, vertical = 10.dp),
-                verticalArrangement = if (back) Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp, Alignment.Bottom)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = if (back) 16.dp else 10.dp),
+                verticalArrangement = if (back) Arrangement.spacedBy(0.dp, Alignment.Bottom)
                     else Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp),
             ) {
                 items(grouped, key = { it.message.id }) { item ->
@@ -763,7 +763,7 @@ private fun ThreadPane(
                 }
             }
         }
-        hooks.composerTopSlot?.invoke()
+        CompositionLocalProvider(LocalCompactReplyChrome provides back) { hooks.composerTopSlot?.invoke() }
         hooks.textDraft?.let { binding ->
             binding.statusText?.let { status ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -993,7 +993,8 @@ private fun TimelineMessageRow(item: TimelineItem, hooks: ChatWorkspaceHooks, la
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = if (item.isFirstInGroup && !item.isVeryFirst) 6.dp else 0.dp),
+            .padding(top = if (compactBubbleMaxWidth != null) compactThreadCadence(item.isVeryFirst,item.isFirstInGroup)
+                else if (item.isFirstInGroup && !item.isVeryFirst) 6.dp else 0.dp),
         horizontalArrangement = if (msg.outgoing) Arrangement.End else Arrangement.Start,
     ) {
         val bubbleContent: @Composable () -> Unit = { TimelineBubble(item, hooks, labels, compactBubbleMaxWidth) }
@@ -1012,7 +1013,8 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
     val last = item.isLastInGroup
     val outer = geometry.bubbleRadius
     val inner = geometry.bubbleInnerRadius
-    val shape = if (outgoing) {
+    val compact = compactBubbleMaxWidth != null
+    val shape = if (compact) compactThreadBubbleShape(outgoing,geometry) else if (outgoing) {
         RoundedCornerShape(
             topStart = outer,
             topEnd = if (first) outer else inner,
@@ -1031,8 +1033,10 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
     Column(
         modifier = Modifier
             .widthIn(max = compactBubbleMaxWidth ?: 460.dp)
-            .workspaceBubble(shape, bubbleColor)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .then(if (compact) Modifier.compactThreadBubble(shape,bubbleColor).testTag("compactMessageBubble-${msg.id}")
+                else Modifier.workspaceBubble(shape,bubbleColor))
+            .padding(start = if (compact) 12.dp else 11.dp, end = if (compact) 12.dp else 11.dp,
+                top = if (compact) 8.dp else 6.dp, bottom = 6.dp),
     ) {
         val handledCustom = hooks.messageCustomMedia?.invoke(msg) ?: false
         val media = msg.media
@@ -1041,8 +1045,11 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
         val hasAttachment = media != null || handledCustom
         if (hasAttachment && showText) Spacer(Modifier.height(4.dp))
         val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom
-        val inlineMeta = showText && !hasExtra && msg.media == null && !msg.text.contains('\n') && msg.text.length <= 46
-        if (inlineMeta) {
+        val compactPlain = compact && showText && !hasExtra && msg.media == null
+        val inlineMeta = !compact && showText && !hasExtra && msg.media == null && !msg.text.contains('\n') && msg.text.length <= 46
+        if (compactPlain) {
+            CompactThreadText(msg)
+        } else if (inlineMeta) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = msg.text,
@@ -1107,7 +1114,7 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                 lineHeight = 14.sp,
             )
         }
-        if (!inlineMeta) WorkspaceMessageMeta(msg)
+        if (!inlineMeta && !compactPlain) WorkspaceMessageMeta(msg,compact=compact)
         hooks.messageFooterSlot?.invoke(msg)
     }
 }
@@ -1150,9 +1157,9 @@ private fun MessageComposer(
                     onValueChange = onDraftChange,
                     enabled = enabled,
                     modifier = fieldModifier
-                        .heightIn(min = 34.dp, max = 120.dp)
+                        .heightIn(min = if (compact) 48.dp else 34.dp, max = 120.dp)
                         .testTag("composerField")
-                        .padding(horizontal = 6.dp)
+                        .padding(start = if (compact) 16.dp else 6.dp, end = if (compact) 12.dp else 6.dp)
                         .onPreviewKeyEvent {
                             if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
                                 (it.isCtrlPressed || it.isMetaPressed) && canSubmit(draft, enabled)
@@ -1161,14 +1168,14 @@ private fun MessageComposer(
                             } else false
                         },
                     textStyle = TextStyle(color = p.text, fontSize = if (compact) 16.sp else 14.sp,
-                        lineHeight = if (compact) 22.sp else 19.sp),
+                        lineHeight = if (compact) 24.sp else 19.sp),
                     cursorBrush = SolidColor(p.accent),
                     maxLines = 5,
                     decorationBox = { innerTextField ->
-                        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = if (compact) 12.dp else 6.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
                                 Text(labels.message, color = p.muted, fontSize = if (compact) 16.sp else 14.sp,
-                                    lineHeight = if (compact) 22.sp else 19.sp, maxLines = 1)
+                                    lineHeight = if (compact) 24.sp else 19.sp, maxLines = 1)
                             }
                             innerTextField()
                         }
@@ -1182,9 +1189,11 @@ private fun MessageComposer(
                         contentDescription = "Прикрепить файл",
                         onClick = attach,
                         enabled = enabled,
-                        size = if (compact) 44.dp else 36.dp,
-                        glyphSize = if (compact) 21.dp else 18.dp,
+                        size = if (compact) 48.dp else 36.dp,
+                        glyphSize = if (compact) 24.dp else 18.dp,
                         tooltip = "Прикрепить файл",
+                        shape = if (compact) CircleShape else null,
+                        modifier = if (compact) Modifier.testTag("compactComposerAttach") else Modifier,
                     )
                 } else {
                     Spacer(Modifier.width(4.dp))
@@ -1197,9 +1206,9 @@ private fun MessageComposer(
                         contentDescription = labels.send,
                         onClick = send,
                         enabled = canSubmit(draft, enabled),
-                        filled = true,
+                        filled = !compact || canSubmit(draft, enabled),
                         size = if (compact) 48.dp else 34.dp,
-                        glyphSize = if (compact) 21.dp else 16.dp,
+                        glyphSize = if (compact) 24.dp else 16.dp,
                         tooltip = labels.send,
                         shape = if (compact) CircleShape else null,
                         modifier = Modifier.testTag("composerSend"),
@@ -1210,9 +1219,9 @@ private fun MessageComposer(
                         contentDescription = "Голосовое сообщение",
                         onClick = { startVoice?.invoke() },
                         enabled = enabled && (!compact || startVoice != null),
-                        filled = compact,
+                        filled = compact && enabled && startVoice != null,
                         size = if (compact) 48.dp else 36.dp,
-                        glyphSize = if (compact) 21.dp else 18.dp,
+                        glyphSize = if (compact) 24.dp else 18.dp,
                         tooltip = "Голосовое сообщение",
                         shape = if (compact) CircleShape else null,
                     )
@@ -1220,21 +1229,23 @@ private fun MessageComposer(
             }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = DesktopMetrics.composerMinHeight)
-                    .padding(horizontal = if (compact) 8.dp else 6.dp, vertical = if (compact) 6.dp else 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = if (compact) 10.dp else 6.dp, vertical = if (compact) (if (geometry.glass) 4.dp else 8.dp) else 5.dp),
+                verticalAlignment = if (compact) Alignment.Bottom else Alignment.CenterVertically,
             ) {
                 if (compact) {
-                    Row(
-                        Modifier.weight(1f).heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(if (geometry.classic) 8.dp else 24.dp))
-                            .background(p.searchField).testTag("compactComposerPill")
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    if (attach != null) {
                         attachAction()
-                        editor(Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(if (geometry.classic) 4.dp else 20.dp))
+                            .background(p.searchField).testTag("compactComposerPill"),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        editor(Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.width(8.dp))
                 } else {
                     attachAction()
                     editor(Modifier.weight(1f))
