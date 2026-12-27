@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -41,6 +42,8 @@ import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.ui.WithCompactWarmWorkspace
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** One playable entry in the player queue. Provider rows may resolve their stream lazily when they become current. */
 internal data class QueueTrack(
@@ -136,6 +139,49 @@ internal class MusicSession(
     internal val telegramRestoreDormant get() = dormantTelegramRestore
     internal val telegramResumeWritable get() = !dormantTelegramRestore && (currentTrack?.telegramMusic == null || preparedTelegram != null)
     private var preparedTelegram by mutableStateOf<TelegramMusicTrack?>(null)
+    private var artworkJob: Job? = null
+    private val artworkReadLock = Mutex() // at most one local decode per session, including cancelling a native decoder
+    private data class CurrentArtwork(val generation: Long, val track: QueueTrack, val bitmap: ImageBitmap)
+    private var localArtwork by mutableStateOf<CurrentArtwork?>(null)
+
+    /** No persistent or cross-account bitmap cache; every read is tied to one prepared occurrence. */
+    internal val embeddedArtwork: ImageBitmap?
+        get() {
+            val cover = localArtwork ?: return null
+            val telegram = cover.track.telegramMusic
+            return cover.bitmap.takeIf { cover.generation == generation && currentTrack === cover.track &&
+                !dormantTelegramRestore && error.isEmpty() &&
+                (telegram == null || (preparedTelegram === telegram && telegram.allowed())) }
+        }
+
+    private fun clearEmbeddedArtwork() {
+        artworkJob?.cancel()
+        artworkJob = null
+        localArtwork = null
+    }
+
+    private fun loadEmbeddedArtwork(media: MusicMedia, track: QueueTrack, active: Long) {
+        val source = (media as? MusicMedia.Local)?.artworkSource ?: return
+        if (!track.artworkUrl.isNullOrBlank()) return
+        // The IO task runs after the exact current deck has been prepared. Cancellation
+        // handles next/stop; the capability additionally checks the live native grant.
+        artworkJob = scope.launch {
+            val image = try {
+                withContext(ioDispatcher) {
+                    artworkReadLock.withLock {
+                        if (track.telegramMusic?.allowed() == false) null else source.load()
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { null }
+            if (generation == active && currentTrack === track && !dormantTelegramRestore && error.isEmpty() &&
+                enforceTelegramMusicAuthority() && image != null) {
+                val telegram = track.telegramMusic
+                if (telegram == null || (preparedTelegram === telegram && telegram.allowed()))
+                    localArtwork = CurrentArtwork(active, track, image)
+            }
+        }
+    }
     private var pendingQueue: Pair<List<QueueTrack>, Int>? = null
     private var lastEofPositionMs: Long? = null
     var pausedExternally by mutableStateOf(false)
@@ -274,6 +320,7 @@ internal class MusicSession(
         val entries = tracks.map { it.telegramMusic ?: return false }
         if (entries.any { !it.allowed() || !it.origin.valid || it.origin.owner != entries[index].origin.owner } ||
             entries.map { it.origin }.distinct().size != entries.size) return false
+        clearEmbeddedArtwork()
         ++generation
         ++queueRevision
         queue = tracks
@@ -314,6 +361,7 @@ internal class MusicSession(
             runCatching { output.pause() }
             preparedTelegram = null
         }
+        clearEmbeddedArtwork()
         dormantTelegramRestore = false
         val active = ++generation
         ++queueRevision
@@ -369,6 +417,7 @@ internal class MusicSession(
                 status = output.snapshot()
                 if (status.durationMs > 0L) lastKnownDurationMs = status.durationMs
                 advancing = status.playing || status.starting
+                loadEmbeddedArtwork(media, track, active)
             } catch (_: TimeoutCancellationException) {
                 if (generation == active) {
                     output.clear()
@@ -822,6 +871,7 @@ internal class MusicSession(
     }
 
     fun stop() {
+        clearEmbeddedArtwork()
         if (preparedTelegram != null || currentTrack?.telegramMusic != null) runCatching { deck?.pause() }
         preparedTelegram = null
         dormantTelegramRestore = false

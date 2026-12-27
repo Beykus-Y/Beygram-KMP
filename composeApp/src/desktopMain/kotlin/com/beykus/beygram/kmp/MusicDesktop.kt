@@ -73,6 +73,6 @@ internal class JvmClipDeck : MusicDeck {
             fileFilter = FileNameExtensionFilter("Audio (WAV, MP3, M4A, AAC, FLAC, OGG)", "wav", "mp3", "m4a", "aac", "flac", "ogg")
         }
         if (picker.showOpenDialog(null) == JFileChooser.APPROVE_OPTION)
-            onAudio(picker.selectedFile.name, MusicMedia.Local(picker.selectedFile.absolutePath))
+            onAudio(picker.selectedFile.name, desktopPickedMusicMedia(picker.selectedFile))
     }
 }

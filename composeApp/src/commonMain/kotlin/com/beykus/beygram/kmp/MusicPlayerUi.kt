@@ -105,8 +105,9 @@ internal fun TrackCover(
     modifier: Modifier = Modifier,
     corner: Dp = 12.dp,
     symbolSize: TextUnit = 20.sp,
+    embeddedArtwork: ImageBitmap? = null,
 ) {
-    val image = LocalTrackArtworkOverride.current ?: rememberRemoteArtwork(artworkUrl)
+    val image = LocalTrackArtworkOverride.current ?: embeddedArtwork ?: rememberRemoteArtwork(artworkUrl)
     Box(
         modifier
             .clip(RoundedCornerShape(corner))
@@ -132,7 +133,7 @@ internal fun TrackCover(
 }
 
 /**
- * Isolated blurred cover backdrop layer. Intentionally reads ONLY [artworkUrl] and theme tokens
+ * Isolated blurred cover backdrop layer. Intentionally reads ONLY the artwork and theme tokens
  * (never `positionMs` or playback ticks) so Skiko [BlurEffect] is never recalculated per tick.
  */
 @Composable
@@ -140,11 +141,12 @@ internal fun BlurredPlayerBackdrop(
     artworkUrl: String?,
     modifier: Modifier = Modifier,
     alwaysBlurCover: Boolean = false,
+    embeddedArtwork: ImageBitmap? = null,
 ) {
     val p = workspaceColors()
     val geometry = workspaceGeometry()
     val dark = p.background.luminance() < 0.5f
-    val image = LocalTrackArtworkOverride.current ?: rememberRemoteArtwork(artworkUrl)
+    val image = LocalTrackArtworkOverride.current ?: embeddedArtwork ?: rememberRemoteArtwork(artworkUrl)
     // One BlurEffect instance per composition instead of recreating it inside graphicsLayer on every draw.
     val coverBlur = remember { BlurEffect(52f, 52f, TileMode.Clamp) }
 
@@ -223,7 +225,7 @@ internal fun ChatListMusicDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TrackCover(artworkUrl, Modifier.size(40.dp), corner = 8.dp, symbolSize = 14.sp)
+            TrackCover(artworkUrl, Modifier.size(40.dp), corner = 8.dp, symbolSize = 14.sp, embeddedArtwork = session.embeddedArtwork)
             Column(Modifier.weight(1f)) {
                 Text(
                     text = session.title,
@@ -416,7 +418,7 @@ internal fun DesktopPlayerSidePanel(
             .testTag("desktopPlayerSidePanel"),
     ) {
         if (geometry.glass) {
-            BlurredPlayerBackdrop(artworkUrl = artworkUrl, modifier = Modifier.clip(panelShape))
+            BlurredPlayerBackdrop(artworkUrl = artworkUrl, modifier = Modifier.clip(panelShape), embeddedArtwork = session.embeddedArtwork)
         }
         Column(Modifier.fillMaxSize()) {
             // Top bar: tabs + Expand Focus Mode + Close
@@ -591,6 +593,7 @@ internal fun FullMusicPlayer(
             artworkUrl = artworkUrl,
             alwaysBlurCover = true,
             modifier = Modifier.fillMaxSize(),
+            embeddedArtwork = session.embeddedArtwork,
         )
 
         if (wideDesktop) {
@@ -799,7 +802,8 @@ private fun PlayerControlsBody(
             .testTag("playerCover"),
         contentAlignment = Alignment.Center,
     ) {
-        TrackCover(artworkUrl, Modifier.fillMaxSize(), corner = 22.dp, symbolSize = if (compact) 48.sp else 64.sp)
+        TrackCover(artworkUrl, Modifier.fillMaxSize(), corner = 22.dp, symbolSize = if (compact) 48.sp else 64.sp,
+            embeddedArtwork = session.embeddedArtwork)
     }
     Spacer(Modifier.height(if (compact) 12.dp else 16.dp))
     Text(

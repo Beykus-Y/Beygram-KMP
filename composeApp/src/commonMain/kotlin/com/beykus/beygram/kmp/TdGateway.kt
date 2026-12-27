@@ -1230,7 +1230,10 @@ class TdGateway internal constructor(
         if (file.mediaEvent().let { it.bytes?.let { size -> size > grant.ref.byteLimit } == true || it.downloaded > grant.ref.byteLimit }) return null
         val path = checkedTelegramMusicPath(databaseDirectory,file.local.path,grant.ref.byteLimit) ?: return null
         if (!musicAllowed(grant)) return null
-        return MusicMedia.Local(path)
+        // Artwork is an optional capability on this already-prepared exact file only.
+        // Metadata/library inspection never invokes it or creates another native request.
+        val artwork = telegramEmbeddedArtworkSource(databaseDirectory,path,grant.ref.byteLimit) { musicAllowed(grant) }
+        return MusicMedia.Local(path,artwork)
     }
 
     override fun transferMedia(ref: ChatMediaRef): Flow<ChatMediaTransfer> = downloads.observe(ref)
