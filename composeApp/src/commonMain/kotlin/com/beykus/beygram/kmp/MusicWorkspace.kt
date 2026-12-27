@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,14 +19,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
 import com.beykus.beygram.kmp.music.*
 import com.beykus.beygram.kmp.ui.DesktopChromeSlots
 import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.LocalAppearanceNightToggle
 import com.beykus.beygram.kmp.ui.stickers.LocalChatPlaybackActiveUi
@@ -1004,54 +1009,101 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         focus.clearFocus(force = true)
         playerExpanded = true
     }
-    val railTop: (@Composable () -> Unit)? = if (openSettings != null) {
-        {
-            // Top burger opens the compact 280dp navigation drawer (distinct from the bottom Settings gear).
+    val menuAction: (@Composable (Dp) -> Unit)? = if (openSettings != null) {
+        { size ->
+            // The same drawer action is available on wide rail and compact list.
             DesktopIconButton(
                 glyph = DesktopGlyph.Menu,
                 contentDescription = "Меню",
                 onClick = { drawerOpen = !drawerOpen },
                 selected = drawerOpen,
-                size = 36.dp,
+                size = size,
                 glyphSize = 18.dp,
                 tooltip = "Меню",
                 modifier = Modifier.testTag("drawerTrigger"),
             )
         }
     } else null
+    val railTop: (@Composable () -> Unit)? = if (menuAction != null) {
+        { menuAction(36.dp) }
+    } else null
+    val navigationActions: @Composable (Dp) -> Unit = { size ->
+        DesktopIconButton(
+            glyph = DesktopGlyph.Music,
+            contentDescription = "Музыка",
+            onClick = { showMusic(!music) },
+            selected = music,
+            size = size,
+            glyphSize = 18.dp,
+            tooltip = "Музыка",
+            modifier = Modifier.testTag("musicNavButton"),
+        )
+        if (openAppearance != null) {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Appearance,
+                contentDescription = "Оформление",
+                onClick = openAppearance,
+                size = size,
+                glyphSize = 18.dp,
+                tooltip = "Оформление",
+                modifier = Modifier.testTag("appearanceNavButton"),
+            )
+        }
+        if (openSettings != null) {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Settings,
+                contentDescription = "Настройки",
+                onClick = openSettings,
+                size = size,
+                glyphSize = 18.dp,
+                tooltip = "Настройки",
+                modifier = Modifier.testTag("settingsNavButton"),
+            )
+        }
+    }
     val railBottom: @Composable () -> Unit = {
         Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            navigationActions(36.dp)
+        }
+    }
+    // Phone chrome follows the original MainTabs host: labelled destinations at
+    // the bottom; settings/appearance shortcuts are not four anonymous rail icons.
+    val compactHeaderActions: @Composable () -> Unit = {
+        menuAction?.invoke(48.dp)
+        if (openAppearance != null) {
             DesktopIconButton(
-                glyph = DesktopGlyph.Music,
-                contentDescription = "Музыка",
-                onClick = { showMusic(!music) },
-                selected = music,
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Музыка",
-                modifier = Modifier.testTag("musicNavButton"),
+                glyph = DesktopGlyph.Appearance,
+                contentDescription = "Оформление",
+                onClick = openAppearance,
+                size = 48.dp,
+                glyphSize = 20.dp,
+                tooltip = "Оформление",
+                modifier = Modifier.testTag("appearanceNavButton"),
             )
-            if (openAppearance != null) {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Appearance,
-                    contentDescription = "Оформление",
-                    onClick = openAppearance,
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tooltip = "Оформление",
-                    modifier = Modifier.testTag("appearanceNavButton"),
-                )
+        }
+    }
+    val compactListNavigation: @Composable (Boolean, Boolean, () -> Unit) -> Unit = { contactsAvailable, contactsSelected, onChats ->
+        val colors = workspaceColors()
+        val g = workspaceGeometry()
+        val capsule = RoundedCornerShape(if (g.glass) 24.dp else if (g.tonal) 20.dp else 0.dp)
+        // The glass material is concentrated in the dock, not a floating
+        // desktop panel wrapped around the entire phone.
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(start = if (g.classic) 0.dp else 12.dp, end = if (g.classic) 0.dp else 12.dp,
+                    bottom = if (g.classic) 0.dp else 8.dp)
+                .clip(capsule).background(colors.panel)
+                .then(if (g.classic) Modifier else Modifier.border(1.dp, colors.line, capsule))
+                .padding(horizontal = 4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            CompactNavDestination("Чаты", DesktopGlyph.Chat, !contactsSelected, "compactChatsTab", onChats, Modifier.weight(1f))
+            CompactNavDestination("Музыка", DesktopGlyph.Music, false, "musicNavButton", { showMusic(true) }, Modifier.weight(1f))
+            if (contactsAvailable && onOpenContacts != null) {
+                CompactNavDestination("Контакты", DesktopGlyph.Users, contactsSelected, "contactsNavButton", onOpenContacts, Modifier.weight(1f))
             }
             if (openSettings != null) {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Settings,
-                    contentDescription = "Настройки",
-                    onClick = openSettings,
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tooltip = "Настройки",
-                    modifier = Modifier.testTag("settingsNavButton"),
-                )
+                CompactNavDestination("Настройки", DesktopGlyph.Settings, false, "settingsNavButton", openSettings, Modifier.weight(1f))
             }
         }
     }
@@ -1059,13 +1111,14 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val wideLayout = maxWidth >= 880.dp
     val chatListBottomDock: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
         {
+            val usableWide = !LocalDesktopChrome.current.compactLayout
             ChatListMusicDock(
                 session = s,
-                panelOpen = playerSidePanelOpen,
+                panelOpen = playerSidePanelOpen && usableWide,
                 onTogglePanel = {
-                    // Under 880dp the side panel is not rendered: open the full player instead of
-                    // toggling an invisible panel (no dead click).
-                    if (wideLayout) {
+                    // Use the same post-inset breakpoint as ChatWorkspace; a
+                    // compact phone cannot toggle an unplaced desktop player.
+                    if (usableWide) {
                         val next = !playerSidePanelOpen
                         playerSidePanelOpen = next
                         if (next) onPlayerPanelOpened?.invoke()
@@ -1092,16 +1145,19 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         chatListBottomDock = chatListBottomDock,
         rightPanel = rightPlayerPanel,
         rightPanelWidth = 380.dp,
+        compactHeaderActions = compactHeaderActions,
+        compactListNavigation = compactListNavigation,
+        chatBackEnabled = !playerExpanded && !drawerOpen && !music,
     )
     run {
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        WorkspaceSafeContent { compactLayout ->
             // Keep chat and its unsent draft composed while the music screen overlays it.
             Box(Modifier.fillMaxSize().layout { measurable,constraints ->
                 val child=measurable.measure(constraints)
                 layout(child.width,child.height) { if(!music && !playerExpanded) child.place(0,0) }
             }) {
                 CompositionLocalProvider(
-                    LocalDesktopChrome provides desktopSlots,
+                    LocalDesktopChrome provides desktopSlots.copy(compactLayout = compactLayout),
                     LocalTelegramMusicAction provides playTelegramMusic,
                     LocalChatPlaybackActive provides !music,
                     LocalChatPlaybackActiveUi provides !music,
@@ -1127,6 +1183,16 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                         )
                     }
                 }
+            }
+        }
+        // Registered after the chat content so visible overlays have priority
+        // over in-chat hardware Back on Android. No handler on the root list.
+        WorkspaceSystemBackHandler(enabled = playerExpanded || drawerOpen || music) {
+            when {
+                playerExpanded -> playerExpanded = false
+                drawerOpen -> drawerOpen = false
+                music -> showMusic(false)
+                else -> Unit
             }
         }
         DesktopSideDrawer(
@@ -1168,6 +1234,52 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     }
     }
 }
+@Composable
+private fun CompactNavDestination(
+    label: String,
+    glyph: DesktopGlyph,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = workspaceColors()
+    val g = workspaceGeometry()
+    val ink = if (selected) p.accent else p.muted
+    Column(
+        modifier.heightIn(min = 60.dp).testTag(tag)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            Modifier.widthIn(max = 56.dp).fillMaxWidth().height(29.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected && !g.classic) p.selection else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            DesktopGlyphIcon(glyph, ink, Modifier.size(22.dp), strokeScale = 1f)
+        }
+        Text(label, color = ink, fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** ChatWorkspace receives these exact usable constraints, not the outer window
+ * before safe drawing insets. Keep the hardware Back decision at the same
+ * 880dp breakpoint even when a cutout reduces a near-boundary viewport. */
+@Composable
+internal fun WorkspaceSafeContent(
+    insets: WindowInsets = WindowInsets.safeDrawing,
+    content: @Composable (compactLayout: Boolean) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
+        content(maxWidth < 880.dp)
+    }
+}
+
 @Composable
 internal fun MusicLibraryScreen(
     session: MusicSession,

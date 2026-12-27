@@ -17,11 +17,18 @@ import org.junit.runner.RunWith
 class ContactsAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun compactChatListOpensAddressBookAndNavigatesToNonloadedPrivateChat() = with(compose) {
+    @Test fun compactChatListOpensAddressBookAndNavigatesToNonloadedPrivateChat(): Unit = with(compose) {
         val gateway = MobileContactsFixture()
         setContent { App(gateway, enableNotifications = false) }
         waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("contactsNavButton").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("Contact not in chats").assertDoesNotExist()
+        onNodeWithTag("contactsNavButton").performClick()
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("contactRow-71").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("contactRow-71").assertIsDisplayed()
+        onNodeWithTag("contactsNavButton").assertIsSelected()
+        onNodeWithTag("compactChatsTab").performClick()
+        onNodeWithTag("contactsPane").assertDoesNotExist()
+        onNodeWithTag("compactChatsTab").assertIsSelected()
         onNodeWithTag("contactsNavButton").performClick()
         waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("contactRow-71").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("contactRow-71").assertIsDisplayed()

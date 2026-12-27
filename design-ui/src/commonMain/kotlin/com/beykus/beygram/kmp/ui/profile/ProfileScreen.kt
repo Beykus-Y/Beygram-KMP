@@ -140,7 +140,7 @@ fun ProfileScreen(
     onTabSelected: (UiSharedMediaTab) -> Unit = {},
     onLoadMore: () -> Unit = {},
     onMemberClick: (UiProfileMember) -> Unit = {},
-    onItemClick: (UiSharedMediaItem) -> Unit = {},
+    onItemClick: ((UiSharedMediaItem) -> Unit)? = null,
     muted: Boolean = false,
     onCall: (() -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
@@ -560,7 +560,7 @@ private fun MediaContentView(
     state: UiSharedMediaTabState,
     onBack: () -> Unit,
     onLoadMore: () -> Unit,
-    onItemClick: (UiSharedMediaItem) -> Unit,
+    onItemClick: ((UiSharedMediaItem) -> Unit)?,
 ) {
     val p = workspacePalette.current
     Column(Modifier.fillMaxWidth()) {
@@ -589,6 +589,10 @@ private fun MediaContentView(
             tab == UiSharedMediaTab.Media -> MediaGrid(state.items, onItemClick)
             else -> MediaList(state.items, tab, onItemClick)
         }
+        if (state.items.isNotEmpty() && onItemClick == null) {
+            Text("Переход к сообщению пока недоступен", color = p.muted, fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 6.dp).testTag("profileMediaNavigationUnavailable"))
+        }
         val showFooter = state.items.isNotEmpty() && (state.hasMore || state.loadingMore || state.error != null)
         if (showFooter) {
             Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
@@ -605,7 +609,7 @@ private fun MediaContentView(
 }
 
 @Composable
-private fun MediaGrid(items: List<UiSharedMediaItem>, onItemClick: (UiSharedMediaItem) -> Unit) {
+private fun MediaGrid(items: List<UiSharedMediaItem>, onItemClick: ((UiSharedMediaItem) -> Unit)?) {
     val p = workspacePalette.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = (maxWidth / 92.dp).toInt().coerceIn(3, 5)
@@ -623,7 +627,7 @@ private fun MediaGrid(items: List<UiSharedMediaItem>, onItemClick: (UiSharedMedi
 }
 
 @Composable
-private fun MediaTile(item: UiSharedMediaItem, onItemClick: (UiSharedMediaItem) -> Unit) {
+private fun MediaTile(item: UiSharedMediaItem, onItemClick: ((UiSharedMediaItem) -> Unit)?) {
     val p = workspacePalette.current
     val ref = item.media?.thumbnail ?: item.media?.file
     val loader = LocalChatMediaLoader.current
@@ -643,14 +647,15 @@ private fun MediaTile(item: UiSharedMediaItem, onItemClick: (UiSharedMediaItem) 
             .aspectRatio(1f)
             .clip(shape)
             .background(flatMediaTiles[seed])
-            .hoverable(interaction)
+            .hoverable(interaction, enabled = onItemClick != null)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
+                enabled = onItemClick != null,
                 role = Role.Button,
                 onClickLabel = item.title,
-            ) { onItemClick(item) }
-            .pointerHoverIcon(PointerIcon.Hand)
+            ) { onItemClick?.invoke(item) }
+            .pointerHoverIcon(if (onItemClick != null) PointerIcon.Hand else PointerIcon.Default)
             .semantics { contentDescription = item.title }
             .testTag("profileMediaTile-${item.messageId}"),
     ) {
@@ -664,7 +669,7 @@ private fun MediaTile(item: UiSharedMediaItem, onItemClick: (UiSharedMediaItem) 
 }
 
 @Composable
-private fun MediaList(items: List<UiSharedMediaItem>, tab: UiSharedMediaTab, onItemClick: (UiSharedMediaItem) -> Unit) {
+private fun MediaList(items: List<UiSharedMediaItem>, tab: UiSharedMediaTab, onItemClick: ((UiSharedMediaItem) -> Unit)?) {
     val p = workspacePalette.current
     val shape = RoundedCornerShape(10.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(p.playerBar)) {
@@ -677,14 +682,16 @@ private fun MediaList(items: List<UiSharedMediaItem>, tab: UiSharedMediaTab, onI
                 Modifier
                     .fillMaxWidth()
                     .background(if (pressed) p.line else if (hovered) p.hover else Color.Transparent)
-                    .hoverable(interaction)
+                    .hoverable(interaction, enabled = onItemClick != null)
                     .clickable(
                         interactionSource = interaction,
                         indication = null,
+                        enabled = onItemClick != null,
                         role = Role.Button,
                         onClickLabel = item.title,
-                    ) { onItemClick(item) }
-                    .pointerHoverIcon(PointerIcon.Hand)
+                    ) { onItemClick?.invoke(item) }
+                    .pointerHoverIcon(if (onItemClick != null) PointerIcon.Hand else PointerIcon.Default)
+                    .testTag("profileMediaRow-${item.messageId}")
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
