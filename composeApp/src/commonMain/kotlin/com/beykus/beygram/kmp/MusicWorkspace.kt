@@ -39,6 +39,7 @@ import com.beykus.beygram.kmp.ui.LocalTelegramMusicAction
 import com.beykus.beygram.kmp.ui.WorkspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceChrome
 import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.WithCompactWarmWorkspace
 import kotlinx.coroutines.*
 
 /** One playable entry in the player queue. Provider rows may resolve their stream lazily when they become current. */
@@ -1002,6 +1003,10 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     }
     val focus=androidx.compose.ui.platform.LocalFocusManager.current
     fun showMusic(open:Boolean) { focus.clearFocus(force=true); music=open }
+    fun openFullPlayer() {
+        focus.clearFocus(force = true)
+        playerExpanded = true
+    }
     val menuAction: (@Composable (Dp) -> Unit)? = if (openSettings != null) {
         { size ->
             // The same drawer action is available on wide rail and compact list.
@@ -1116,7 +1121,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                         playerSidePanelOpen = next
                         if (next) onPlayerPanelOpened?.invoke()
                     } else {
-                        playerExpanded = true
+                        openFullPlayer()
                     }
                 },
             )
@@ -1126,7 +1131,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         {
             DesktopPlayerSidePanel(
                 session = s,
-                onExpandFocus = { playerExpanded = true },
+                onExpandFocus = { openFullPlayer() },
                 onClose = { playerSidePanelOpen = false },
             )
         }
@@ -1147,7 +1152,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             // Keep chat and its unsent draft composed while the music screen overlays it.
             Box(Modifier.fillMaxSize().layout { measurable,constraints ->
                 val child=measurable.measure(constraints)
-                layout(child.width,child.height) { if(!music) child.place(0,0) }
+                layout(child.width,child.height) { if(!music && !playerExpanded) child.place(0,0) }
             }) {
                 CompositionLocalProvider(
                     LocalDesktopChrome provides desktopSlots.copy(compactLayout = compactLayout),
@@ -1162,8 +1167,19 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 )
             }
             if (music) {
-                CompositionLocalProvider(LocalMusicRuntime provides runtime) {
-                    MusicLibraryScreen(s, onBack = { showMusic(false) })
+                // Keep the catalog, search and provider owner alive under the full player, but
+                // do not place its UI. A focusable player is not a modal hit-test interceptor.
+                Box(Modifier.fillMaxSize().layout { measurable, constraints ->
+                    val child = measurable.measure(constraints)
+                    layout(child.width, child.height) { if (!playerExpanded) child.place(0, 0) }
+                }) {
+                    CompositionLocalProvider(LocalMusicRuntime provides runtime) {
+                        MusicLibraryScreen(
+                            s,
+                            onBack = { if (!playerExpanded) showMusic(false) },
+                            onOpenPlayer = { if (!playerExpanded) openFullPlayer() },
+                        )
+                    }
                 }
             }
         }
@@ -1266,28 +1282,56 @@ internal fun WorkspaceSafeContent(
 internal fun MusicLibraryScreen(
     session: MusicSession,
     onBack: () -> Unit,
+    onOpenPlayer: (() -> Unit)? = null,
     catalog: (@Composable () -> Unit)? = null,
 ) {
-    val p = workspaceColors()
-    Column(Modifier.fillMaxSize().background(p.background)) {
-        Row(
-            Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DesktopIconButton(
-                glyph = DesktopGlyph.Back,
-                contentDescription = "Назад к BeyGram",
-                onClick = onBack,
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Назад к чатам",
-                modifier = Modifier.testTag("musicBackToChats"),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxWidth < 880.dp
+        WithCompactWarmWorkspace(enabled = compact) {
+            val p = workspaceColors()
+            val m2 = MaterialTheme.colors
+            val colors = if (compact) m2.copy(
+                primary = p.accent, onPrimary = p.onAccent, secondary = p.accent,
+                secondaryVariant = p.accent, background = p.background, onBackground = p.text,
+                surface = p.surface, onSurface = p.text,
+            ) else m2
+            MaterialTheme(colors = colors) {
+                CompositionLocalProvider(
+                    LocalCompactMusicLayout provides compact,
+                    LocalContentColor provides if (compact) p.text else LocalContentColor.current,
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().background(p.background)
+                            .then(if (compact) Modifier.testTag("compactMusicHome") else Modifier),
+                    ) {
+                        if (compact) {
+                            CompactMusicHeader(onBack)
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                DesktopIconButton(
+                                    glyph = DesktopGlyph.Back,
+                                    contentDescription = "Назад к BeyGram",
+                                    onClick = onBack,
+                                    size = 36.dp,
+                                    glyphSize = 18.dp,
+                                    tooltip = "Назад к чатам",
+                                    modifier = Modifier.testTag("musicBackToChats"),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+                        }
+                        // A width change only swaps presentation, never the provider or session owner.
+                        MusicLibrary(session, catalog, Modifier.weight(1f))
+                        if (compact && onOpenPlayer != null) CompactMusicHomeMiniPlayer(session, onOpenPlayer)
+                    }
+                }
+            }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-        MusicLibrary(session, catalog)
     }
 }
 
@@ -1295,10 +1339,12 @@ internal fun MusicLibraryScreen(
 internal fun MusicLibrary(
     s: MusicSession,
     catalog: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier.fillMaxSize(),
 ) {
     val p = workspaceColors()
+    val compact = LocalCompactMusicLayout.current
     val picker = rememberAudioPicker { name, source -> s.play(name, "Локальная библиотека", source) }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
                 .widthIn(max = 1200.dp)
@@ -1308,33 +1354,37 @@ internal fun MusicLibrary(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 36.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "Библиотека",
-                    modifier = Modifier.weight(1f),
-                    color = p.text,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                TextButton(
-                    enabled = s.available && !s.busy,
-                    onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
-                    modifier = Modifier.testTag("musicPlayAfterglow"),
+            if (compact) {
+                CompactMusicActions(s, picker)
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 36.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Afterglow", color = p.accentInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-                if (picker != null) {
-                    OutlinedButton(
-                        enabled = !s.busy,
-                        onClick = picker,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("musicLocalFile"),
+                    Text(
+                        "Библиотека",
+                        modifier = Modifier.weight(1f),
+                        color = p.text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(
+                        enabled = s.available && !s.busy,
+                        onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
+                        modifier = Modifier.testTag("musicPlayAfterglow"),
                     ) {
-                        Text("Локальный файл", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Afterglow", color = p.accentInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    if (picker != null) {
+                        OutlinedButton(
+                            enabled = !s.busy,
+                            onClick = picker,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("musicLocalFile"),
+                        ) {
+                            Text("Локальный файл", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }

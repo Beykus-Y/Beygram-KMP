@@ -4,6 +4,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.SemanticsProperties
+import com.beykus.beygram.kmp.search.ChatSearchCriteria
+import com.beykus.beygram.kmp.search.ChatSearchGateway
+import com.beykus.beygram.kmp.search.ChatSearchHit
+import com.beykus.beygram.kmp.search.ChatSearchPage
+import com.beykus.beygram.kmp.search.ChatSearchSession
+import com.beykus.beygram.kmp.search.ChatSearchWindow
 import androidx.compose.ui.test.*
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -147,6 +153,114 @@ class DesktopAppTest {
                     files.forEach { assertTrue(it.exists()) }
                 }
             } finally { root.deleteRecursively() }
+        }
+
+    @Test fun attachmentOrderControlsChangeActualSendOrderWithoutSendingEarly() =
+        runDesktopComposeUiTest(1120,720) {
+            val a = LocalDocument("/fixture/a.txt","first.txt")
+            val b = LocalDocument("/fixture/b.txt","second.txt")
+            val gateway = DesktopFixture()
+            val picker = object : DocumentChooser {
+                override suspend fun choose(): LocalDocument? = null
+                override suspend fun chooseMany(): List<LocalDocument> = listOf(a,b)
+            }
+            setContent { App(gateway,picker) }
+            onNodeWithText("Inbox fixture").performClick()
+            onNodeWithContentDescription("Прикрепить файл").performClick()
+            onNodeWithTag("attachmentEarlier-0").assertIsNotEnabled()
+            onNodeWithTag("attachmentLater-1").assertIsNotEnabled()
+            onNodeWithTag("attachmentEarlier-1").assertIsEnabled().performClick()
+            // The former first row is now second; the inverse move remains available.
+            onNodeWithTag("attachmentEarlier-1").assertIsEnabled()
+            onNodeWithTag("attachmentLater-0").assertIsEnabled()
+            runOnIdle { assertEquals(emptyList(),gateway.documents) }
+            onNodeWithTag("attachmentSendBatch").performClick()
+            runOnIdle { assertEquals(listOf(22L to "second.txt",22L to "first.txt"),gateway.documents) }
+            onNodeWithTag("attachmentSendBatch").assertDoesNotExist()
+        }
+
+    @Test fun reorderedDraftSurvivesActualHistoricalRouteAndRejectsDisabledTouchesUntilLatest() =
+        runDesktopComposeUiTest(1120,820) {
+            val a = LocalDocument("/fixture/a.txt","first.txt")
+            val b = LocalDocument("/fixture/b.txt","second.txt")
+            val base = DesktopFixture()
+            val gateway = object : Telegram by base, ChatSearchGateway {
+                override val chatSearchIdentityVerified = MutableStateFlow(true)
+                override val chatSearchOwnerRevision = MutableStateFlow(7L)
+                override suspend fun history(chat: Long): List<TextRow> =
+                    listOf(TextRow(100,"Latest attachment fixture",false)) +
+                        base.documents.mapIndexed { index, (_, title) -> TextRow(101L + index,title,true) }
+                override suspend fun openChatSearch(chatId: Long): ChatSearchSession? {
+                    if (chatId != 22L || !chatSearchIdentityVerified.value) return null
+                    val chat = chatId
+                    val revision = chatSearchOwnerRevision.value
+                    val verified = chatSearchIdentityVerified
+                    val revisions = chatSearchOwnerRevision
+                    return object : ChatSearchSession {
+                        override val chatId = chat
+                        override val ownerRevision = revision
+                        override fun isCurrent() = verified.value && revisions.value == revision
+                        override suspend fun search(criteria: ChatSearchCriteria, fromMessageId: Long): ChatSearchPage =
+                            if (criteria.active && fromMessageId == 0L)
+                                ChatSearchPage(listOf(ChatSearchHit(chat,20,"Historical attachment target",1)),0,1)
+                            else ChatSearchPage(emptyList(),0,0)
+                        override suspend fun window(messageId: Long): ChatSearchWindow? =
+                            if (isCurrent() && messageId == 20L)
+                                ChatSearchWindow(chat,20,HistoryPage(listOf(TextRow(20,"Historical attachment target",false))))
+                            else null
+                    }
+                }
+            }
+            val picker = object : DocumentChooser {
+                override suspend fun choose(): LocalDocument? = null
+                override suspend fun chooseMany(): List<LocalDocument> = listOf(a,b)
+            }
+            fun assertOrder() {
+                val second = onNodeWithText("second.txt").fetchSemanticsNode().boundsInRoot.top
+                val first = onNodeWithText("first.txt").fetchSemanticsNode().boundsInRoot.top
+                assertTrue(second < first, "Review order must remain second, first")
+            }
+            setContent { App(gateway,picker,enableNotifications = false) }
+            onNodeWithText("Inbox fixture").performClick()
+            onNodeWithText("Latest attachment fixture").assertIsDisplayed()
+            onNodeWithContentDescription("Прикрепить файл").performClick()
+            onNodeWithTag("attachmentEarlier-1").performClick()
+            assertOrder()
+            runOnIdle { assertTrue(base.documents.isEmpty()) }
+
+            onNodeWithContentDescription("Поиск по сообщениям").performClick()
+            onNodeWithTag("chatSearchQuery").performTextInput("historical")
+            waitUntil(timeoutMillis = 6_000) {
+                onAllNodesWithTag("chatSearchResult-20",useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("chatSearchResult-20").performClick()
+            waitUntil(timeoutMillis = 6_000) {
+                onAllNodesWithTag("chatSearchLatest",useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Historical attachment target").assertIsDisplayed()
+            // Actual touches on the currently displayed disabled controls, not a stale
+            // Compose semantics action whose modifier node may already be detached.
+            onNodeWithTag("attachmentLater-0").assertIsDisplayed().assertIsNotEnabled()
+                .performTouchInput { click() }
+            onNodeWithTag("attachmentEarlier-1").assertIsDisplayed().assertIsNotEnabled()
+                .performTouchInput { click() }
+            onNodeWithTag("attachmentSendBatch").assertIsDisplayed().assertIsNotEnabled()
+                .performTouchInput { click() }
+            runOnIdle { assertTrue(base.documents.isEmpty()) }
+            assertOrder()
+
+            onNodeWithTag("chatSearchLatest").performClick()
+            waitUntil(timeoutMillis = 6_000) {
+                onAllNodesWithText("Latest attachment fixture").fetchSemanticsNodes().isNotEmpty() &&
+                    onAllNodes(hasTestTag("attachmentSendBatch") and isEnabled(),useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("attachmentEarlier-1").assertIsEnabled()
+            assertOrder()
+            runOnIdle { assertTrue(base.documents.isEmpty()) }
+            onNodeWithTag("attachmentSendBatch").performClick()
+            runOnIdle { assertEquals(listOf(22L to "second.txt",22L to "first.txt"),base.documents) }
+            onNodeWithTag("attachmentSendBatch").assertDoesNotExist()
         }
 
     @Test fun launchesWorkspaceWithGatewayAndDisplaysDelayedSendFailure() = runDesktopComposeUiTest(1120,720) {

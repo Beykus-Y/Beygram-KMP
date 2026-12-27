@@ -271,78 +271,94 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        ProviderWorkspaceCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xff1f1208), Color(0xff5c2408), Color(0xffff5500)),
-                        ),
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "SOUNDCLOUD · АНОНИМНЫЙ ДОСТУП",
-                    color = Color(0xffffd6c2),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.1.sp,
-                )
-                Text(
-                    "Музыка SoundCloud",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Text(
-                    "Поиск треков и плейлистов, HLS и progressive-потоки. Вход и ручной ввод токена не нужны.",
-                    color = Color.White.copy(alpha = 0.88f),
-                    style = MaterialTheme.typography.body2,
-                )
-            }
-        }
-
-        ProviderWorkspaceCard(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        if (LocalCompactMusicLayout.current) {
+            CompactMusicSearch(
+                query = query,
+                setQuery = { query = it },
+                enabled = !busy && resolvingId == null,
+                submit = { doSearch() },
+                tag = "soundCloudQuery",
+            )
+            Text(
+                if (busy) "Ищем в SoundCloud…" else "SoundCloud · Треки и плейлисты без входа",
+                color = p.muted, fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2)
+        } else {
+            ProviderWorkspaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xff1f1208), Color(0xff5c2408), Color(0xffff5500)),
+                            ),
+                        )
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        enabled = !busy && resolvingId == null,
-                        label = { Text("Трек, исполнитель или плейлист") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { if (!busy && resolvingId == null && query.isNotBlank()) doSearch() }),
-                        shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("soundCloudQuery")
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
-                                    if (!busy && resolvingId == null && query.isNotBlank()) doSearch()
-                                    true
-                                } else false
-                            },
+                    Text(
+                        "SOUNDCLOUD · АНОНИМНЫЙ ДОСТУП",
+                        color = Color(0xffffd6c2),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
                     )
-                    Button(
-                        enabled = !busy && resolvingId == null && query.isNotBlank(),
-                        onClick = { doSearch() },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            backgroundColor = Color(0xffff5500),
-                            contentColor = Color.White,
-                        ),
-                    ) { Text(if (busy) "Ищем…" else "Найти", fontWeight = FontWeight.SemiBold) }
+                    Text(
+                        "Музыка SoundCloud",
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        "Поиск треков и плейлистов, HLS и progressive-потоки. Вход и ручной ввод токена не нужны.",
+                        color = Color.White.copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.body2,
+                    )
                 }
-                if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2)
+            }
+
+            ProviderWorkspaceCard(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            enabled = !busy && resolvingId == null,
+                            label = { Text("Трек, исполнитель или плейлист") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { if (!busy && resolvingId == null && query.isNotBlank()) doSearch() }),
+                            shape = RoundedCornerShape(workspaceGeometry().buttonRadius),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("soundCloudQuery")
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                                        if (!busy && resolvingId == null && query.isNotBlank()) doSearch()
+                                        true
+                                    } else false
+                                },
+                        )
+                        Button(
+                            enabled = !busy && resolvingId == null && query.isNotBlank(),
+                            onClick = { doSearch() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                backgroundColor = Color(0xffff5500),
+                                contentColor = Color.White,
+                            ),
+                        ) { Text(if (busy) "Ищем…" else "Найти", fontWeight = FontWeight.SemiBold) }
+                    }
+                    if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.body2)
+                }
             }
         }
 

@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ChatSearchAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    @Test fun compactChatSearchUsesScopedResultsAndRestoresLatest() = with(compose) {
+    @Test fun compactChatSearchUsesScopedResultsAndRestoresLatest(): Unit = with(compose) {
         val gateway = MobileChatSearchFixture()
         setContent { App(gateway, enableNotifications = false) }
         onNodeWithTag("chatListRow-22").performClick()
