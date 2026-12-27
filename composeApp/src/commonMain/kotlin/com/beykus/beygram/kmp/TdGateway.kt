@@ -83,7 +83,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -660,6 +660,8 @@ class TdGateway internal constructor(
     private val voiceMarks = mutableSetOf<Pair<Long, Long>>()
     private val voiceMarkLock = Mutex()
     private val mediaRevision = MutableStateFlow(0L)
+    private val _previewConcealment = MutableStateFlow(emptyPreviewConcealment)
+    override val previewConcealment = _previewConcealment.asStateFlow()
     private val mediaAccountRevision = MutableStateFlow(0L)
     private val mediaResetting = MutableStateFlow(false)
     private val identityProbeVersion = MutableStateFlow(0L)
@@ -696,16 +698,25 @@ class TdGateway internal constructor(
     private val foldersController = TdChatFoldersController(
         scope = lifetime,
         accessProvider = { captureFolderAccess(td, identityProbeVersion.value) },
+        concealment = { _previewConcealment.value },
     )
-    private fun searchController(generation: Long) = TdGlobalSearchController(
-        tdProvider = { td },
-        onChatLoaded = { chat -> if (currentMediaAccount(generation)) rememberChat(chat) },
-        issueAvatar = { chat ->
-            if (currentMediaAccount(generation)) issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
-            else null
-        },
-        loadChat = { client, id -> privacyObservedChat(client, id, generation) },
-    )
+    private fun searchController(generation: Long): TdGlobalSearchController {
+        val client = td
+        val probe = identityProbeVersion.value
+        val epoch = _authEpoch.value
+        return TdGlobalSearchController(
+            tdProvider = { client },
+            onChatLoaded = { chat -> if (currentMediaAccount(generation)) rememberChat(chat) },
+            issueAvatar = { chat ->
+                if (currentMediaAccount(generation)) issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
+                else null
+            },
+            loadChat = { source, id -> privacyObservedChat(source, id, generation) },
+            current = { client === td && currentMediaAccount(generation) && identityProbeVersion.value == probe &&
+                _authEpoch.value == epoch && !shuttingDown && !retiringAccount },
+            concealment = { _previewConcealment.value },
+        )
+    }
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
         databaseDirectory = databaseDirectory,
         tdProvider = { td },
@@ -1321,6 +1332,17 @@ class TdGateway internal constructor(
         // Capture at receipt, before any suspension. An event from a retired native
         // source/probe may not invalidate the same numeric chat/message in a newer session.
         val receivedGeneration = mediaAccountRevision.value
+        // Preview receipts publish before any suspending update handler or
+        // result hydration can expose the old snippet. A generation reset
+        // advances the same ledger and discards retired-account receipt IDs.
+        if (update is UpdateMessageContent) {
+            val concealed = update.newContent.hasConcealedDisplayText()
+            _previewConcealment.update { snapshot ->
+                if (source === td && mediaAccountRevision.value == receivedGeneration && !retiringAccount && !shuttingDown)
+                    snapshot.record(update.chatId, update.messageId, concealed)
+                else snapshot
+            }
+        }
         val receivedMusic = musicAuthorityNow()?.takeIf { it.client === source }
         val receivedTransfer = (update as? UpdateFile)?.file?.id?.let { id ->
             musicTransfers.value[id]?.takeIf { it.authority === receivedMusic }
@@ -1392,10 +1414,13 @@ class TdGateway internal constructor(
                 archive.forget(update.chatId, listOf(update.messageId))
             }
             // Forget earlier raw versions before a concealed edit can publish a refresh.
-            is UpdateMessageContent -> if (update.newContent.hasConcealedDisplayText()) archiveLock.withLock {
-                archiveRevision++
-                archive.forget(update.chatId, listOf(update.messageId))
-            } else Unit
+            is UpdateMessageContent -> {
+                val concealed = update.newContent.hasConcealedDisplayText()
+                if (concealed) archiveLock.withLock {
+                    archiveRevision++
+                    archive.forget(update.chatId, listOf(update.messageId))
+                }
+            }
             else -> Unit
         }
         if (!acceptUpdateSource(source === td,update is UpdateAuthorizationState,mediaAccountRevision.value == receivedGeneration,retiringAccount)) return
@@ -1670,6 +1695,7 @@ class TdGateway internal constructor(
         try {
             // Keep the authority floor monotonic even when native numeric ids are reused.
             mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
+            _previewConcealment.update { it.reset() }
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             musicFactsRevision.update { it+1L }
@@ -2630,6 +2656,7 @@ class TdGateway internal constructor(
             historicalRow = { id -> timelineRowInternal(chatId, id, historical) },
             visibilityVersion = { mediaRevision.value },
             stillVisible = { msg, requestedAt -> !isDeletedMessage(chatId, msg.id) && messageRevisionOf(chatId, msg.id) <= requestedAt },
+            previewConcealment = previewConcealment,
             contextWindow = { targetId ->
                 val requestedAt = mediaRevision.value
                 // Verify the exact selected message still exists. Do not silently jump
@@ -2699,6 +2726,7 @@ class TdGateway internal constructor(
                 if (currentMediaAccount(generation)) selfAvatarRef(file, generation) else null
             },
             loadChat = { client, id -> privacyObservedChat(client, id, generation) },
+            previewConcealment = previewConcealment,
         )
         if (!currentMediaAccount(generation)) return created
         profilesCache.compareAndSet(null, created)

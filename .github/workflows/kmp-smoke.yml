@@ -118,6 +118,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NativeMessageTextTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.IncomingFormattingAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatTimelineTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
@@ -274,6 +276,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NativeMessageTextTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.IncomingFormattingAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatTimelineTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml

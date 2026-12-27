@@ -65,6 +65,8 @@ data class FolderChatItem(
     val lastMessageRead: Boolean = false,
     /** Native Archive position is independent of Main and custom folder positions. */
     val archivePosition: FolderChatPosition? = null,
+    val lastMessageId: Long? = null,
+    val previewVersion: Long = 0L,
 )
 
 val telegramChatListOrder: Comparator<FolderChatItem> =

@@ -9,6 +9,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.PreviewConcealmentSource
+import com.beykus.beygram.kmp.SearchPreviewChanged
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -64,28 +66,32 @@ private fun ChatSearchDialog(session: ChatSearchSession, onOpenWindow: suspend (
     var kind by remember(session) { mutableStateOf<ChatSearchKind?>(null) }
     var filterMenu by remember(session) { mutableStateOf(false) }
     val criteria = ChatSearchCriteria(query.trim(), kind)
-    var results by remember(session, criteria) { mutableStateOf(emptyList<ChatSearchHit>()) }
-    var total by remember(session, criteria) { mutableIntStateOf(0) }
-    var cursor by remember(session, criteria) { mutableLongStateOf(0) }
-    var nextCursor by remember(session, criteria) { mutableLongStateOf(0) }
-    val seen = remember(session, criteria) { mutableSetOf<Long>() }
-    var retry by remember(session, criteria) { mutableIntStateOf(0) }
-    var busy by remember(session, criteria) { mutableStateOf(criteria.active) }
-    var failure by remember(session, criteria) { mutableStateOf<String?>(null) }
-    var opening by remember(session) { mutableStateOf(false) }
-    var openFailure by remember(session, criteria) { mutableStateOf<String?>(null) }
+    val previews = (session as? PreviewConcealmentSource)?.previewConcealment
+    val previewVersion = previews?.collectAsState()?.value?.version ?: 0L
+    fun previewsCurrent() = (previews?.value?.version ?: 0L) == previewVersion
+    var results by remember(session, criteria, previewVersion) { mutableStateOf(emptyList<ChatSearchHit>()) }
+    var total by remember(session, criteria, previewVersion) { mutableIntStateOf(0) }
+    var cursor by remember(session, criteria, previewVersion) { mutableLongStateOf(0) }
+    var nextCursor by remember(session, criteria, previewVersion) { mutableLongStateOf(0) }
+    val seen = remember(session, criteria, previewVersion) { mutableSetOf<Long>() }
+    var retry by remember(session, criteria, previewVersion) { mutableIntStateOf(0) }
+    var busy by remember(session, criteria, previewVersion) { mutableStateOf(criteria.active) }
+    var failure by remember(session, criteria, previewVersion) { mutableStateOf<String?>(null) }
+    var opening by remember(session, previewVersion) { mutableStateOf(false) }
+    var openFailure by remember(session, criteria, previewVersion) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val currentOpen by rememberUpdatedState(onOpenWindow)
 
-    LaunchedEffect(session, criteria, cursor, retry) {
+    LaunchedEffect(session, criteria, cursor, retry, previewVersion) {
         if (!criteria.active) { busy = false; return@LaunchedEffect }
         busy = true
         failure = null
         try {
             if (cursor == 0L) delay(300)
+            if (!previewsCurrent()) return@LaunchedEffect
             val page = session.search(criteria, cursor)
             coroutineContext.ensureActive()
-            if (!session.isCurrent()) return@LaunchedEffect
+            if (!session.isCurrent() || !previewsCurrent()) return@LaunchedEffect
             // A filtered/empty page may still have a continuation; never derive
             // the next cursor from the visible rows or repeat a native page.
             val safeHits = page.hits.filter { it.chatId == session.chatId && it.messageId > 0 }
@@ -95,25 +101,27 @@ private fun ChatSearchDialog(session: ChatSearchSession, onOpenWindow: suspend (
             nextCursor = nextChatSearchCursor(cursor, page.nextFromMessageId, seen)
         } catch (e: CancellationException) { throw e }
         catch (_: ChatSearchOwnerChanged) {}
-        catch (_: Exception) { if (session.isCurrent()) failure = "Не удалось выполнить поиск" }
+        catch (_: SearchPreviewChanged) {}
+        catch (_: Exception) { if (session.isCurrent() && previewsCurrent()) failure = "Не удалось выполнить поиск" }
         finally { busy = false }
     }
 
     fun select(hit: ChatSearchHit) {
-        if (opening || busy || !session.isCurrent() || hit.chatId != session.chatId) return
+        if (opening || busy || !session.isCurrent() || !previewsCurrent() || hit.chatId != session.chatId) return
         opening = true
         openFailure = null
         scope.launch {
             try {
                 val window = session.window(hit.messageId)
                 coroutineContext.ensureActive()
-                if (session.isCurrent() &&
+                if (session.isCurrent() && previewsCurrent() &&
                     (window == null || !currentOpen(window, session))) {
                     openFailure = "Сообщение недоступно или уже удалено"
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: ChatSearchOwnerChanged) {}
-            catch (_: Exception) { if (session.isCurrent()) openFailure = "Не удалось загрузить сообщение" }
+            catch (_: SearchPreviewChanged) {}
+            catch (_: Exception) { if (session.isCurrent() && previewsCurrent()) openFailure = "Не удалось загрузить сообщение" }
             finally { opening = false }
         }
     }

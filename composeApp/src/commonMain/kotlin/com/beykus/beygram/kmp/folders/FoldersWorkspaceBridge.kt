@@ -13,6 +13,8 @@ import com.beykus.beygram.kmp.ui.folders.FolderTabsBar
 import com.beykus.beygram.kmp.ui.folders.UiChatFolderTab
 import com.beykus.beygram.kmp.ui.folders.UiFolderTabLabels
 import com.beykus.beygram.kmp.workspaceRef
+import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
+import com.beykus.beygram.kmp.CONCEALED_MESSAGE_TEXT
 import kotlinx.coroutines.launch
 
 fun ChatFoldersSnapshot.toUiFolderTabs(allChatsTitle: String = ""): List<UiChatFolderTab> {
@@ -37,6 +39,13 @@ fun ChatFoldersSnapshot.toUiFolderTabs(allChatsTitle: String = ""): List<UiChatF
             }
         }
     }
+}
+
+internal fun FolderChatItem.toUiChat(previews: PreviewConcealmentSnapshot): UiChat {
+    val lastId = lastMessageId
+    val visible = if (lastId != null && previews.masks(id, lastId, previewVersion))
+        copy(lastMessage = CONCEALED_MESSAGE_TEXT) else this
+    return visible.toUiChat()
 }
 
 fun FolderChatItem.toUiChat(): UiChat = UiChat(

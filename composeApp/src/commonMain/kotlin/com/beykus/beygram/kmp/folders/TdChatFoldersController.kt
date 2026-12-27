@@ -5,6 +5,10 @@ import com.beykus.beygram.kmp.CoalescedPublisher
 import com.beykus.beygram.kmp.TdErrorClassification
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.previewText
+import com.beykus.beygram.kmp.hasConcealedDisplayText
+import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
+import com.beykus.beygram.kmp.emptyPreviewConcealment
+import com.beykus.beygram.kmp.CONCEALED_MESSAGE_TEXT
 import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.AddChatToList
 import io.xbot.tdlib.api.Chat
@@ -25,6 +29,7 @@ import io.xbot.tdlib.api.Update
 import io.xbot.tdlib.api.UpdateChatDraftMessage
 import io.xbot.tdlib.api.UpdateChatFolders
 import io.xbot.tdlib.api.UpdateChatLastMessage
+import io.xbot.tdlib.api.UpdateMessageContent
 import io.xbot.tdlib.api.UpdateChatPhoto
 import io.xbot.tdlib.api.UpdateChatPosition
 import io.xbot.tdlib.api.UpdateChatReadInbox
@@ -69,6 +74,7 @@ internal class TdChatFoldersController(
     private val accessProvider: () -> ArchiveAccess?,
     publishDelayMs: Long = CHAT_LIST_PUBLISH_DELAY_MS,
     private val moveConfirmTimeoutMs: Long = ARCHIVE_CONFIRM_TIMEOUT_MS,
+    private val concealment: () -> PreviewConcealmentSnapshot = { emptyPreviewConcealment },
 ) : ChatFoldersGateway {
 
     private val _chatFolders = MutableStateFlow(ChatFoldersSnapshot())
@@ -144,6 +150,7 @@ internal class TdChatFoldersController(
             is UpdateUnreadChatCount -> onUnreadChatCount(update, access)
             is UpdateChatPosition -> onChatPosition(update.chatId, update.position, access)
             is UpdateChatLastMessage -> onChatLastMessage(update, access)
+            is UpdateMessageContent -> onMessageContent(update, access)
             // TDLib 1.8.71 can deliver a full replacement position set in
             // this update instead of UpdateChatPosition. Draft content and
             // writes stay exclusively in the draft controller.
@@ -437,7 +444,7 @@ internal class TdChatFoldersController(
         }
         val chat = access.dispatch(GetChat(chatId = chatId)) as Chat
         if (chat.id != chatId) return
-        val item = chat.toFolderChatItem(access.acceptChat(chat))
+        val item = chat.toFolderChatItem(access.acceptChat(chat), concealment())
         val changed = cacheLock.withLock {
             if (!access.current() || generation != epoch) return@withLock false
             // Newer complete or individual native positions always win a stale response.
@@ -514,7 +521,7 @@ internal class TdChatFoldersController(
                     catch (e: ArchiveOwnerChanged) { throw e }
                     catch (_: Exception) { return@async null }
                     if (generation != epoch || !access.current() || chat.id != id) return@async null
-                    chat.toFolderChatItem(access.acceptChat(chat))
+                    chat.toFolderChatItem(access.acceptChat(chat), concealment())
                 }
             }.awaitAll()
             batch.filterNotNullTo(result)
@@ -523,7 +530,7 @@ internal class TdChatFoldersController(
     }
 
     private suspend fun onNewChat(chat: Chat, access: ArchiveAccess) {
-        val item = try { chat.toFolderChatItem(access.acceptChat(chat)) }
+        val item = try { chat.toFolderChatItem(access.acceptChat(chat), concealment()) }
         catch (e: CancellationException) { throw e }
         catch (_: ArchiveOwnerChanged) { return }
         val changed = cacheLock.withLock {
@@ -645,18 +652,50 @@ internal class TdChatFoldersController(
     }
 
     private suspend fun onChatLastMessage(update: UpdateChatLastMessage, access: ArchiveAccess) {
+        val previews = concealment()
+        val version = previews.version
         val body = update.lastMessage?.let { message ->
-            try { message.previewText() } catch (_: Exception) { message.chatBody() }
+            if (previews.masks(update.chatId, message.id, version)) CONCEALED_MESSAGE_TEXT
+            else try { message.previewText() } catch (_: Exception) { message.chatBody() }
         }.orEmpty()
         val preview = update.lastMessage?.toPreviewFields()
         onCompletePositions(update.chatId, update.positions, access) { existing ->
             existing.copy(
                 lastMessage = body,
+                lastMessageId = update.lastMessage?.id,
+                previewVersion = version,
                 lastMessageTime = preview?.time ?: existing.lastMessageTime,
                 lastMessageOutgoing = preview?.outgoing ?: existing.lastMessageOutgoing,
                 lastMessageRead = preview?.read ?: existing.lastMessageRead,
             )
         }
+    }
+
+    /** TDLib may update a last message's content without another
+     * UpdateChatLastMessage. Fence old GetChat hydration and replace only the
+     * matching preview, leaving membership, avatar, counters and order intact. */
+    private suspend fun onMessageContent(update: UpdateMessageContent, access: ArchiveAccess) {
+        val secluded = update.newContent.hasConcealedDisplayText()
+        var changed = false
+        cacheLock.withLock {
+            if (!access.current()) return@withLock
+            val existing = chatCache[update.chatId]
+            if (secluded || existing?.lastMessageId == update.messageId) {
+                chatVersions[update.chatId] = (chatVersions[update.chatId] ?: 0L) + 1
+            }
+            if (existing != null && existing.lastMessageId == update.messageId) {
+                val row = existing.copy(
+                    lastMessage = update.newContent.previewText(),
+                    previewVersion = concealment().version,
+                )
+                if (row != existing) {
+                    chatCache[update.chatId] = row
+                    pendingChangedIds += update.chatId
+                    changed = true
+                }
+            }
+        }
+        if (changed) publisher.request()
     }
 
     /** Complete positions fence older hydration and resolve an uncertain move
@@ -743,7 +782,7 @@ internal class TdChatFoldersController(
                 val avatar = try { access.acceptChat(chat) }
                 catch (e: CancellationException) { throw e }
                 catch (_: ArchiveOwnerChanged) { return@launch }
-                val item = chat.toFolderChatItem(avatar)
+                val item = chat.toFolderChatItem(avatar, concealment())
                 val changed = cacheLock.withLock {
                     if (generation != epoch || !access.current()) return@withLock false
                     val existing = chatCache[chatId]
@@ -1061,7 +1100,7 @@ private fun Message.toPreviewFields(): LastMessagePreview {
     )
 }
 
-private fun Chat.toFolderChatItem(avatar: ChatMediaRef?): FolderChatItem {
+private fun Chat.toFolderChatItem(avatar: ChatMediaRef?, previews: PreviewConcealmentSnapshot): FolderChatItem {
     val main = positions.firstOrNull { it.list is ChatListMain }
     val folderPositions = positions.mapNotNull { pos ->
         val folder = pos.list as? ChatListFolder ?: return@mapNotNull null
@@ -1082,7 +1121,9 @@ private fun Chat.toFolderChatItem(avatar: ChatMediaRef?): FolderChatItem {
         id = id,
         title = title,
         avatar = avatar,
-        lastMessage = preview,
+        lastMessage = if (last != null && previews.masks(id, last.id, previews.version)) CONCEALED_MESSAGE_TEXT else preview,
+        lastMessageId = last?.id,
+        previewVersion = previews.version,
         unreadCount = unreadCount.coerceAtLeast(0),
         order = main?.order ?: 0L,
         isPinned = main?.isPinned == true,

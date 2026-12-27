@@ -208,6 +208,7 @@ private fun TelegramSurface(
     val foldersGateway = remember(gateway) { gateway as? ChatFoldersGateway }
     val activeChatListState = foldersGateway?.activeChatList?.collectAsState()
     val activeFolderChatsState = foldersGateway?.activeChats?.collectAsState()
+    val previewConcealment = (gateway as? PreviewConcealmentSource)?.previewConcealment?.collectAsState()?.value ?: emptyPreviewConcealment
     val chatFoldersState = foldersGateway?.chatFolders?.collectAsState()
     val mainLoadStateState = foldersGateway?.mainLoadState?.collectAsState()
     val folderLoadStatesState = foldersGateway?.folderLoadStates?.collectAsState()
@@ -545,9 +546,9 @@ private fun TelegramSurface(
             is com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder ->
                 folderLoadStates[activeChatList.folderId] ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState()
         }
-        val displayChats = remember(rows, activeFolderChats, foldersGateway) {
+        val displayChats = remember(rows, activeFolderChats, foldersGateway, previewConcealment) {
             if (foldersGateway != null) {
-                activeFolderChats.map { it.toUiChat() }
+                activeFolderChats.map { it.toUiChat(previewConcealment) }
             } else {
                 rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
             }

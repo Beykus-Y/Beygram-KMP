@@ -4,6 +4,11 @@ import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.ChatMediaSummary
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.hasConcealedDisplayText
+import com.beykus.beygram.kmp.CONCEALED_MESSAGE_TEXT
+import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
+import com.beykus.beygram.kmp.PreviewConcealmentSource
+import com.beykus.beygram.kmp.emptyPreviewConcealmentFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
@@ -25,7 +30,8 @@ internal class TdProfileGateway(
     private val scopeMedia: (Long, Message) -> ChatMediaSummary? = { _, _ -> null },
     private val selfAvatarRef: (File?) -> ChatMediaRef? = { null },
     private val loadChat: suspend (TdClient, Long) -> Chat,
-) : ProfileGateway {
+    override val previewConcealment: StateFlow<PreviewConcealmentSnapshot> = emptyPreviewConcealmentFlow,
+) : ProfileGateway, PreviewConcealmentSource {
     constructor(
         tdProvider: () -> TdClient,
         onChatSeen: (Chat) -> Unit = {},
@@ -304,6 +310,7 @@ internal class TdProfileGateway(
         fromMessageId: Long,
         limit: Int,
     ): SharedMediaPage {
+        val requestedAt = previewConcealment.value.version
         val bounded = limit.coerceIn(1, 100)
         val found = td.send(
             SearchChatMessages(
@@ -317,8 +324,14 @@ internal class TdProfileGateway(
                 filter = filterFor(kind),
             ),
         )
-        val messages = found.messages.orEmpty().filterNotNull()
-        val items = messages.map { message -> sharedMediaItem(chatId, kind, message) }
+        val messages = found.messages.orEmpty().filterNotNull().filter { it.chatId == chatId && it.id > 0L }
+        val loaded = messages.map { sharedMediaItem(chatId, kind, it).copy(previewVersion = requestedAt) }
+        val previews = previewConcealment.value
+        val items = loaded.map { item ->
+            if (previews.masks(chatId, item.messageId, requestedAt))
+                item.copy(title = CONCEALED_MESSAGE_TEXT, text = CONCEALED_MESSAGE_TEXT, url = null)
+            else item
+        }
         val next = found.nextFromMessageId
         return SharedMediaPage(
             items = items,

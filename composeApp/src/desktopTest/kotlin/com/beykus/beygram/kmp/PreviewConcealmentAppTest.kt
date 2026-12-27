@@ -1,0 +1,120 @@
+package com.beykus.beygram.kmp
+
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import com.beykus.beygram.kmp.ghost.GhostModeController
+import com.beykus.beygram.kmp.search.GlobalSearchSessionState
+import com.beykus.beygram.kmp.search.GlobalSearchWorkspaceHost
+import com.beykus.beygram.kmp.ui.AppearanceStore
+import com.beykus.beygram.kmp.ui.BeyGramTheme
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import kotlin.test.*
+
+@OptIn(ExperimentalTestApi::class)
+class PreviewConcealmentAppTest {
+    @Test fun globalSearchAlreadyVisibleHitIsConcealedAndQueryContinues(): Unit = runDesktopComposeUiTest(1280, 800) {
+        val raw = "formerly visible global snippet"
+        val old = tdMessageBase(100, 42, tdTextContent(raw))
+        val native = EngineTdFixture().apply {
+            chatTitles[42] = "Global preview"
+            musicSearchPages["needle" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(old), "next")
+        }
+        val gateway = TdGateway("fixture-global-concealment", native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        val session = GlobalSearchSessionState("needle")
+        try {
+            runBlocking { withTimeout(8_000) { loginEngineGatewayToReady(gateway) } }
+            setContent { if (mounted.value) BeyGramTheme { GlobalSearchWorkspaceHost(gateway, session = session) } }
+            waitUntil(timeoutMillis = 8_000) { onAllNodesWithText(raw, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithText(raw).assertIsDisplayed()
+            // Keep the search fixture's old data deliberately, as a stale
+            // native cache; the actual received content edit is the authority.
+            native.emitFormattingContent(42, 100, formattingTextContent(raw, listOf(
+                formattingEntity(0, raw.length, "textEntityTypeSpoiler"),
+            )))
+            waitUntil(timeoutMillis = 8_000) {
+                onAllNodesWithText(raw, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
+                    onAllNodesWithText(CONCEALED_MESSAGE_TEXT, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("globalSearchField").assertTextContains("needle")
+            runOnIdle { assertEquals("next", session.messagesNextOffset) }
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
+        } finally {
+            try { runOnIdle { mounted.value = false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish() }
+            }
+        }
+    }
+
+    @Test fun actualProfileAndScopedSearchMaskCachedFormerlyPlainPreviews(): Unit = runDesktopComposeUiTest(390, 844) {
+        val url = "https://old.invalid/secret"
+        val snippet = "formerly visible scoped snippet"
+        val oldLink = tdMessageBase(100, 42, formattingTextContent(url, listOf(
+            formattingEntity(0, url.length, "textEntityTypeUrl"),
+        )))
+        val oldHit = tdMessageBase(101, 42, tdTextContent(snippet))
+        val native = EngineTdFixture(autoReadyOnStart = true).apply {
+            chatIds += 42L
+            chatTitles[42] = "Profile and search"
+            contactUsers[42] = Triple("Profile", "fixture", "")
+            chatHistories[42] = mutableListOf(oldLink, oldHit)
+            chatSearchPages[Triple(42L, "", 0L)] = EngineTdFixture.ChatSearchFixturePage(listOf(oldLink), 99)
+            chatSearchPages[Triple(42L, "needle", 0L)] = EngineTdFixture.ChatSearchFixturePage(listOf(oldHit), 99)
+        }
+        val gateway = TdGateway("fixture-profile-and-scoped-concealment", native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        val appearance = object : AppearanceStore {
+            override fun read() = "1:Dark:Material"
+            override fun write(record: String) {}
+        }
+        fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun hidden(raw: String) = onAllNodesWithText(raw, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
+            onAllNodesWithContentDescription(raw, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        try {
+            setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
+            waitUntil(timeoutMillis = 8_000) { gateway.chatSearchIdentityVerified.value && exists("chatListRow-42") }
+            onNodeWithTag("chatListRow-42").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("chatHeaderOverflow") && exists("chatTimeline") }
+            onNodeWithTag("chatHeaderOverflow").performClick()
+            onNodeWithTag("chatOverflowProfile").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("workspaceCompactProfile") && exists("profileMediaTab-Links") }
+            onNodeWithTag("profileMediaTab-Links").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("profileMediaRow-100") }
+            onNodeWithTag("profileMediaRow-100", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                .assert(hasAnyDescendant(hasText(url)))
+            val pagesBefore = native.requestsOf("searchChatMessages").size
+            val concealedLink = formattingTextContent(url, listOf(
+                formattingEntity(0, url.length, "textEntityTypeUrl"),
+                formattingEntity(0, url.length, "textEntityTypeSpoiler"),
+            ))
+            native.chatHistories[42] = mutableListOf(tdMessageBase(100, 42, concealedLink), oldHit)
+            native.emitFormattingContent(42, 100, concealedLink)
+            waitUntil(timeoutMillis = 8_000) { hidden(url) && exists("profileMediaRow-100") }
+            assertEquals(pagesBefore, native.requestsOf("searchChatMessages").size,
+                "Concealing one cached title must not reload the shared-media tab")
+            onNodeWithTag("profileMediaRow-100").assertIsDisplayed()
+            onNodeWithContentDescription("Поиск").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("chatSearchQuery") }
+            onNodeWithTag("chatSearchQuery").performTextInput("needle")
+            waitUntil(timeoutMillis = 8_000) { exists("chatSearchResult-101") && !hidden(snippet) }
+            val concealedHit = formattingTextContent(snippet, listOf(
+                formattingEntity(0, snippet.length, "textEntityTypeSpoiler"),
+            ))
+            native.chatHistories[42] = mutableListOf(tdMessageBase(100, 42, concealedLink), tdMessageBase(101, 42, concealedHit))
+            native.emitFormattingContent(42, 101, concealedHit)
+            waitUntil(timeoutMillis = 8_000) { hidden(snippet) && exists("chatSearchResult-101") }
+            onNodeWithTag("chatSearchQuery").assertTextContains("needle")
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
+        } finally {
+            try { runOnIdle { mounted.value = false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish() }
+            }
+        }
+    }
+}
