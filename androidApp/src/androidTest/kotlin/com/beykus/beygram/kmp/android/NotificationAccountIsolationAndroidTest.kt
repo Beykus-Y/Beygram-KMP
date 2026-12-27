@@ -108,8 +108,8 @@ class NotificationAccountIsolationAndroidTest {
             assertFalse(runtime.isActiveNotificationOwner(first,aProof,a))
             assertTrue(runtime.isActiveNotificationOwner(second,bProof,b))
             assertFalse(runtime.isActiveNotificationOwner(second,bProof,a))
-            assertFalse(runtime.isActiveNotificationOwner(Controller(502L,6L),bProof,b),
-                "A different controller with identical numeric proof cannot post")
+            assertFalse("A different controller with identical numeric proof cannot post",
+                runtime.isActiveNotificationOwner(Controller(502L,6L),bProof,b))
             hold.complete(Unit)
             // The old binding's gate rejects before dispatch and its claimed
             // queue entry is restored, not sent to either controller.
