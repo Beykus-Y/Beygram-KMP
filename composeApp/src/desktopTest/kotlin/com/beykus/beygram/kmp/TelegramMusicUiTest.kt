@@ -167,6 +167,120 @@ class TelegramMusicUiTest {
         waitUntil(timeoutMillis=6_000) { !deck.snapshot().playing }
         onNodeWithText("Synthetic library tone").assertDoesNotExist()
     }
+    @Test fun qualifiedSyntheticPlaybackPopulatesRealRecentStoreAndRecentClickReinspects() = runDesktopComposeUiTest(430,760) {
+        val token = TelegramMusicIdentity(99,0,1)
+        val ownerState = MutableStateFlow<TelegramMusicIdentity?>(token)
+        val origin = TelegramMusicOrigin(99,42,8)
+        var resolves = 0
+        var prepares = 0
+        var resumes = 0
+        var opened = 0
+        var position = 0L
+        var elapsed = 0L
+        val clock = { elapsed }
+        var observed: TelegramRecentSample? = null
+        val observe: (TelegramRecentSample?) -> Unit = { observed = it }
+        var playing = false
+        val gateway = object : TelegramMusicGateway {
+            override val supported = true
+            override val librarySupported = true
+            override val recentSupported = true
+            override val identity = ownerState
+            override val denials = MutableStateFlow<Set<TelegramMusicDenial>>(emptySet())
+            override val connected = MutableStateFlow(true)
+            override val authorityChanges = ownerState.map { Unit }
+            override fun currentIdentity() = ownerState.value
+            override fun validClick(identity: TelegramMusicIdentity,ref: UiMediaRef) =
+                identity == ownerState.value && ref.musicProbe == identity.probe
+            override fun connectedNow() = connected.value
+            override suspend fun openRecentLibrary(origins: List<TelegramMusicOrigin>,identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? {
+                opened++
+                if (identity != ownerState.value || origins != listOf(origin)) return null
+                return OwnedTelegramMusicLibrarySearch(identity,"",{ ownerState.value == identity },
+                    ownerState.map { it == identity },
+                    fetch = { _,_ -> TelegramMusicLibraryRawPage(origins,"") },
+                    validate = { _,_ -> TelegramMusicLibraryValidation.Found(TelegramMusicLibraryMetadata(27,"Synthetic recent tone","Fixture",4000)) })
+            }
+            override suspend fun inspect(origin: TelegramMusicOrigin,identity: TelegramMusicIdentity): TelegramMusicLookup {
+                resolves++
+                if (identity != token || ownerState.value != token) return TelegramMusicLookup.Denied
+                return TelegramMusicLookup.Found(TelegramMusicTrack(origin,27,"Synthetic recent tone","Fixture",4000L,
+                    { ownerState.value == token },{ prepares++; MusicMedia.Local("synthetic-fixture.wav") }))
+            }
+        }
+        val resumeStorage = object : TelegramMusicStorage {
+            override suspend fun read(owner: Long): String? = null
+            override suspend fun write(owner: Long,value: String) {}
+            override suspend fun clear(owner: Long) {}
+        }
+        val recentRecords = mutableMapOf<Long,String>()
+        val recentStorage = object : TelegramMusicStorage {
+            override suspend fun read(owner: Long): String? = recentRecords[owner]
+            override suspend fun write(owner: Long,value: String) { recentRecords[owner] = value }
+            override suspend fun clear(owner: Long) { recentRecords.remove(owner) }
+        }
+        val deck = object : MusicDeck {
+            override val supportsCatalogStreams = false
+            override suspend fun load(media: MusicMedia) { position = 0L; playing = false }
+            override fun resume() { resumes++; playing = true }
+            override fun pause() { playing = false }
+            override fun clear() { playing = false }
+            override fun snapshot() = DeckState(position,4000L,playing)
+        }
+        lateinit var session: MusicSession
+        var chatPlay: ((UiMediaRef) -> Unit)? = null
+        setContent {
+            val scope = rememberCoroutineScope()
+            session = remember { MusicSession(deck,scope) }
+            val actions = rememberTelegramMusicActions(session,gateway,resumeStorage)
+            chatPlay = actions?.playChat
+            val store = rememberTelegramRecentHistory(session,gateway,recentStorage,clock,observe)
+            BeyGramTheme {
+                CompositionLocalProvider(LocalTelegramMusicLibrary provides TelegramMusicLibraryBinding(gateway,actions?.playLibrary),
+                    LocalTelegramRecentStore provides store, LocalCompactMusicLayout provides true) {
+                    MusicLibraryScreen(session,onBack={})
+                }
+            }
+        }
+        waitUntil(timeoutMillis=6_000) { onAllNodesWithTag("telegramRecentEmpty").fetchSemanticsNodes().isNotEmpty() && chatPlay != null }
+        onNodeWithTag("telegramRecentHeading").assertIsDisplayed()
+        runOnIdle { assertTrue(recentRecords.isEmpty()); assertEquals(0,opened); assertEquals(0,prepares) }
+        runOnIdle { chatPlay!!.invoke(UiMediaRef(42,27,UiMediaKind.Audio,3200L,0,0,true,8,musicProbe=1)) }
+        waitUntil(timeoutMillis=6_000) { resumes == 1 && observed?.playing == true && observed?.positionMs == 0L }
+        runOnIdle { position = 1000L; elapsed = 1000L; session.tick() }
+        waitUntil(timeoutMillis=6_000) { observed?.positionMs == 1000L }
+        runOnIdle { assertTrue(recentRecords.isEmpty()) }
+        runOnIdle { position = 2000L; elapsed = 2000L; session.tick() }
+        waitUntil(timeoutMillis=6_000) { onAllNodesWithTag("telegramRecentRow-0").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("telegramRecentRow-0").assertIsDisplayed()
+        runOnIdle {
+            assertEquals(1,opened); assertEquals(1,resolves); assertEquals(1,prepares)
+            val stored = recentRecords.getValue(99L)
+            assertFalse(stored.contains("Synthetic")); assertFalse(stored.contains("file"))
+        }
+        // Actual compact music screen after the recorder observed native clock progress.
+        runOnIdle { assertTrue(session.status.playing); assertEquals(2000L,session.status.positionMs) }
+        System.getenv("BEYGRAM_MUSIC_HOME_EVIDENCE_DIR")?.let { path ->
+            val directory = java.io.File(path).apply { mkdirs() }
+            val frame = onNodeWithTag("compactMusicHome").captureToImage()
+            val pixels = IntArray(frame.width * frame.height)
+            frame.readPixels(pixels)
+            val rgb = java.awt.image.BufferedImage(frame.width,frame.height,java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            rgb.setRGB(0,0,frame.width,frame.height,pixels,0,frame.width)
+            check(javax.imageio.ImageIO.write(rgb,"png",java.io.File(directory,"compact-music-telegram-recents.png")))
+        }
+        onNodeWithTag("telegramRecentRow-0").performClick()
+        waitUntil(timeoutMillis=6_000) { resumes == 2 }
+        runOnIdle { assertEquals(2,resolves); assertEquals(2,prepares); ownerState.value = null }
+        waitUntil(timeoutMillis=6_000) { !deck.snapshot().playing }
+        onNodeWithTag("telegramRecentRow-0").assertDoesNotExist()
+        runOnIdle { recentRecords[99L] = "malformed"; ownerState.value = token.copy(probe=2) }
+        waitUntil(timeoutMillis=6_000) { onAllNodesWithTag("telegramRecentError").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("telegramRecentRow-0").assertDoesNotExist()
+        runOnIdle { assertEquals(1,opened); assertEquals(2,resolves) }
+        Unit
+    }
+
     @Test fun dormantReopenKeepsOriginalTimestampUntilExplicitPlayback() = runDesktopComposeUiTest(430,300) {
         val token = TelegramMusicIdentity(99,0,1)
         val origin = TelegramMusicOrigin(99,42,8)
