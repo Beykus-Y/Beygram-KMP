@@ -101,7 +101,7 @@ class CompactMusicHomeTest {
                     }
                 }
             }
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithTag("yandexLikedCard", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithTag("compactMusicHome").assertIsDisplayed()
@@ -129,7 +129,7 @@ class CompactMusicHomeTest {
             runOnIdle { mode = BeyGramThemeMode.Dark }
 
             onNodeWithTag("yandexWavePrimary").performClick()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText("Wave fixture").fetchSemanticsNodes().isNotEmpty()
             }
             assertEquals(1, paths.count { it == "/rotor/session/new" })
@@ -139,12 +139,12 @@ class CompactMusicHomeTest {
 
             onNodeWithTag("yandexSearchField").performScrollTo().performTextInput("fixture")
             onNodeWithTag("yandexSearchFieldSubmit", useUnmergedTree = true).performClick()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText("Search fixture").fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(paths.contains("/search"))
             onNodeWithTag("yandexSearchFieldClear", useUnmergedTree = true).performScrollTo().performClick()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText("Search fixture").fetchSemanticsNodes().isEmpty()
             }
         } finally {
@@ -186,7 +186,7 @@ class CompactMusicHomeTest {
             runOnIdle { assertEquals(Color(0xFF161417), observedCanvas) }
             onNodeWithTag("musicHomeMiniPlayer").assertIsDisplayed()
             onNodeWithTag("musicHomeMiniNext").assertIsDisplayed()
-            waitUntil(4_000) { !session.busy && deck.playing }
+            waitUntil(timeoutMillis = 4_000) { !session.busy && deck.playing }
             onNodeWithTag("musicHomeMiniPlayPause").performClick()
             runOnIdle { assertFalse(deck.playing) }
             onNodeWithTag("musicHomeMiniPlayPause").performClick()
@@ -257,14 +257,14 @@ class CompactMusicHomeTest {
             }
             onNodeWithTag("soundCloudQuery").assertIsDisplayed().performTextInput("success")
             onNodeWithTag("soundCloudQuerySubmit", useUnmergedTree = true).assertIsEnabled().performClick()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText("SC fixture result").fetchSemanticsNodes().isNotEmpty()
             }
             assertEquals(listOf("/search/tracks" to "success", "/search/playlists" to "success"), calls.toList())
             onNodeWithTag("soundCloudQuery").assertIsEnabled().performTextClearance()
             onNodeWithTag("soundCloudQuery").performTextInput("failure")
             onNodeWithTag("soundCloudQuery").performImeAction()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText("SoundCloud временно недоступен. Попробуйте позже.").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("SC fixture result").assertDoesNotExist()

@@ -28,6 +28,8 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     private val renderers = ConcurrentHashMap<String,AndroidNotificationRenderer>()
     private val invalidations = MutableStateFlow(0L)
     val revision = invalidations.asStateFlow()
+    private val bindingChanges = MutableStateFlow(0L)
+    val ownerBindingRevision = bindingChanges.asStateFlow()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     private class Binding(val controller: NotificationsController,val epoch: Long,val accountId: String,val store: AndroidNotificationPreferencesStore)
@@ -69,14 +71,26 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     private fun current(active: Binding,owner: NotificationOwner,stored: StoredNotificationSession): Boolean =
         liveOwner(active) == owner && active.store.currentSession() == stored
 
+    /** Shared final gate for generic trigger alerts: no native call or disk IO.
+     * The current Android host is legacy; future hosts must pass their exact slot. */
+    fun isActiveNotificationOwner(controller: NotificationsController,owner: NotificationOwner,accountId: String = "legacy"): Boolean {
+        val active = binding ?: return false
+        if (active.controller !== controller || active.accountId != accountId || active.epoch != owner.authEpoch) return false
+        val stored = active.store.currentSession() ?: return false
+        return stored.owner == owner.userId && current(active,owner,stored) && binding === active
+    }
+
     @Synchronized
     private fun establish(active: Binding): Pair<NotificationOwner,StoredNotificationSession>? {
         if (binding !== active) return null
         val owner = liveOwner(active) ?: return null
         val prefs = active.store
-        if (prefs.currentSession()?.owner != owner.userId) renderer(active.accountId).cancelAllOwned()
+        val previous = prefs.currentSession()
+        if (previous?.owner != owner.userId) renderer(active.accountId).cancelAllOwned()
         val stored = prefs.bindVerifiedOwner(owner.userId) ?: return null
-        return (owner to stored).takeIf { current(active,owner,stored) }
+        val proof = (owner to stored).takeIf { current(active,owner,stored) }
+        if (proof != null && previous != stored) bindingChanges.update { it+1 }
+        return proof
     }
 
     @Synchronized
@@ -97,6 +111,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         val next = Binding(controller,authEpoch,accountId,prefs)
         lastBindings[accountId] = WeakReference(controller) to authEpoch
         binding = next
+        bindingChanges.update { it+1 }
         establish(next)
         wake.trySend(Unit)
     }
@@ -107,6 +122,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         if (active.accountId == accountId && (controller == null || active.controller === controller) &&
             (authEpoch == null || active.epoch == authEpoch)) {
             binding = null
+            bindingChanges.update { it+1 }
             renderer(accountId).cancelAllOwned(clearReplyFailures=false)
         }
     }
