@@ -60,7 +60,12 @@ class ChatListPinNativeTest {
                 assertTrue(gateway.activeChats.value.first { it.id == 44L }.isPinned)
                 assertEquals(listOf("chatListMain", "chatListFolder", "chatListFolder"),
                     writes().map { it.getValue("chat_list").jsonObject.getValue("@type").jsonPrimitive.content })
-                assertEquals(listOf(true, true, false), writes().map { it.getValue("is_pinned").jsonPrimitive.boolean })
+                assertEquals(listOf(true, true, false), writes().map { it["is_pinned"]?.jsonPrimitive?.boolean ?: false })
+                assertTrue(writes()[0].getValue("is_pinned").jsonPrimitive.boolean)
+                assertTrue(writes()[1].getValue("is_pinned").jsonPrimitive.boolean)
+                // Generated ToggleChatIsPinned.isPinned defaults false and the
+                // pinned TdJson has encodeDefaults=false: unpin omits the key.
+                assertNull(writes()[2]["is_pinned"], "Folder unpin uses the native false default")
                 assertTrue(writes().drop(1).all { it.getValue("chat_list").jsonObject.getValue("chat_folder_id").jsonPrimitive.int == 10 })
 
                 // Ok without changed native positions is not permission to
@@ -120,7 +125,8 @@ class ChatListPinNativeTest {
                 assertFalse(gateway.activeChats.value.first { it.id == 44L }.isPinned)
                 assertEquals(6, writes().size)
                 assertEquals("chatListMain", writes().last().getValue("chat_list").jsonObject.getValue("@type").jsonPrimitive.content)
-                assertFalse(writes().last().getValue("is_pinned").jsonPrimitive.boolean)
+                assertNull(writes().last()["is_pinned"], "Main unpin uses the native false default")
+                assertFalse(writes().last()["is_pinned"]?.jsonPrimitive?.boolean ?: false)
                 assertTrue(native.requestsOf("addChatToList").isEmpty())
                 assertTrue(native.requestsOf("sendMessage").isEmpty())
                 assertTrue(native.requestsOf("viewMessages").isEmpty())

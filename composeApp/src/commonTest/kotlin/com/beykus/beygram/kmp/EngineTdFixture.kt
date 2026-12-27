@@ -865,8 +865,10 @@ internal class EngineTdFixture(
                 }
                 if (!valid || rejectChatPin) answer(error(400, "Fixture pin rejected"))
                 else {
+                    // Pinned TDLib 1.8.71 Kotlin serializer uses encodeDefaults=false;
+                    // ToggleChatIsPinned.isPinned defaults to false (unpin omits the field).
                     if (autoChatPinOnRequest) setFixtureChatPinned(id, folder,
-                        json.getValue("is_pinned").jsonPrimitive.boolean)
+                        json["is_pinned"]?.jsonPrimitive?.boolean ?: false)
                     answer(ok())
                 }
             }
