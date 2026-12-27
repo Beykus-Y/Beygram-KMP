@@ -798,7 +798,7 @@ private fun TelegramSurface(
                     return
                 }
                 leaveAttachmentReview {
-                    globalReturn?.takeIf { it.nativeSession.privacyRevoked?.value == true }?.search?.invalidateMessageRows()
+                    globalReturn?.search?.invalidateMessageRows()
                     val backToSearch = globalReturn?.let { it.target.id == selected?.id &&
                         it.search === currentGlobalSearch && it.ownerCurrent() } == true
                     globalReturn = null
@@ -1290,7 +1290,7 @@ private fun TelegramSurface(
                         }) else null
                     },
                 ),
-                messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
+                messageCustomMedia = workspaceRichMediaSlot(richGateway != null && !globalContextOnly) { richMediaById[it] },
                 messageFooterSlot = if (globalContextOnly) null else workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
                     val replyBar = replyTarget?.let { target ->

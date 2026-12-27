@@ -1,6 +1,11 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -198,4 +203,140 @@ class GlobalMessageNavigationAppTest {
             }
         }
     }
+    @Test fun wideSearchRepopulatesAfterLatestAndBackCannotExposeCachedDeniedHit() = runDesktopComposeUiTest(1280, 800) {
+        val history = (1L..100L).map { id ->
+            tdMessageBase(id, 43, tdTextContent(if (id == 20L) "wide cached target" else if (id == 100L) "wide latest" else "message $id"))
+        }
+        val native = EngineTdFixture(autoReadyOnStart = true).apply {
+            chatIds += 42L
+            chatTitles[42] = "Source fixture"
+            chatTitles[43] = "Other target fixture"
+            chatHistories[42] = mutableListOf(tdMessageBase(100, 42, tdTextContent("source latest")))
+            chatHistories[43] = history.toMutableList()
+            musicSearchPages["wide needle" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(history[19]))
+        }
+        val root = Files.createTempDirectory("wide-global-cached-back").toFile()
+        val gateway = TdGateway(root.absolutePath, native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        val width = mutableStateOf(1280)
+        fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun hasText(value: String) = onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
+        fun searchCalls() = native.requestsOf("searchMessages").count { it["query"]?.jsonPrimitive?.content == "wide needle" }
+        try {
+            setContent { if (mounted.value) Box(Modifier.width(width.value.dp).fillMaxHeight()) {
+                App(gateway, enableNotifications = false)
+            } }
+            waitUntil(timeoutMillis = 8_000) { gateway.verifiedDocumentOwner.value != null && exists("chatListRow-42") }
+            onNodeWithTag("chatListRow-42").performClick()
+            waitUntil(timeoutMillis = 8_000) { hasText("source latest") }
+            onNodeWithContentDescription("Поиск").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
+            onNodeWithTag("globalSearchField").performTextInput("wide needle")
+            waitUntil(timeoutMillis = 8_000) { exists("globalMessageResult-43-20") }
+            onNodeWithTag("globalMessageResult-43-20").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("chatSearchLatest") && hasText("wide cached target") }
+            onNodeWithTag("chatSearchLatest").performClick()
+            waitUntil(timeoutMillis = 8_000) { !exists("chatSearchLatest") && hasText("wide latest") }
+
+            // Wide list search can repopulate its page while the target chat
+            // remains selected, after the historical watch was already closed.
+            val beforeRefresh = searchCalls()
+            onNodeWithContentDescription("Поиск").performClick()
+            waitUntil(timeoutMillis = 8_000) {
+                exists("globalSearchField") && exists("globalMessageResult-43-20") && searchCalls() > beforeRefresh
+            }
+            onNodeWithTag("globalSearchField").assertTextContains("wide needle")
+            onNodeWithText("Назад").performClick()
+            waitUntil(timeoutMillis = 8_000) { !exists("globalSearchField") && hasText("wide latest") }
+            val beforeBack = searchCalls()
+            native.emitUpdate(globalMessagePrivacyEvent("protected", 43, 20))
+            native.emitConnectionState("connectionStateConnecting")
+            waitUntil(timeoutMillis = 8_000) { gateway.connectionState.value == TdConnectionStatus.Connecting }
+
+            // Resize to the compact route without changing App/account/chat.
+            // Back must clear even this newly repopulated cached search page.
+            runOnIdle { width.value = 430 }
+            waitUntil(timeoutMillis = 8_000) { exists("chatBackButton") }
+            onNodeWithTag("chatBackButton").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
+            onNodeWithTag("globalSearchField").assertTextContains("wide needle")
+            onNodeWithTag("globalMessageResult-43-20").assertDoesNotExist()
+            waitUntil(timeoutMillis = 8_000) { searchCalls() > beforeBack }
+            waitForIdle()
+            onNodeWithTag("globalMessageResult-43-20").assertDoesNotExist()
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
+            assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+        } finally {
+            try { runOnIdle { mounted.value = false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish(); root.deleteRecursively() }
+            }
+        }
+    }
+
+    @Test fun sameChatRichMediaIsNotRenderedByReadOnlyGlobalContextAndReturnsOnLatest() = runDesktopComposeUiTest(1280, 800) {
+        val videoRow = tdMessageBase(20, 42, buildJsonObject {
+            put("@type", "messageVideoNote"); put("is_viewed", false); put("is_secret", false)
+            put("video_note", buildJsonObject {
+                put("@type", "videoNote"); put("duration", 14); put("waveform", ""); put("length", 384)
+                put("video", tdFileJson(304, size = 100))
+            })
+        })
+        val target = tdMessageBase(20, 42, tdTextContent("same id text-only historical target"))
+        val neighbor = tdMessageBase(19, 42, tdTextContent("ordinary neighbor"))
+        val native = EngineTdFixture(autoReadyOnStart = true).apply {
+            chatIds += 42L
+            chatTitles[42] = "Rich fixture"
+            chatHistories[42] = mutableListOf(neighbor, videoRow)
+            musicSearchPages["rich needle" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(target))
+            draftMessages.value = mapOf(42L to tdPlainDraftFixture("unchanged rich draft"))
+        }
+        val root = Files.createTempDirectory("global-rich-cache").toFile()
+        val gateway = TdGateway(root.absolutePath, native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun hasText(value: String) = onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
+        try {
+            setContent { if (mounted.value) App(gateway, enableNotifications = false) }
+            waitUntil(timeoutMillis = 8_000) { gateway.verifiedDocumentOwner.value != null && exists("chatListRow-42") }
+            onNodeWithTag("chatListRow-42").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("videoNoteBubble") && hasText("unchanged rich draft") }
+            onNodeWithTag("videoNoteBubble").assertIsDisplayed()
+            val downloadsBefore = native.requestsOf("downloadFile").size
+            // Keep the already-mounted rich slot for numeric ID 20. The
+            // explicit historical native reads now verify text with that same
+            // ID; no update is sent that could clear the UI's cached rich map.
+            native.chatHistories[42] = mutableListOf(neighbor, target)
+            onNodeWithContentDescription("Поиск").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
+            onNodeWithTag("globalSearchField").performTextInput("rich needle")
+            waitUntil(timeoutMillis = 8_000) { exists("globalMessageResult-42-20") }
+            onNodeWithTag("globalMessageResult-42-20").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("chatSearchLatest") && hasText("same id text-only historical target") }
+            onNodeWithTag("videoNoteBubble").assertDoesNotExist()
+            onNodeWithTag("composerField").assertIsNotEnabled()
+            assertEquals(downloadsBefore, native.requestsOf("downloadFile").size)
+            assertTrue(native.requestsOf("viewMessages").isEmpty())
+            assertTrue(native.requestsOf("openMessageContent").isEmpty())
+            assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+
+            // Explicit Latest is the sole route that may restore ordinary rich
+            // presentation for this conversation and leave the draft editable.
+            native.chatHistories[42] = mutableListOf(neighbor, videoRow)
+            onNodeWithTag("chatSearchLatest").performClick()
+            waitUntil(timeoutMillis = 8_000) { !exists("chatSearchLatest") && exists("videoNoteBubble") &&
+                onAllNodes(hasTestTag("composerField") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithTag("videoNoteBubble").assertIsDisplayed()
+            onNodeWithTag("composerField").assertIsEnabled().assertTextContains("unchanged rich draft")
+            assertEquals(tdPlainDraftFixture("unchanged rich draft"), native.draftMessages.value.getValue(42L))
+        } finally {
+            try { runOnIdle { mounted.value = false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish(); root.deleteRecursively() }
+            }
+        }
+    }
+
 }
