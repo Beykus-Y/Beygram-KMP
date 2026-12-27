@@ -50,7 +50,15 @@ internal class TdTriggerWords(
     private val allowed: (Long,Long) -> Boolean,
     private val presentation: () -> NotificationPresentation,
     private val commitUnderAuthority: suspend (TriggerNativeScope,TriggerIdentity,() -> Unit) -> Unit,
+    private val onChatPrivacyDenied: (TriggerNativeScope, TriggerIdentity, Chat) -> Unit,
 ) {
+    constructor(
+        session: TriggerWordsSession, scope: CoroutineScope, nowSeconds: () -> Long,
+        liveIdentity: (TdClient) -> TriggerIdentity?, privacyRevision: (Long,Long) -> Long,
+        allowed: (Long,Long) -> Boolean, presentation: () -> NotificationPresentation,
+        commitUnderAuthority: suspend (TriggerNativeScope,TriggerIdentity,() -> Unit) -> Unit,
+    ) : this(session, scope, nowSeconds, liveIdentity, privacyRevision, allowed, presentation,
+        commitUnderAuthority, { _, _, _ -> })
     private data class Invalidation(val serial: Long,val chat: Long?,val messages: Set<Long>? = null) {
         fun affects(chatId: Long,messageId: Long): Boolean =
             chat == null || (chat == chatId && (messages == null || messageId in messages))
@@ -307,7 +315,10 @@ internal class TdTriggerWords(
                 if (!current() || chat.id != chatId) return@launch
                 if (!chat.canEnterGhostArchive()) {
                     commitUnderAuthority(native,owner) {
-                        if (current()) recordChatDenial(native,chat)
+                        if (current()) {
+                            recordChatDenial(native,chat)
+                            onChatPrivacyDenied(native, owner, chat)
+                        }
                     }
                     return@launch
                 }

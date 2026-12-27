@@ -321,7 +321,14 @@ class TelegramMusicTdDesktopTest {
                 // row and grant even though this chat's TTL is still zero.
                 val timed = JsonObject(good + ("auto_delete_in" to JsonPrimitive(7.0)))
                 fixture.chatHistories[42] = mutableListOf(timed,next,freshTimerValue,rawTimer,negativeTimerValue)
+                // Observe invalidation without a scheduling delay that might hide
+                // a grant which was revoked only after the validity signal.
+                val allowedWhenSearchInvalidated = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    search.validity.first { !it }
+                    explicit.allowed()
+                }
                 fixture.emitUpdate(buildJsonObject { put("@type","updateNewMessage"); put("message",timed) })
+                assertFalse(allowedWhenSearchInvalidated.await())
                 search.validity.first { !it }
                 assertFalse(search.validRow(row))
                 assertEquals(TelegramMusicLibraryResult.Invalidated,search.loadNext())
@@ -417,9 +424,19 @@ class TelegramMusicTdDesktopTest {
                 fixture.musicSearchPages["tone" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(a))
                 val search = assertNotNull(source.openLibrarySearch("tone",identity))
                 val row = assertIs<TelegramMusicLibraryResult.Page>(search.loadNext()).rows.single()
+                val explicit = assertIs<TelegramMusicLookup.Found>(source.inspect(row.origin,identity)).track
+                assertTrue(explicit.allowed())
+                val receipts = assertNotNull(source.denialReceipts)
+                val previousReceipt = receipts.first().sequence
+                val allowedWhenDenied = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    receipts.first { it.sequence > previousReceipt }
+                    explicit.allowed()
+                }
                 fixture.chatProtected.add(42) // No native privacy update.
                 val other = TelegramMusicOrigin(99,42,202)
                 assertEquals(TelegramMusicLookup.Denied,source.inspect(other,identity))
+                assertFalse(allowedWhenDenied.await())
+                assertFalse(explicit.allowed())
                 assertFalse(search.validRow(row))
                 search.validity.first { !it }
                 assertEquals(TelegramMusicLibraryResult.Invalidated,search.loadNext())

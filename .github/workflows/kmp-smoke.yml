@@ -88,6 +88,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdCallHistoryTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CallHistoryAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
@@ -213,6 +215,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdCallHistoryTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CallHistoryAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml

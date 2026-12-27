@@ -86,7 +86,10 @@ internal class TdNotificationsController(
     private val scope: CoroutineScope,
     private val onChatLoaded: (Chat) -> Unit,
     private val issueAvatar: (Chat) -> ChatMediaRef?,
+    private val loadChat: suspend (TdClient, Long) -> Chat,
 ) : NotificationsController {
+    constructor(td: TdClient, scope: CoroutineScope, onChatLoaded: (Chat) -> Unit, issueAvatar: (Chat) -> ChatMediaRef?) :
+        this(td, scope, onChatLoaded, issueAvatar, { client, id -> client.send(GetChat(chatId = id)) })
 
     private val _notificationsState = MutableStateFlow(NotificationsState())
     override val notificationsState: StateFlow<NotificationsState> = _notificationsState.asStateFlow()
@@ -352,7 +355,7 @@ internal class TdNotificationsController(
         chatIds.forEach { id ->
             launchResolution {
                 try {
-                    val chat = td.send(GetChat(chatId = id))
+                    val chat = loadChat(td, id)
                     currentCoroutineContext().ensureActive()
                     onChatLoaded(chat)
                     lock.withLock {

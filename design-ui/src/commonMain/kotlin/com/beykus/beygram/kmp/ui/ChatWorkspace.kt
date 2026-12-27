@@ -204,7 +204,8 @@ fun ChatWorkspace(
                             if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
                             Box(Modifier.fillMaxWidth().testTag("workspaceCompactNavigation")) {
                                 if (localChrome.compactListNavigation != null) localChrome.compactListNavigation.invoke(
-                                    hooks.compactContactsAvailable, hooks.compactContactsSelected, hooks.onCompactChats ?: {},
+                                    hooks.compactContactsAvailable, hooks.compactContactsSelected,
+                                    hooks.compactCallsAvailable, hooks.compactCallsSelected, hooks.onCompactChats ?: {},
                                 )
                                 else if (localChrome.compactNavigation != null) localChrome.compactNavigation.invoke()
                                 else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
