@@ -185,6 +185,67 @@ class GlobalMessageNavigationNativeTest {
         } }
     }
 
+    @Test fun globalSearchEnrichmentCannotDispatchOrRecordDenialInReplacementProbe() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(30_000) {
+            val one = tdMessageBase(20, 42, tdTextContent("held chat"))
+            val senders = (501L..507L).mapIndexed { index, sender ->
+                JsonObject(tdMessageBase(30L + index, 42, tdTextContent("sender $sender")) +
+                    ("sender_id" to buildJsonObject { put("@type", "messageSenderUser"); put("user_id", sender) }))
+            }
+            val native = EngineTdFixture().apply {
+                chatTitles[42] = "Native search target"
+                chatHistories[42] = mutableListOf(one)
+                musicSearchPages["held-chat" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(one))
+                musicSearchPages["held-sender" to ""] = EngineTdFixture.MusicSearchFixturePage(senders)
+                (501L..507L).forEach { contactUsers[it] = Triple("Sender $it", "", "") }
+            }
+            val gateway = TdGateway("fixture-global-search-receipt", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val owner = gateway.verifiedDocumentOwner.first { it != null }
+                val epoch = gateway.authEpoch.value
+                suspend fun reprobeSameOwner() {
+                    val probe = gateway.chatSearchOwnerRevision.value
+                    native.deferNextGetMe = true
+                    native.emitAuth("authorizationStateReady")
+                    withTimeout(4_000) {
+                        while (native.deferredGetMe == null || gateway.chatSearchIdentityVerified.value) delay(10)
+                    }
+                    native.answerDeferredGetMe()
+                    gateway.verifiedDocumentOwner.first { it == owner }
+                    assertTrue(gateway.chatSearchOwnerRevision.value > probe)
+                    assertEquals(epoch, gateway.authEpoch.value)
+                }
+
+                native.deferredGetChatIds += 42L
+                val heldChat = async { gateway.searchGlobalMessages("held-chat") }
+                native.awaitDeferredGetChat(42)
+                reprobeSameOwner()
+                val afterChatHold = native.requestsOf("getUser").size
+                // The old response must not rebind its definitive denial to the
+                // newly verified same-client/same-owner probe.
+                native.answerDeferredGetChat(42, JsonObject(native.chatJson(42) +
+                    ("has_protected_content" to JsonPrimitive(true))))
+                assertTrue(heldChat.await().isFailure)
+                assertEquals(afterChatHold, native.requestsOf("getUser").size)
+                assertEquals(listOf(20L), gateway.searchGlobalMessages("held-chat").getOrThrow().messages.map { it.messageId })
+
+                native.deferGlobalSearchUserId = 501L
+                val heldSender = async { gateway.searchGlobalMessages("held-sender") }
+                withTimeout(4_000) { while (native.deferredGlobalSearchUser == null) delay(10) }
+                reprobeSameOwner()
+                native.answerDeferredGlobalSearchUser()
+                assertTrue(heldSender.await().isFailure)
+                // Sender 507 is in the next bounded enrichment batch; no old
+                // request may reach the replacement probe after release.
+                assertTrue(native.requestsOf("getUser").none { it["user_id"]?.jsonPrimitive?.long == 507L })
+                val fresh = gateway.searchGlobalMessages("held-sender").getOrThrow()
+                assertEquals(senders.size, fresh.messages.size)
+                assertTrue(native.requestsOf("getUser").any { it["user_id"]?.jsonPrimitive?.long == 507L })
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
 }
 
 internal fun globalMessagePrivacyEvent(event: String, chat: Long, message: Long): JsonObject = buildJsonObject {

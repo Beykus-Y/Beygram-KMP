@@ -5,6 +5,8 @@ import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.chatBody
 import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.Chat
+import io.xbot.tdlib.api.TdFunction
+import io.xbot.tdlib.api.TdObject
 import io.xbot.tdlib.api.ChatTypeBasicGroup
 import io.xbot.tdlib.api.ChatTypePrivate
 import io.xbot.tdlib.api.ChatTypeSecret
@@ -55,10 +57,21 @@ internal class TdGlobalSearchController(
     private val loadChat: suspend (TdClient, Long) -> Chat,
     private val messageChatAllowed: ((Chat) -> Boolean)? = null,
     private val messageRowAllowed: ((Message) -> Boolean)? = null,
+    private val messageDispatch: (suspend (TdFunction<out TdObject>) -> TdObject)? = null,
+    private val messageMetadata: (suspend (Chat) -> ChatMediaRef?)? = null,
 ) : GlobalSearchGateway {
     constructor(tdProvider: () -> TdClient, onChatLoaded: (Chat) -> Unit, issueAvatar: (Chat) -> ChatMediaRef?) :
         this(tdProvider, onChatLoaded, issueAvatar, { client, id -> client.send(GetChat(chatId = id)) })
     private val td: TdClient get() = tdProvider()
+
+    /** Global message search uses one immutable native receipt, including
+     * enrichment RPCs. Generic chat searches retain the original dispatch. */
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T : TdObject> messageSend(request: TdFunction<T>): T =
+        messageDispatch?.invoke(request)?.let { it as T } ?: td.send(request)
+
+    private suspend fun messageChat(id: Long): Chat = if (messageDispatch != null) messageSend(GetChat(chatId = id))
+        else loadChat(td, id)
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
         runCatchingExceptCancellation {
@@ -108,7 +121,7 @@ internal class TdGlobalSearchController(
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@runCatchingExceptCancellation GlobalMessageSearchPage(emptyList(), emptyMap(), "")
         val minDate = filter.period.minDate(currentEpochSeconds()) ?: 0
-        val found = td.send(
+        val found = messageSend(
             SearchMessages(
                 chatList = null,
                 query = trimmed,
@@ -149,12 +162,12 @@ internal class TdGlobalSearchController(
             val batch = chunk.map { id ->
                 async {
                     try {
-                        val chat = loadChat(td, id)
+                        val chat = if (forMessages) messageChat(id) else loadChat(td, id)
                         if (forMessages && messageChatAllowed != null && (chat.id != id || !messageChatAllowed.invoke(chat))) return@async null
-                        onChatLoaded(chat)
+                        if (!forMessages || messageMetadata == null) onChatLoaded(chat)
                         val isBot = (chat.type as? ChatTypePrivate)?.let { priv ->
                             try {
-                                td.send(GetUser(userId = priv.userId)).type is UserTypeBot
+                                (if (forMessages) messageSend(GetUser(userId = priv.userId)) else td.send(GetUser(userId = priv.userId))).type is UserTypeBot
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -162,7 +175,7 @@ internal class TdGlobalSearchController(
                             }
                         } ?: false
                         chat.toSearchChatItem(
-                            avatar = issueAvatar(chat),
+                            avatar = if (forMessages && messageMetadata != null) messageMetadata.invoke(chat) else issueAvatar(chat),
                             isPublic = isPublic,
                             isBot = isBot,
                         )
@@ -188,7 +201,7 @@ internal class TdGlobalSearchController(
             val resolved = chunk.map { uid ->
                 uid to async {
                     try {
-                        val user = td.send(GetUser(userId = uid))
+                        val user = messageSend(GetUser(userId = uid))
                         listOf(user.firstName, user.lastName).filter { it.isNotBlank() }.joinToString(" ")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -211,7 +224,7 @@ internal class TdGlobalSearchController(
             chunk.map { chatId ->
                 chatId to async {
                     try {
-                        loadChat(td, chatId).title
+                        messageChat(chatId).title
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

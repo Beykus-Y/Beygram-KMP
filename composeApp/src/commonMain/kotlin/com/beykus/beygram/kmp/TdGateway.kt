@@ -236,7 +236,7 @@ class TdGateway internal constructor(
     private fun globalPrivacyFacts(receipt: PinReceipt, chat: Long): PinReceiptFacts? =
         pinAuthority.value?.takeIf { it.source === receipt.source && it.owner == receipt.owner && it.epoch == receipt.epoch }
             ?.facts?.takeIf { callPrivacyCurrent(receipt) && !pendingPinFor(receipt.source, chat) &&
-                it.allowsReplyChat(chat) && chat !in revokedMediaChats.value }
+                pendingSharedChatDenial(receipt)?.chat != chat && it.allowsReplyChat(chat) && chat !in revokedMediaChats.value }
     private data class SharedChatDenial(val receipt: PinReceipt, val chat: Long)
     // Only the single native receipt being committed under identityLock.
     // This is a transient publication barrier, not another retained ledger.
@@ -769,6 +769,19 @@ class TdGateway internal constructor(
             current() && message.id > 0L && message.canEnterGlobalSearchContext() &&
                 !isDeletedMessage(message.chatId, message.id) &&
                 globalPrivacyFacts(receipt, message.chatId)?.allowsPrivacyKey(message.chatId, message.id) == true
+        } },
+        messageDispatch = globalReceipt?.let { receipt -> { request: TdFunction<out TdObject> ->
+            scopedGlobalSearchDispatch(receipt, request)
+        } },
+        messageMetadata = globalReceipt?.let { receipt -> { chat: Chat ->
+            identityLock.withLock {
+                if (!callPrivacyCurrent(receipt)) throw ChatSearchOwnerChanged()
+                if (!chat.canEnterGhostArchive() || globalPrivacyFacts(receipt, chat.id) == null) null
+                else {
+                    rememberChat(chat)
+                    issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), receipt.generation)
+                }
+            }
         } },
     )
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
@@ -2832,23 +2845,28 @@ class TdGateway internal constructor(
         searchController(mediaAccountRevision.value).searchGlobalChats(query, limit)
     override suspend fun searchGlobalPublicChats(query: String): Result<GlobalSearchPage<GlobalSearchChatItem>> =
         searchController(mediaAccountRevision.value).searchGlobalPublicChats(query)
+    private suspend fun scopedGlobalSearchDispatch(receipt: PinReceipt, request: TdFunction<out TdObject>): TdObject = supervisorScope {
+        val pending = identityLock.withLock {
+            if (!callPrivacyCurrent(receipt)) throw ChatSearchOwnerChanged()
+            // This original receipt, not a recaptured current probe, authorizes
+            // every enrichment request and any shared native metadata denial.
+            async(start = CoroutineStart.UNDISPATCHED) { receipt.source.send(request) }
+        }
+        observeChatPrivacyResponse(receipt, request, pending).also {
+            if (!callPrivacyCurrent(receipt)) throw ChatSearchOwnerChanged()
+        }
+    }
+
     override suspend fun searchGlobalMessages(
         query: String,
         offset: String,
         filter: GlobalSearchFilter,
         limit: Int,
     ): Result<GlobalMessageSearchPage> {
-        val client = td
-        val generation = mediaAccountRevision.value
-        val epoch = _authEpoch.value
-        val probe = identityProbeVersion.value
-        val owner = documentOwner.value
-        fun current(): Boolean = client === td && currentMediaAccount(generation) &&
-            _authEpoch.value == epoch && identityProbeVersion.value == probe &&
-            documentOwner.value == owner && _authorizationState.value is AuthorizationStateReady &&
-            !shuttingDown && !retiringAccount
-        if (!current()) return Result.failure(ChatSearchOwnerChanged())
-        val page = searchController(generation, client, ::current, PinReceipt(client, owner, epoch, probe, generation))
+        val receipt = identityLock.withLock { callPrivacyReceipt().takeIf(::callPrivacyCurrent) }
+            ?: return Result.failure(ChatSearchOwnerChanged())
+        fun current() = callPrivacyCurrent(receipt)
+        val page = searchController(receipt.generation, receipt.source, ::current, receipt)
             .searchGlobalMessages(query, offset, filter, limit)
         return if (current()) page else Result.failure(ChatSearchOwnerChanged())
     }

@@ -371,7 +371,7 @@ private fun TelegramSurface(
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
 
     fun returnToLatest(resumeDraft: Boolean = true) {
-        globalReturn?.takeIf { it.nativeSession.privacyRevoked?.value == true }?.search?.invalidateMessageRows()
+        globalReturn?.search?.invalidateMessageRows()
         val transition = ++historyRoute.transition
         val resume = draftSession?.takeIf { resumeDraft && it.isCurrent() }
         draftResumePending = resume != null

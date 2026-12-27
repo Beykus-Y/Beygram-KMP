@@ -22,7 +22,9 @@ class GlobalMessageNavigationAppTest {
     @Test fun mountedTtlContextIsRetiredWithoutLatestOrDraftMutation() = exercise(430, "ttl")
     @Test fun mountedEphemeralContextIsRetiredWithoutLatestOrDraftMutation() = exercise(430, "ephemeral")
 
-    private fun exercise(width: Int, revokeEvent: String? = null) = runDesktopComposeUiTest(width, 800) {
+    @Test fun afterLatestNewPrivacyDenialCannotRepublishCachedGlobalResultOnBack() = exercise(430, lateDenialAfterLatest = true)
+
+    private fun exercise(width: Int, revokeEvent: String? = null, lateDenialAfterLatest: Boolean = false) = runDesktopComposeUiTest(width, 800) {
         val history = (1L..100L).map { id -> tdMessageBase(id, 43, tdTextContent(when (id) {
             20L -> "global target"
             19L -> "global neighbor"
@@ -105,7 +107,7 @@ class GlobalMessageNavigationAppTest {
             assertTrue(native.requestsOf("getMessage").any {
                 it["chat_id"]?.jsonPrimitive?.long == 43L && it["message_id"]?.jsonPrimitive?.long == 20L
             })
-            val imageFile = File("build/reports/chat-media-frames/global-message-${revokeEvent ?: if (width < 600) "compact" else "wide"}.png")
+            val imageFile = File("build/reports/chat-media-frames/global-message-${revokeEvent ?: if (lateDenialAfterLatest) "late-denial" else if (width < 600) "compact" else "wide"}.png")
             imageFile.parentFile.mkdirs()
             org.jetbrains.skia.Image.makeFromBitmap(onRoot(useUnmergedTree = true).captureToImage().asSkiaBitmap()).use { image ->
                 checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { imageFile.writeBytes(it.bytes) }
@@ -151,6 +153,24 @@ class GlobalMessageNavigationAppTest {
             assertTrue(native.requestsOf("viewMessages").isEmpty())
 
             if (width < 600) {
+                if (lateDenialAfterLatest) {
+                    val before = native.requestsOf("searchMessages").count { it["query"]?.jsonPrimitive?.content == "fresh query" }
+                    native.emitUpdate(globalMessagePrivacyEvent("protected", 43, 20))
+                    native.emitConnectionState("connectionStateConnecting")
+                    waitUntil(timeoutMillis = 8_000) { gateway.connectionState.value == TdConnectionStatus.Connecting }
+                    // No admitted watch now. Back must clear the old preview
+                    // before showing the preserved search view and refetch.
+                    onNodeWithContentDescription("Назад").performClick()
+                    waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
+                    onNodeWithTag("globalSearchField").assertTextContains("fresh query")
+                    onNodeWithTag("globalMessageResult-43-20").assertDoesNotExist()
+                    waitUntil(timeoutMillis = 8_000) {
+                        native.requestsOf("searchMessages").count { it["query"]?.jsonPrimitive?.content == "fresh query" } > before
+                    }
+                    waitForIdle()
+                    onNodeWithTag("globalMessageResult-43-20").assertDoesNotExist()
+                    return@runDesktopComposeUiTest
+                }
                 onNodeWithContentDescription("Назад").performClick()
                 waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") && exists("globalMessageResult-43-20") }
                 onNodeWithTag("globalSearchField").assertTextContains("fresh query")
