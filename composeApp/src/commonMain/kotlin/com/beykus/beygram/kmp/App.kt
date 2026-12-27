@@ -210,6 +210,9 @@ private fun TelegramSurface(
     var searchOpen by remember(gateway) { mutableStateOf(false) }
     val searchSession = remember(gateway) { GlobalSearchSessionState() }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
+    var profileRouteToken by remember(gateway) { mutableStateOf(Any()) }
+    var profileRouteOwnerRevision by remember(gateway) { mutableLongStateOf(-1L) }
+    var profileRouteAuthEpoch by remember(gateway) { mutableStateOf<Long?>(null) }
     // Retained picker/editor callbacks must observe the current compact cover,
     // including after safe-drawing inset or window-size changes.
     val compactLayout by rememberUpdatedState(LocalDesktopChrome.current.compactLayout)
@@ -537,6 +540,22 @@ private fun TelegramSurface(
 
             val openProfileId = profileChatId?.takeUnless { archiveOpen && !archiveVerified }
             val desktopChrome = LocalDesktopChrome.current
+            val openProfileToken = profileRouteToken
+            fun archiveOwnerCurrent(): Boolean =
+                archiveGateway != null && archiveGateway.archiveIdentityVerified.value &&
+                    archiveGateway.archiveOwnerRevision.value == archiveRevision
+
+            fun toggleArchive() {
+                if (!archiveOpen && !archiveOwnerCurrent()) return
+                archiveOpen = !archiveOpen
+                // The underlying Main/folder selection and its pagination remain intact.
+                selected = null
+                messages = emptyList()
+                searchOpen = false
+                contactsOpen = false
+                profileChatId = null
+            }
+
             fun closeSelectedChat() {
                 error = ""
                 selected = null
@@ -546,7 +565,7 @@ private fun TelegramSurface(
             // search window must resume through its existing draft hold gate.
             WorkspaceSystemBackHandler(
                 enabled = desktopChrome.compactLayout && desktopChrome.chatBackEnabled &&
-                    (openProfileId != null || chat != null || contactsOpen || searchOpen),
+                    (openProfileId != null || chat != null || contactsOpen || searchOpen || archiveOpen),
             ) {
                 when {
                     openProfileId != null -> profileChatId = null
@@ -554,6 +573,7 @@ private fun TelegramSurface(
                     chat != null -> closeSelectedChat()
                     contactsOpen -> contactsOpen = false
                     searchOpen -> searchOpen = false
+                    archiveOpen -> toggleArchive()
                 }
             }
             val chooseAttachment = if (chat != null && documentChooser != null) {
@@ -606,20 +626,19 @@ private fun TelegramSurface(
                     )
             }
 
-            fun archiveOwnerCurrent(): Boolean =
-                archiveGateway != null && archiveGateway.archiveIdentityVerified.value &&
-                    archiveGateway.archiveOwnerRevision.value == archiveRevision
-
-            fun toggleArchive() {
-                if (!archiveOpen && !archiveOwnerCurrent()) return
-                archiveOpen = !archiveOpen
-                // The underlying Main/folder selection and its pagination remain intact.
-                selected = null
-                messages = emptyList()
-                searchOpen = false
-                contactsOpen = false
-                profileChatId = null
-            }
+            val profileEpoch = gateway.authEpoch?.value
+            val profileSearchProbe = searchOwnerRevision
+            fun profileRouteCurrent(id: Long): Boolean = profileChatId == id && profileRouteToken === openProfileToken
+            fun canSearchCompactChat(id: Long): Boolean = chatSearchGateway != null && id != 0L &&
+                selected?.id == id && visibleTimeline === timeline && !compactVoiceBusy &&
+                gateway.authEpoch?.value == profileEpoch &&
+                ((gateway.login as? kotlinx.coroutines.flow.StateFlow<LoginStep>)?.value ?: login) == LoginStep.Ready &&
+                chatSearchGateway.chatSearchIdentityVerified.value &&
+                chatSearchGateway.chatSearchOwnerRevision.value == profileSearchProbe &&
+                (!archiveOpen || archiveOwnerCurrent())
+            fun canSearchFromCompactProfile(id: Long): Boolean = profileRouteCurrent(id) && canSearchCompactChat(id) &&
+                profileRouteOwnerRevision == chatSearchGateway?.chatSearchOwnerRevision?.value &&
+                profileRouteAuthEpoch == gateway.authEpoch?.value
 
             val contactsGateway = gateway as? ContactDirectoryGateway
             val hooks = ChatWorkspaceHooks(
@@ -737,11 +756,23 @@ private fun TelegramSurface(
                         ProfileWorkspaceScreen(
                             gateway = profiles,
                             chatId = openProfileId,
-                            onBack = { profileChatId = null },
-                            onOpenSearch = {
-                                profileChatId = null
-                                if (gateway is GlobalSearchGateway) searchOpen = true
-                            },
+                            onBack = { if (profileRouteCurrent(openProfileId)) profileChatId = null },
+                            // The compact list is not placed with a selected chat.
+                            // Use the same scoped route as its header, only from this
+                            // exact still-current profile/verified account.
+                            onOpenSearch = if (if (compactLayout) canSearchFromCompactProfile(openProfileId) else searchGateway != null) ({
+                                if (profileRouteCurrent(openProfileId)) {
+                                    if (compactLayout) {
+                                        if (canSearchFromCompactProfile(openProfileId)) {
+                                            profileChatId = null
+                                            chatSearchOpen = true
+                                        }
+                                    } else if (searchGateway != null) {
+                                        profileChatId = null
+                                        searchOpen = true
+                                    }
+                                }
+                            }) else null,
                             onOpenNotifications = onOpenSettings,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -808,10 +839,13 @@ private fun TelegramSurface(
                     }
                     else -> null
                 },
-                onOpenProfile = if (tdGateway != null && (!compactLayout || !compactVoiceBusy)) ({ id ->
-                    if (!compactLayout || !compactVoiceBusy) {
+                onOpenProfile = if (tdGateway != null && (!compactLayout || (chat != null && canSearchCompactChat(chat.id)))) ({ id ->
+                    if (!compactLayout || canSearchCompactChat(id)) {
                         // Profile and the side player panel are mutually exclusive: a single click works.
                         onOpenProfile()
+                        profileRouteToken = Any()
+                        profileRouteOwnerRevision = chatSearchGateway?.chatSearchOwnerRevision?.value ?: -1L
+                        profileRouteAuthEpoch = gateway.authEpoch?.value
                         profileChatId = id
                         // Close the action gate before clearing the covered editor focus.
                         if (compactLayout) workspaceFocus.clearFocus(force = true)
@@ -951,8 +985,9 @@ private fun TelegramSurface(
                                 }
                             },
                             searchInChat = if (chatSearchGateway != null && chat != null &&
-                                voiceBinding?.state?.active != true && voiceBinding?.state?.sending != true) ({
-                                chatSearchOpen = true
+                                voiceBinding?.state?.active != true && voiceBinding?.state?.sending != true &&
+                                (!compactLayout || canSearchCompactChat(chat.id))) ({ id ->
+                                if (id == selected?.id && (!compactLayout || canSearchCompactChat(id))) chatSearchOpen = true
                             }) else null,
                             startVoiceMessage = voiceBinding?.let { binding -> { _: Long -> if (currentComposerWindow()) binding.start() } },
                             loadOlder = {

@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
@@ -15,10 +16,93 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ChatSearchAppTest {
+    @Test fun compactProfileUsesVerifiedChatSearchAndUnavailableMediaDoesNotNavigate() = runDesktopComposeUiTest(390, 844) {
+        val native = EngineTdFixture(autoReadyOnStart = true).apply {
+            chatIds += 42L
+            chatTitles[42] = "Profile fixture chat"
+            contactUsers[42] = Triple("Profile", "fixture", "")
+            val hit = tdMessageBase(7, 42, tdTextContent("profile needle"))
+            chatHistories[42] = mutableListOf(hit, tdMessageBase(9, 42, tdTextContent("current history fixture")))
+            chatSearchPages[Triple(42L, "", 0L)] = EngineTdFixture.ChatSearchFixturePage(listOf(hit), 0)
+            chatSearchPages[Triple(42L, "profile needle", 0L)] = EngineTdFixture.ChatSearchFixturePage(listOf(hit), 0)
+        }
+        val gateway = TdGateway("fixture-compact-profile-search", native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        val appearance = SearchAppearanceFixture()
+        var historyOpened = false
+        fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        try {
+            setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
+            waitUntil(conditionDescription = "native owner verified and chat list ready", timeoutMillis = 8_000) {
+                gateway.chatSearchIdentityVerified.value && exists("chatListRow-42")
+            }
+            onNodeWithTag("chatListRow-42", useUnmergedTree = true).performClick()
+            waitUntil(timeoutMillis = 8_000) { onAllNodesWithText("current history fixture").fetchSemanticsNodes().isNotEmpty() }
+            historyOpened = true
+            val anchoredReads = native.requestsOf("getChatHistory").count { (it["from_message_id"]?.jsonPrimitive?.long ?: 0L) == 7L }
+
+            fun openProfile() {
+                onNodeWithTag("chatHeaderOverflow").performClick()
+                onNodeWithTag("chatOverflowProfile").assertIsEnabled().performClick()
+                waitUntil(conditionDescription = "actual native profile and its shared media list loaded", timeoutMillis = 8_000) {
+                    exists("workspaceCompactProfile") && exists("profileMediaTab-Media")
+                }
+                onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
+            }
+            openProfile()
+            val oldSearch = assertNotNull(onNodeWithContentDescription("Поиск")
+                .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+
+            onNodeWithTag("profileMediaTab-Media").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("profileMediaTile-7") }
+            onNodeWithTag("profileMediaTile-7").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+            onNodeWithTag("profileMediaNavigationUnavailable").performScrollTo().assertIsDisplayed()
+            onNodeWithContentDescription("К списку медиа").performScrollTo().performClick()
+            onNodeWithTag("profileMediaTab-Files").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("profileMediaRow-7") }
+            onNodeWithTag("profileMediaRow-7").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+            onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
+            assertEquals(anchoredReads, native.requestsOf("getChatHistory").count {
+                (it["from_message_id"]?.jsonPrimitive?.long ?: 0L) == 7L
+            }, "No unverified shortcut to shared media message")
+            onNodeWithTag("chatSearchLatest").assertDoesNotExist()
+            onNodeWithContentDescription("Закрыть профиль").performClick()
+
+            // The identical chat can open a fresh profile: its old retained
+            // action must not close the new instance or launch a hidden search.
+            openProfile()
+            runOnIdle { oldSearch() }
+            waitForIdle()
+            onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
+            onNodeWithTag("chatSearchQuery").assertDoesNotExist()
+
+            onNodeWithContentDescription("Поиск").performScrollTo().performClick()
+            waitUntil(conditionDescription = "scoped search dialog from profile", timeoutMillis = 8_000) { exists("chatSearchQuery") }
+            onNodeWithTag("workspaceCompactProfile").assertDoesNotExist()
+            onNodeWithTag("chatSearchQuery").performTextInput("profile needle")
+            waitUntil(timeoutMillis = 8_000) { exists("chatSearchResult-7") }
+            val queries = native.requestsOf("searchChatMessages").filter { it["query"]?.jsonPrimitive?.content == "profile needle" }
+            assertTrue(queries.isNotEmpty())
+            assertTrue(queries.all { it["chat_id"]?.jsonPrimitive?.long == 42L })
+            assertTrue(native.requestsOf("searchMessages").isEmpty(), "No hidden/global search")
+        } finally {
+            try {
+                val opened = native.requestsOf("openChat").size
+                runOnIdle { mounted.value = false }
+                if (historyOpened) waitUntil(timeoutMillis = 8_000) { native.requestsOf("closeChat").size >= opened }
+                waitForIdle()
+            } finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish() }
+            }
+        }
+    }
+
     @Test fun selectedChatSearchCancelsStaleQueryPagesAndJumpsToActualContextThenLatest() = runDesktopComposeUiTest(1280, 800) {
         val native = EngineTdFixture(autoReadyOnStart = true).apply {
             chatIds += listOf(42L, 43L)

@@ -16,6 +16,7 @@ import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.profile.ProfileScreen
 import com.beykus.beygram.kmp.ui.profile.UiProfile
+import com.beykus.beygram.kmp.ui.profile.UiSharedMediaItem
 import com.beykus.beygram.kmp.ui.profile.UiSharedMediaTab
 import com.beykus.beygram.kmp.ui.profile.UiSharedMediaTabState
 import com.beykus.beygram.kmp.ui.workspaceColors
@@ -27,8 +28,8 @@ internal fun ProfileWorkspaceScreen(
     gateway: ProfileGateway,
     chatId: Long,
     onBack: () -> Unit,
-    onOpenMessage: (chatId: Long, messageId: Long) -> Unit = { _, _ -> },
-    onOpenSearch: () -> Unit = {},
+    onOpenMessage: ((chatId: Long, messageId: Long) -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
     onOpenNotifications: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -119,16 +120,17 @@ internal fun ProfileWorkspaceScreen(
                 scope.launch { loadTabPage(selectedTab, reset = st.items.isEmpty()) }
             }
         },
-        onItemClick = { item ->
-            onOpenMessage(chatId, item.messageId)
-            onBack()
+        onItemClick = onOpenMessage?.let { open ->
+            { item: UiSharedMediaItem ->
+                open(chatId, item.messageId)
+                onBack()
+            }
         },
         muted = muted,
         onCall = { statusBanner = "Голосовые звонки пока недоступны в этой сборке KMP." },
-        onSearch = {
-            onBack()
-            onOpenSearch()
-        },
+        // The active route owns the close/navigation decision. It may
+        // reject a retained profile callback after owner or chat changes.
+        onSearch = onOpenSearch,
         onToggleMute = {
             val next = !muted
             statusBanner = null
