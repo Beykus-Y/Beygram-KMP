@@ -537,10 +537,10 @@ private fun scopeKeyOf(chat: Chat): ScopeKey = when (val t = chat.type) {
     is ChatTypeSupergroup -> if (t.isChannel) ScopeKey.Channel else ScopeKey.Group
 }
 
-private fun formatNotificationPreview(message: Message): String = when (val content = message.content) {
-    is MessageText -> content.text.text.take(1000)
-    is MessagePhoto -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Фото: ${it.take(1000)}" } ?: "Фото"
-    is MessageVideo -> content.caption.text.takeIf { it.isNotBlank() }?.let { "Видео: ${it.take(1000)}" } ?: "Видео"
+internal fun formatNotificationPreview(message: Message): String = when (val content = message.content) {
+    is MessageText -> content.chatBody().take(1000)
+    is MessagePhoto -> content.chatBody().takeIf { it.isNotBlank() }?.let { "Фото: ${it.take(1000)}" } ?: "Фото"
+    is MessageVideo -> content.chatBody().takeIf { it.isNotBlank() }?.let { "Видео: ${it.take(1000)}" } ?: "Видео"
     is MessageAnimation -> "GIF"
     is MessageVoiceNote -> "Голосовое сообщение"
     is MessageVideoNote -> "Видеосообщение"

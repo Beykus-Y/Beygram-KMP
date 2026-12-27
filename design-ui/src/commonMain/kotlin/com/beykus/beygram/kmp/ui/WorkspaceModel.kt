@@ -45,6 +45,8 @@ data class UiMessage(
     val reactions: List<UiReaction> = emptyList(),
     val day: UiMessageDay? = null,
     val replyTargetId: Long? = null,
+    val textStyles: List<TimelineTextSpan> = emptyList(),
+    val hasConcealedText: Boolean = false,
 )
 
 data class UiTrack(

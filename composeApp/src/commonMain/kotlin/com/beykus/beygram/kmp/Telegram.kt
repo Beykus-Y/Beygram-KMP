@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ghost.GhostRequestResult
+import com.beykus.beygram.kmp.ui.TimelineTextSpan
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -40,11 +41,15 @@ data class TextRow(
     val originalBody: String? = null,
     /** Same-chat native reply target; no copied quote content or sender. */
     val replyTargetId: Long? = null,
+    /** Inert display-only spans for this exact body/revision. */
+    val textStyles: List<TimelineTextSpan> = emptyList(),
+    /** The body is redacted; it must not be used as editable native text. */
+    val hasConcealedText: Boolean = false,
 )
 
 data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id),
     val nativeRowCount: Int = nativeIds.size)
-data class TimelineEdited(val chat: Long, val message: Long, val revision: Long)
+data class TimelineEdited(val chat: Long, val message: Long, val revision: Long, val concealPrevious: Boolean = false)
 
 /** The only contract application code needs. Wrapper-generated classes stay in TdGateway. */
 interface Telegram : AutoCloseable {

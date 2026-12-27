@@ -20,6 +20,7 @@ internal fun workspaceMessageDecorator(
     chat: ChatRow?,
     scope: CoroutineScope,
     activeReactions: (Long) -> List<UiReaction>,
+    currentRow: (Long) -> TextRow?,
     setReply: (Pair<Long, UiReplyPreview>) -> Unit,
     setEdit: (Pair<Long, UiReplyPreview>, Pair<Long, String>) -> Unit,
     forward: (Long) -> Unit,
@@ -34,7 +35,7 @@ internal fun workspaceMessageDecorator(
         MessageContextMenuAnchor(
             canReply = !msg.deleted && msg.id > 0L,
             canCopy = msg.text.isNotBlank(),
-            canEdit = msg.outgoing && !msg.deleted && msg.id > 0L && msg.text.isNotBlank(),
+            canEdit = msg.outgoing && !msg.deleted && !msg.hasConcealedText && msg.id > 0L && msg.text.isNotBlank(),
             canForward = !msg.deleted && msg.id > 0L,
             canDelete = !msg.deleted && msg.id > 0L,
             onManagePin = managePin?.invoke(msg),
@@ -42,21 +43,31 @@ internal fun workspaceMessageDecorator(
                 when (action) {
                     UiMessageAction.Reply -> scope.launch {
                         val preview = runCatching { interactions.replyPreview(chat.id, msg.id) }.getOrNull()
+                        val current = currentRow(msg.id)?.takeUnless { it.deleted } ?: return@launch
                         setReply(msg.id to UiReplyPreview(
                             title = preview?.senderName?.ifBlank { chat.title } ?: chat.title,
-                            text = preview?.text?.ifBlank { msg.text } ?: msg.text,
+                            text = if (current.hasConcealedText) current.body
+                                else preview?.text?.ifBlank { current.body } ?: current.body,
                             isEdit = false,
                         ))
                     }
                     UiMessageAction.Copy -> scope.launch {
-                        val copied = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
-                            ?.ifBlank { msg.text } ?: msg.text
+                        val fresh = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
+                        val current = currentRow(msg.id) ?: return@launch
+                        // A stale captured menu must not reintroduce a pre-edit
+                        // raw body after its current projection became concealed.
+                        val copied = if (current.hasConcealedText) current.body
+                            else fresh?.ifBlank { current.body } ?: current.body
                         if (copied.isNotBlank() && !safeCopy(copied)) onError(CLIPBOARD_BUSY_MESSAGE)
                     }
-                    UiMessageAction.Edit -> setEdit(
-                        msg.id to UiReplyPreview("Редактирование", msg.text, isEdit = true),
-                        chat.id to msg.text,
-                    )
+                    UiMessageAction.Edit -> {
+                        val current = currentRow(msg.id)
+                        if (current != null && current.outgoing && !current.deleted && !current.hasConcealedText &&
+                            current.id > 0L && current.body.isNotBlank()) setEdit(
+                            msg.id to UiReplyPreview("Редактирование", current.body, isEdit = true),
+                            chat.id to current.body,
+                        )
+                    }
                     UiMessageAction.Forward -> forward(msg.id)
                     UiMessageAction.Delete -> scope.launch {
                         // observeHistory / changedTimelineRows update the row; no reload++.
@@ -152,5 +163,7 @@ internal fun projectWorkspaceMessages(
         // Ghost-memory-only/deleted rows have no fresh native time authority.
         day = row.sentAtEpochSeconds.takeUnless { row.deleted }?.let(dayContext::messageDay),
         replyTargetId = row.replyTargetId?.takeUnless { row.deleted },
+        textStyles = row.textStyles,
+        hasConcealedText = row.hasConcealedText,
     )
 }

@@ -404,9 +404,21 @@ private fun TelegramSurface(
     LaunchedEffect(gateway, login, selected?.id) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (login != LoginStep.Ready) return@LaunchedEffect
-        gateway.changedTimelineRows.collect { (id, message, contentRevision) ->
+        gateway.changedTimelineRows.collect { (id, message, contentRevision, concealPrevious) ->
             if (id == chatId && visibleTimeline === timeline) {
-                val revision = timeline.beginEdit(message, contentRevision)
+                if (concealPrevious) {
+                    // In-place reply/edit bars must not retain an old raw
+                    // preview. Preserve the edit mode/explicit unsent draft;
+                    // a fresh native concealed edit is refused at dispatch.
+                    if (replyTarget?.first == message) replyTarget = replyTarget?.let {
+                        it.first to it.second.copy(text = CONCEALED_MESSAGE_TEXT)
+                    }
+                    if (editTarget?.first == message) {
+                        editTarget = editTarget?.let { it.first to it.second.copy(text = CONCEALED_MESSAGE_TEXT) }
+                        draftOverride = null
+                    }
+                }
+                val revision = timeline.beginEdit(message, contentRevision, concealPrevious)
                 if (revision != null) {
                     messages = timeline.rows
                     launch {
@@ -940,6 +952,7 @@ private fun TelegramSurface(
                     chat = chat,
                     scope = scope,
                     activeReactions = { id -> reactionsByMessage[id].orEmpty() },
+                    currentRow = { id -> messages.firstOrNull { it.id == id }.takeIf { selected?.id == chat?.id } },
                     setReply = { target -> editTarget = null; replyTarget = target },
                     setEdit = { target, replacement -> replyTarget = null; editTarget = target; draftOverride = replacement },
                     forward = { forwardMessageId = it },

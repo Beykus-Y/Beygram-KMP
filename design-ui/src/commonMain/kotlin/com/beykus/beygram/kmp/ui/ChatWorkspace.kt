@@ -1123,18 +1123,19 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
         if (!handledCustom && media != null) WorkspaceMediaBubble(media)
         hooks.messageReplySlot?.invoke(msg, compact)
         val showText = msg.text.isNotBlank() && (!handledCustom || msg.text != "[Media]")
+        val annotatedText = remember(msg.text, msg.textStyles) { buildTimelineAnnotatedText(msg.text, msg.textStyles) }
         val hasAttachment = media != null || handledCustom
         if (hasAttachment && showText) Spacer(Modifier.height(4.dp))
         val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom
         val compactPlain = compact && showText && !hasExtra && msg.media == null
         val inlineMeta = !compact && showText && !hasExtra && msg.media == null && !msg.text.contains('\n') && msg.text.length <= 46
         if (compactPlain) {
-            CompactThreadText(msg)
+            CompactThreadText(msg, annotatedText)
         } else if (inlineMeta) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    text = msg.text,
-                    modifier = Modifier.weight(1f, fill = false),
+                    text = annotatedText,
+                    modifier = Modifier.weight(1f, fill = false).testTag("messageText-${msg.id}"),
                     color = p.text,
                     fontSize = if (compactBubbleMaxWidth != null) 16.sp else 14.sp,
                     lineHeight = if (compactBubbleMaxWidth != null) 22.sp else 19.sp,
@@ -1145,7 +1146,8 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
         } else {
             if (showText) {
                 Text(
-                    text = msg.text,
+                    text = annotatedText,
+                    modifier = Modifier.testTag("messageText-${msg.id}"),
                     color = p.text,
                     fontSize = if (compactBubbleMaxWidth != null) 16.sp else 14.sp,
                     lineHeight = if (compactBubbleMaxWidth != null) 22.sp else 19.sp,

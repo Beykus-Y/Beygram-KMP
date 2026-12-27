@@ -1391,6 +1391,11 @@ class TdGateway internal constructor(
                 archiveRevision++
                 archive.forget(update.chatId, listOf(update.messageId))
             }
+            // Forget earlier raw versions before a concealed edit can publish a refresh.
+            is UpdateMessageContent -> if (update.newContent.hasConcealedDisplayText()) archiveLock.withLock {
+                archiveRevision++
+                archive.forget(update.chatId, listOf(update.messageId))
+            } else Unit
             else -> Unit
         }
         if (!acceptUpdateSource(source === td,update is UpdateAuthorizationState,mediaAccountRevision.value == receivedGeneration,retiringAccount)) return
@@ -1442,9 +1447,9 @@ class TdGateway internal constructor(
             is UpdateMessageSendFailed -> completeOwnedDocument(source,UploadKey(update.message.chatId, update.oldMessageId))
             is UpdateNewMessage -> archiveLock.withLock {
                 val message = update.message
-                if (mayArchive(message.chatId) && !message.isOutgoing && message.canEnterGhostArchive()) {
+                if (mayArchive(message.chatId) && !message.isOutgoing && message.canRetainGhostBody()) {
                     archive.remember(message.chatId, listOf(message.toGhostSnapshot()))
-                } else if (!message.canEnterGhostArchive()) {
+                } else if (!message.canRetainGhostBody()) {
                     archiveRevision++
                     archive.forget(message.chatId, listOf(message.id))
                 }
@@ -1453,7 +1458,8 @@ class TdGateway internal constructor(
                 identityLock.withLock {
                     if (!sameMediaSource()) return@withLock
                     revokeMessages(update.chatId, listOf(update.messageId), deleted = false)?.let { revision ->
-                        timelineEdits.tryEmit(TimelineEdited(update.chatId, update.messageId, revision))
+                        timelineEdits.tryEmit(TimelineEdited(update.chatId, update.messageId, revision,
+                            concealPrevious = update.newContent.hasConcealedDisplayText()))
                     }
                 }
                 // This update carries only content, not current canBeSaved/ephemeral
@@ -2332,7 +2338,7 @@ class TdGateway internal constructor(
             }
             val config = ghostController.config
             if (mayArchive(chat)) {
-                val forbidden = messages.filterNot { it.canEnterGhostArchive() }.map { it.id }.toSet()
+                val forbidden = messages.filterNot { it.canRetainGhostBody() }.map { it.id }.toSet()
                 archive.forget(chat, forbidden)
                 archive.remember(chat, snapshots.filterNot { it.id in forbidden })
                 archive.visible(chat, snapshots, config)
@@ -2354,8 +2360,10 @@ class TdGateway internal constructor(
                 contentRevision = current?.contentRevision ?: 0,
                 deleted = row.deleted,
                 edited = row.edited,
-                originalBody = row.originalBody,
+                originalBody = row.originalBody.takeUnless { current?.hasConcealedText == true },
                 replyTargetId = current?.replyTargetId?.takeUnless { row.deleted },
+                textStyles = current?.takeIf { !row.deleted && it.body == row.body }?.textStyles.orEmpty(),
+                hasConcealedText = current?.hasConcealedText == true && !row.deleted,
             )
         }
         return if (current()) HistoryPage(rows, messages.map { it.id }, totalRawCount)
@@ -2400,8 +2408,10 @@ class TdGateway internal constructor(
         }
         if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
             messageRevisionOf(chat, message.id) != contentRevision) return null
-        return TextRow(message.id, message.chatBody(), message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
-            replyTargetId = message.localReplyTarget())
+        val presentation = message.content.nativeMessageText()
+        return TextRow(message.id, presentation.text, message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
+            replyTargetId = message.localReplyTarget(), textStyles = presentation.styles,
+            hasConcealedText = presentation.concealed)
     }
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)

@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.replies
 
 import com.beykus.beygram.kmp.ghost.canEnterGhostArchive
 import com.beykus.beygram.kmp.previewText
+import com.beykus.beygram.kmp.hasConcealedDisplayText
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdException
 import kotlinx.coroutines.CancellationException
@@ -123,11 +124,12 @@ internal class TdTimelineReplySession(
             val ref = original.replyTo as MessageReplyToMessage
             val formatted = replied.content.formattedReplyText()
             // Never disclose a spoiler's text through this secondary surface.
-            if (formatted?.entities?.any { it.type is TextEntityTypeSpoiler } == true) {
+            if (formatted?.hasConcealedDisplayText() == true) {
                 denyRow(target, version)
                 return@withPermit ReplyPreviewFetch.Omit
             }
             val nativeQuote = ref.quote
+            if (nativeQuote?.text?.hasConcealedDisplayText() == true) return@withPermit ReplyPreviewFetch.Omit
             val quoteText = nativeQuote?.text?.text?.takeIf { it.isNotBlank() }
             val text = if (quoteText != null) {
                 val actual = formatted?.text ?: return@withPermit ReplyPreviewFetch.Omit

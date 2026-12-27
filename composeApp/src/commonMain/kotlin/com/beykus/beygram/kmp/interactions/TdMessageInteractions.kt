@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp.interactions
 
 import com.beykus.beygram.kmp.chatBody
+import com.beykus.beygram.kmp.hasConcealedDisplayText
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,9 @@ internal class TdMessageInteractions(
     override suspend fun editMessage(chatId: Long, messageId: Long, text: String) {
         require(text.length <= 4096)
         val message = td.send(GetMessage(chatId = chatId, messageId = messageId))
+        // An editor opened before a concealed update must not overwrite native
+        // text using the redacted projection (or an obsolete plain-text body).
+        require(!message.content.hasConcealedDisplayText()) { "Concealed text is not editable here" }
         when (val content = message.content) {
             is MessageText -> {
                 require(text.isNotBlank())

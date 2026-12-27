@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp.profiles
 import com.beykus.beygram.kmp.ChatMediaRef
 import com.beykus.beygram.kmp.ChatMediaSummary
 import com.beykus.beygram.kmp.chatBody
+import com.beykus.beygram.kmp.hasConcealedDisplayText
 import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
@@ -405,6 +406,9 @@ internal class TdProfileGateway(
             is MessageVoiceNote -> content.caption
             else -> null
         } ?: return null
+        // Shared Media must not extract a URL argument or raw substring from a
+        // concealed message. No new link activation is introduced.
+        if (formatted.hasConcealedDisplayText()) return null
         val text = formatted.text
         for (entity in formatted.entities.orEmpty()) {
             when (val type = entity.type) {
