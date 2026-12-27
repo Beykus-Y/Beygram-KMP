@@ -79,46 +79,65 @@ class TdChatSearchTest {
         } }
     }
 
-    @Test fun searchContextDoesNotIssueMusicAuthorityForAnOtherwiseEligibleAudioRow() = runTest {
+    @Test fun searchContextOlderAndEditedRowsNeverIssueMusicAuthorityForEligibleAudio() = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
+            fun audio(id: Long, fileId: Int, title: String): JsonObject = tdMessageBase(id, 42, buildJsonObject {
+                put("@type", "messageAudio")
+                put("audio", buildJsonObject {
+                    put("@type", "audio")
+                    put("duration", 4)
+                    put("title", title)
+                    put("performer", "Fixture")
+                    put("file_name", "tone.wav")
+                    put("mime_type", "audio/wav")
+                    put("audio", tdFileJson(fileId, size = 100))
+                })
+                put("caption", tdFormattedText())
+            })
             val native = EngineTdFixture().apply {
-                chatHistories[42] = mutableListOf(tdMessageBase(20, 42, buildJsonObject {
-                    put("@type", "messageAudio")
-                    put("audio", buildJsonObject {
-                        put("@type", "audio")
-                        put("duration", 4)
-                        put("title", "Synthetic tone")
-                        put("performer", "Fixture")
-                        put("file_name", "tone.wav")
-                        put("mime_type", "audio/wav")
-                        put("audio", tdFileJson(27, size = 100))
-                    })
-                    put("caption", tdFormattedText())
-                }))
+                chatHistories[42] = mutableListOf(audio(10L, 26, "Older synthetic tone"), audio(20L, 27, "Synthetic tone"))
             }
             val gateway = TdGateway("fixture-chat-search-audio", native, GhostModeController())
             try {
                 login(gateway)
                 val music = gateway.telegramMusicGateway
                 assertNotNull(gateway.verifiedDocumentOwner.first { it != null })
-                // Unsupported iOS honestly exposes no music identity. Do not wait
-                // forever for it; still exercise the exact anchored media row.
                 val identity = if (music.supported) assertNotNull(music.identity.first { it != null }) else {
                     assertNull(music.currentIdentity())
                     null
                 }
-                // A normal native timeline row has the current probe; the exact
-                // same message loaded via anchored search must not receive it.
-                val latest = assertNotNull(gateway.timelineRow(42, 20)?.media?.file)
-                assertEquals(ChatMediaKind.Audio, latest.kind)
-                if (identity != null) assertEquals(identity.probe, latest.musicProbe)
+                fun assertHistorical(live: ChatMediaRef, historical: ChatMediaRef) {
+                    assertEquals(ChatMediaKind.Audio, live.kind)
+                    assertEquals(live.fileId, historical.fileId)
+                    assertEquals(live.messageId, historical.messageId)
+                    assertEquals(live.canDownload, historical.canDownload)
+                    assertNull(historical.musicProbe)
+                    if (identity != null) {
+                        assertEquals(identity.probe, live.musicProbe)
+                        assertTrue(music.validClick(identity, live.workspaceRef()))
+                        assertFalse(music.validClick(identity, historical.workspaceRef()))
+                    } else assertNull(music.currentIdentity())
+                }
                 val session = assertNotNull(gateway.openChatSearch(42))
-                val historical = assertNotNull(session.window(20)?.page?.rows?.single()?.media?.file)
-                assertEquals(latest.fileId, historical.fileId)
-                assertEquals(latest.messageId, historical.messageId)
-                assertNull(historical.musicProbe)
-                if (identity != null) assertFalse(music.validClick(identity, historical.workspaceRef()))
-                else assertNull(music.currentIdentity())
+                val latest = assertNotNull(gateway.timelineRow(42, 20)?.media?.file)
+                val initial = assertNotNull(session.window(20)?.page?.rows?.single { it.id == 20L }?.media?.file)
+                assertHistorical(latest, initial)
+                assertTrue(session.supportsHistoricalPaging)
+                val olderLive = assertNotNull(gateway.olderHistoryPage(42, 15).rows.single { it.id == 10L }.media?.file)
+                val older = assertNotNull(session.olderPage(15).rows.single { it.id == 10L }.media?.file)
+                assertHistorical(olderLive, older)
+                val edited = audio(20L, 28, "Edited synthetic tone")
+                native.chatHistories[42] = mutableListOf(audio(10L, 26, "Older synthetic tone"), edited)
+                native.emitUpdate(buildJsonObject {
+                    put("@type", "updateMessageContent"); put("chat_id", 42L); put("message_id", 20L)
+                    put("new_content", edited.getValue("content"))
+                })
+                native.emitConnectionState("connectionStateConnecting")
+                gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                val editedLive = assertNotNull(gateway.timelineRow(42, 20)?.media?.file)
+                val editedHistorical = assertNotNull(session.refreshRow(20)?.media?.file)
+                assertEquals(28, editedHistorical.fileId)
+                assertHistorical(editedLive, editedHistorical)
                 assertTrue(native.requestsOf("downloadFile").isEmpty())
                 assertTrue(native.requestsOf("viewMessages").isEmpty())
             } finally { gateway.shutdown(); native.finish() }
@@ -142,10 +161,14 @@ class TdChatSearchTest {
                     val session = assertNotNull(gateway.openChatSearch(id))
                     assertEquals(20L, session.search(ChatSearchCriteria(kind = ChatSearchKind.Media)).hits.single().messageId)
                     val row = assertNotNull(session.window(20)).page.rows.single()
-                    val media = assertNotNull(row.media)
-                    assertEquals(ChatMediaKind.Photo, media.kind)
-                    assertFalse(assertNotNull(media.file).canDownload)
-                    assertFalse(assertNotNull(media.thumbnail).canDownload)
+                    val older = session.olderPage(21L).rows.single { it.id == 20L }
+                    val edited = assertNotNull(session.refreshRow(20L))
+                    for (projected in listOf(row, older, edited)) {
+                        val media = assertNotNull(projected.media)
+                        assertEquals(ChatMediaKind.Photo, media.kind)
+                        assertFalse(assertNotNull(media.file).canDownload)
+                        assertFalse(assertNotNull(media.thumbnail).canDownload)
+                    }
                 }
                 assertTrue(native.requestsOf("downloadFile").isEmpty())
                 assertTrue(native.requestsOf("viewMessages").isEmpty())
@@ -187,6 +210,8 @@ class TdChatSearchTest {
                 assertNull(gateway.openChatSearch(42))
                 assertFailsWith<ChatSearchOwnerChanged> { old.search(ChatSearchCriteria("late query")) }
                 assertFailsWith<ChatSearchOwnerChanged> { old.window(20) }
+                assertFailsWith<ChatSearchOwnerChanged> { old.olderPage(20) }
+                assertFailsWith<ChatSearchOwnerChanged> { old.refreshRow(20) }
                 assertEquals(2, native.requestsOf("searchChatMessages").size)
                 assertEquals(1, native.requestsOf("getChatHistory").size)
                 native.answerDeferredChatSearch()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.MaterialTheme
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -59,8 +60,10 @@ class MusicSearchEnterTest {
                 BeyGramTheme {
                     MaterialTheme {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            val ownerScope = rememberCoroutineScope()
+                            val player = remember(ownerScope) { MusicSession(null,ownerScope) }
                             YandexMusicPanel(
-                                session = MusicSession(null, rememberCoroutineScope()),
+                                session = player,
                                 transportOverride = transport,
                                 configOverride = YandexMusicConfig(clientId = "client", clientSecret = "secret"),
                                 tokensStoreOverride = MemoryStore(),

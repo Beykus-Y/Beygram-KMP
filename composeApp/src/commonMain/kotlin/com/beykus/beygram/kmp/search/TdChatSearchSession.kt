@@ -28,12 +28,25 @@ internal class TdChatSearchSession(
     override val ownerRevision: Long,
     private val current: () -> Boolean,
     private val dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
+    private val historicalOlder: suspend (Long) -> com.beykus.beygram.kmp.HistoryPage,
+    private val historicalRow: suspend (Long) -> com.beykus.beygram.kmp.TextRow?,
     private val visibilityVersion: () -> Long,
     private val stillVisible: (Message, Long) -> Boolean,
     private val contextWindow: suspend (Long) -> ChatSearchWindow?,
 ) : ChatSearchSession {
     override fun isCurrent(): Boolean = current()
     private fun assertCurrent() { if (!current()) throw ChatSearchOwnerChanged() }
+
+    override val supportsHistoricalPaging = true
+    override suspend fun olderPage(before: Long): com.beykus.beygram.kmp.HistoryPage {
+        assertCurrent(); require(before > 0)
+        return historicalOlder(before).also { assertCurrent() }
+    }
+
+    override suspend fun refreshRow(messageId: Long): com.beykus.beygram.kmp.TextRow? {
+        assertCurrent(); require(messageId > 0)
+        return historicalRow(messageId).also { assertCurrent() }
+    }
 
     override suspend fun search(criteria: ChatSearchCriteria, fromMessageId: Long): ChatSearchPage {
         assertCurrent()

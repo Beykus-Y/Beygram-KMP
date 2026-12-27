@@ -136,6 +136,33 @@ internal class MusicSession(
     internal fun telegramPersistenceStamp() = TelegramMusicPersistenceStamp(generation,queueRevision,queueIndex,
         currentTrack?.key,currentTrack?.telegramMusic?.origin)
 
+    // Owned by the persistent player, not a catalog panel. The runtime transport
+    // lives equally long; the per-device token store is retained across remounts.
+    private var yandexOwner: YandexMusicController? = null
+    private val standaloneYandexTransport by lazy {
+        newMusicHttpEngine()?.let(::MusicTransport)?.also { transport ->
+            scope.coroutineContext[Job]?.invokeOnCompletion { transport.close() }
+        }
+    }
+    fun yandexFallbackTransport(): MusicTransport? = standaloneYandexTransport
+
+    fun yandexController(transport: MusicTransport,config: YandexMusicConfig,store: YandexTokensStore): YandexMusicController {
+        yandexOwner?.let {
+            check(it.transport === transport && it.config == config) { "Yandex runtime changed within one music session" }
+            return it
+        }
+        return YandexMusicController(transport,config,store,scope,onLogout=::stopYandexPlayback).also { yandexOwner = it }
+    }
+
+    /** Called on this session's owner dispatcher, inside OAuth revocation. */
+    internal fun stopYandexPlayback() {
+        // A pending Yandex queue must not be resurrected after the prior deck
+        // retires. Do not clear an unrelated provider's currently active queue.
+        val pending = pendingQueue
+        if (pending != null && pending.first.getOrNull(pending.second)?.catalogProvider == Provider.YANDEX) pendingQueue = null
+        if (currentTrack?.catalogProvider == Provider.YANDEX) stop()
+    }
+
     val available get() = deck != null
     val bgMixAvailable: Boolean get() = bgMixEngine != null
     val streamSupported get() = deck?.supportsCatalogStreams == true

@@ -1,9 +1,14 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.folders.ArchiveAccess
+import com.beykus.beygram.kmp.folders.ArchiveOwnerChanged
+import com.beykus.beygram.kmp.folders.ChatArchiveGateway
+import com.beykus.beygram.kmp.folders.ChatArchiveSession
 import com.beykus.beygram.kmp.contacts.ContactAddressBook
 import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
 import com.beykus.beygram.kmp.contacts.ContactOwnerChanged
 import com.beykus.beygram.kmp.contacts.TdAddressBook
+import com.beykus.beygram.kmp.drafts.*
 import com.beykus.beygram.kmp.folders.ChatFolderLoadState
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
 import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
@@ -61,7 +66,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatSearchGateway, ContactDirectoryGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -118,7 +123,17 @@ class TdGateway internal constructor(
     /** Bumped whenever the signed-in session leaves Ready or the self user changes. UI keys its session state by it. */
     override val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
     private var lastSelfUserId: Long? = null
+    private val archiveIdentity = MutableStateFlow(false)
+    private class HeldFolderProbe(val source: TdClient, val probe: Long, val epoch: Long, val owner: Long)
+    private val heldFolderProbe = MutableStateFlow<HeldFolderProbe?>(null)
+    // Only the latest complete folder snapshot for the exact held probe is kept.
+    // These payload fields are accessed only under identityLock.
+    private val heldFolderUpdate = MutableStateFlow<UpdateChatFolders?>(null)
     private val documentOwner = MutableStateFlow<Long?>(null)
+    private val draftReady = MutableStateFlow(false)
+    override val draftIdentityVerified: StateFlow<Boolean> = draftReady.asStateFlow()
+    override val draftOwnerRevision: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+    private val textDrafts = TextDraftController(lifetime)
     /** A positive GetMe identity, never an inferred login state. */
     val verifiedDocumentOwner: StateFlow<Long?> = documentOwner.asStateFlow()
     // Music owns no anonymous session. A positive actual GetMe is required, not just Ready.
@@ -190,10 +205,8 @@ class TdGateway internal constructor(
         accessGate = identityVerified,
     )
     private val foldersController = TdChatFoldersController(
-        tdProvider = { td },
         scope = lifetime,
-        onChatLoaded = ::rememberChat,
-        issueAvatar = { issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null))) },
+        accessProvider = { captureFolderAccess(td, identityProbeVersion.value) },
     )
     private fun searchController(generation: Long) = TdGlobalSearchController({ td }, { chat ->
         if (currentMediaAccount(generation)) rememberChat(chat)
@@ -658,6 +671,12 @@ class TdGateway internal constructor(
 
     private suspend fun handleUpdate(source: TdClient, update: Update) {
         if (source !== td) return
+        val receivedProbe = identityProbeVersion.value
+        val draftAccess = captureDraftAccess(source, receivedProbe)
+        // Bind folder updates to receipt-time source and probe, before any suspending handler.
+        val folderAccess = captureFolderAccess(source, receivedProbe)
+        val heldFolderReceipt = if (update is UpdateChatFolders)
+            heldFolderProbe.value?.takeIf { it.source === source } else null
         // Capture at receipt, before any suspension. An event from a retired native
         // source/probe may not invalidate the same numeric chat/message in a newer session.
         val receivedGeneration = mediaAccountRevision.value
@@ -747,9 +766,10 @@ class TdGateway internal constructor(
             }
             is UpdateAuthorizationState -> {
                 val next = update.authorizationState
-                handleAuthorizationUpdate(source,next)
-                if (source === td && next is AuthorizationStateClosed && !shuttingDown) restartClosedClient = source
-                if (source === td && isUnsupportedAuthorization(next)) resetUnsupportedClient = source
+                if (handleAuthorizationUpdate(source, next) && source === td) {
+                    if (next is AuthorizationStateClosed && !shuttingDown) restartClosedClient = source
+                    if (isUnsupportedAuthorization(next)) resetUnsupportedClient = source
+                }
             }
             is UpdateMessageSendSucceeded -> completeOwnedDocument(source,UploadKey(update.message.chatId, update.oldMessageId))
             is UpdateMessageSendFailed -> completeOwnedDocument(source,UploadKey(update.message.chatId, update.oldMessageId))
@@ -803,7 +823,24 @@ class TdGateway internal constructor(
             }
             else -> Unit
         }
-        foldersController.handleUpdate(update)
+        if (draftAccess?.current() == true) {
+            when (update) {
+                is UpdateChatDraftMessage -> textDrafts.receive(update.chatId, remoteTextDraft(update.draftMessage), draftAccess)
+                is UpdateNewChat -> textDrafts.receive(update.chat.id,
+                    if (update.chat.type is ChatTypeSecret) RemoteTextDraft.Secret else remoteTextDraft(update.chat.draftMessage),
+                    draftAccess)
+                is UpdateConnectionState -> if (update.state is ConnectionStateReady) {
+                    lifetime.launch { textDrafts.reconnect(draftAccess) }
+                }
+                else -> Unit
+            }
+        }
+        if (update !is UpdateAuthorizationState && folderAccess?.current() == true &&
+            (update !is UpdateChatDraftMessage || draftAccess?.current() == true)) {
+            foldersController.handleUpdate(update, folderAccess)
+        } else if (update is UpdateChatFolders && heldFolderReceipt != null) {
+            receiveHeldFolderUpdate(heldFolderReceipt, update)
+        }
         stickerAndVideoNoteController.handleUpdate(update)
         notificationsController.handleUpdate(update)
         restartClosedClient?.let { closed ->
@@ -824,15 +861,35 @@ class TdGateway internal constructor(
         }
     }
 
-    private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Unit = identityLock.withLock {
-        if (source !== td) return@withLock
+    private suspend fun receiveHeldFolderUpdate(receipt: HeldFolderProbe, update: UpdateChatFolders) =
+        identityLock.withLock {
+            if (receipt.source !== td || receipt.probe != identityProbeVersion.value ||
+                receipt.epoch != _authEpoch.value || lastSelfUserId != receipt.owner) return@withLock
+            if (heldFolderProbe.value === receipt && !identityVerified.value) {
+                heldFolderUpdate.value = update
+            } else if (identityVerified.value && documentOwner.value == receipt.owner) {
+                // GetMe won the lock after this update was received. Apply it as
+                // the newest state only if the exact same owner was confirmed.
+                captureFolderAccess(receipt.source, receipt.probe)?.let { foldersController.handleUpdate(update, it) }
+            }
+        }
+
+    private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Boolean = identityLock.withLock {
+        if (source !== td) return@withLock false
+        archiveIdentity.value = false
+        draftReady.value = false
         documentOwner.value = null
         val previous = _authorizationState.value
         val probe = identityProbeVersion.updateAndGet { it + 1L }
         retireMusicAuthority()
+        heldFolderUpdate.value = null
+        val holding = previous is AuthorizationStateReady && next is AuthorizationStateReady
+        heldFolderProbe.value = if (holding) lastSelfUserId?.takeIf { it > 0L }?.let {
+            HeldFolderProbe(source, probe, _authEpoch.value, it)
+        } else null
         // A duplicate Ready may precede an identity change. Suspend media authority
         // immediately, before the asynchronous identity RPC can return.
-        if (previous is AuthorizationStateReady && next is AuthorizationStateReady) identityVerified.value = false
+        if (holding) identityVerified.value = false
         _authorizationState.value = next
         updateQrAuthorization(next, previous, source)
         _login.value = when {
@@ -845,34 +902,63 @@ class TdGateway internal constructor(
         }
         if (next !is AuthorizationStateReady) {
             clearAccountState()
+            // Serialize the shared list reset with identity changes, not a late
+            // bare AuthorizationState update from a retired collector.
+            foldersController.resetForIdentityChange()
             identityVerified.value = true
         }
         if (next is AuthorizationStateReady) {
             lifetime.launch { recordSelfUserId(source, probe) }
         }
+        true
     }
 
     private suspend fun recordSelfUserId(client: TdClient, probe: Long) {
         val me = try { client.send(GetMe) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
-        identityLock.withLock {
+        val rehydrate = identityLock.withLock {
             if (me == null || me.id <= 0 || probe != identityProbeVersion.value || client !== td ||
-                _authorizationState.value !is AuthorizationStateReady) return@withLock
+                _authorizationState.value !is AuthorizationStateReady) return@withLock null
             val previous = lastSelfUserId
+            val wasHeld = !identityVerified.value
             lastSelfUserId = me.id
-            val changed = (previous != null && previous != me.id) || (previous == null && !identityVerified.value)
+            val changed = (previous != null && previous != me.id) || (previous == null && wasHeld)
             if (changed) {
                 documents.abandon()
                 resetAccountMedia(identityChanged = true)
             }
-            // Only a successful current probe may reopen the authority gate.
+            // Discard ambiguous Archive membership during a same-account hold, preserving
+            // the Main/custom folder selection and independent position data.
+            val recovery = if (wasHeld && !changed) foldersController.invalidateArchiveAfterHold() else null
+            val heldMetadata = heldFolderUpdate.value.takeIf {
+                !changed && heldFolderProbe.value?.let { receipt ->
+                    receipt.source === client && receipt.probe == probe &&
+                        receipt.epoch == _authEpoch.value && receipt.owner == me.id
+                } == true
+            }
+            heldFolderProbe.value = null
+            heldFolderUpdate.value = null
             if (changed) _authEpoch.update { it + 1L }
             identityVerified.value = true
             documentOwner.value = me.id
+            // Replay only the current complete folder snapshot for the same
+            // verified owner. This commits metadata and schedules, but does not
+            // await any native reads while identityLock is held.
+            if (heldMetadata != null) {
+                captureFolderAccess(client, probe)?.let { foldersController.handleUpdate(heldMetadata, it) }
+            }
             verifiedMusicAuthority.value = if (me.id > 0L) MusicAuthority(
                 TelegramMusicIdentity(me.id,_authEpoch.value,probe),client,mediaAccountRevision.value) else null
+            captureDraftAccess(client, probe)?.let { textDrafts.activate(it) }
+            draftReady.value = true
+            archiveIdentity.value = true
+            if (wasHeld) captureFolderAccess(client, probe, confirmedOwnerRequired = true)?.let {
+                it to recovery
+            } else null
         }
+        // Never request native data while holding identityLock.
+        rehydrate?.let { (access, oldIds) -> foldersController.rehydrateArchive(access, oldIds) }
     }
 
     private suspend fun resetAccountMedia(identityChanged: Boolean) = mediaResetLock.withLock {
@@ -910,6 +996,11 @@ class TdGateway internal constructor(
     }
 
     private suspend fun clearAccountState() {
+        archiveIdentity.value = false
+        heldFolderProbe.value = null
+        heldFolderUpdate.value = null
+        draftReady.value = false
+        textDrafts.reset()
         resetAccountMedia(identityChanged = false)
         documentOwner.value = null
         lastSelfUserId = null
@@ -1364,6 +1455,70 @@ class TdGateway internal constructor(
         }
     }
 
+    private fun remoteTextDraft(raw: DraftMessage?): RemoteTextDraft {
+        if (raw == null) return RemoteTextDraft.Plain("")
+        val content = raw.content as? DraftMessageContentText ?: return RemoteTextDraft.Unsupported
+        // The current composer cannot preserve these fields. Never flatten or
+        // overwrite another device's richer draft through the plain-text path.
+        if (raw.replyTo != null || raw.effectId != 0L || raw.suggestedPostInfo != null ||
+            content.linkPreviewOptions != null || content.text.entities.isNotEmpty()) return RemoteTextDraft.Unsupported
+        return RemoteTextDraft.Plain(content.text.text, raw.date)
+    }
+
+    private fun captureDraftAccess(source: TdClient, probe: Long): DraftAccess? {
+        val ownerId = documentOwner.value ?: return null
+        val epoch = _authEpoch.value
+        val generation = mediaAccountRevision.value
+        fun current(): Boolean = !shuttingDown && source === td && probe == identityProbeVersion.value &&
+            documentOwner.value == ownerId && _authEpoch.value == epoch && currentMediaAccount(generation) &&
+            _authorizationState.value is AuthorizationStateReady
+        if (!current()) return null
+        suspend fun dispatch(request: TdFunction<out TdObject>, guard: () -> Boolean,
+            onDispatch: () -> Unit = {}): TdObject = coroutineScope {
+            val pending = identityLock.withLock {
+                check(current() && guard()) { "Draft owner or revision changed" }
+                onDispatch()
+                async(start = CoroutineStart.UNDISPATCHED) { source.send(request) }
+            }
+            pending.await().also { check(current()) { "Draft owner changed" } }
+        }
+        return DraftAccess(DraftOwner(ownerId, epoch), probe, ::current,
+            commit = { mutation ->
+                identityLock.withLock {
+                    if (!current()) false else { mutation(); true }
+                }
+            },
+            nowSeconds = { (nowMillis() / 1000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt() },
+            fetch = { chatId, guard ->
+                val chat = dispatch(GetChat(chatId = chatId), guard) as Chat
+                check(chat.id == chatId) { "Draft chat changed" }
+                if (chat.type is ChatTypeSecret) RemoteTextDraft.Secret else remoteTextDraft(chat.draftMessage)
+            },
+            push = { chatId, value, guard, onDispatch ->
+                val draft = if (value.text.isEmpty()) null else DraftMessage(
+                    date = value.date, content = DraftMessageContentText(text = FormattedText(text = value.text)),
+                )
+                dispatch(SetChatDraftMessage(chatId = chatId, topicId = null, draftMessage = draft), guard, onDispatch)
+                true
+            },
+            send = { chatId, text, replyTo, guard ->
+                val message = dispatch(SendMessage(chatId = chatId,
+                    replyTo = replyTo?.let { InputMessageReplyToMessage(messageId = it) },
+                    inputMessageContent = InputMessageText(text = FormattedText(text = text), clearDraft = false),
+                ), guard) as? Message ?: error("TDLib did not return a message")
+                // An RPC response is not necessarily an accepted send. Preserve
+                // the local/cloud draft on failed or mismatched native messages.
+                check(message.chatId == chatId && message.id > 0L &&
+                    message.sendingState !is MessageSendingStateFailed) { "TDLib did not accept the message" }
+            })
+    }
+
+    override suspend fun openTextDraft(chatId: Long, ownerRevision: Long): TextDraftSession? {
+        if (!draftReady.value) return null
+        val access = captureDraftAccess(td, ownerRevision) ?: return null
+        return textDrafts.open(chatId, access)
+    }
+
     override suspend fun chats(): List<ChatRow> {
         val generation = mediaAccountRevision.value
         if (!currentMediaAccount(generation)) return emptyList()
@@ -1403,10 +1558,26 @@ class TdGateway internal constructor(
         return distinct.coerceAtLeast(1)
     }
 
-    private suspend fun historyPage(chat: Long, before: Long): HistoryPage {
-        val musicProbe = identityProbeVersion.value.takeIf { identityVerified.value && _authorizationState.value is AuthorizationStateReady }
-        val generation = mediaAccountRevision.value
-        if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
+    private class HistoricalReadAccess(
+        val generation: Long,
+        val current: () -> Boolean,
+        val dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
+    )
+
+    private suspend fun historicalMediaChat(chat: Long, access: HistoricalReadAccess): Chat {
+        val nativeChat = access.dispatch(GetChat(chatId = chat)) as Chat
+        identityLock.withLock {
+            if (nativeChat.id != chat || !access.current()) throw ChatSearchOwnerChanged()
+            rememberChat(nativeChat)
+        }
+        return nativeChat
+    }
+
+    private suspend fun historyPage(chat: Long, before: Long, historical: HistoricalReadAccess? = null): HistoryPage {
+        val musicProbe = if (historical == null) identityProbeVersion.value.takeIf { identityVerified.value && _authorizationState.value is AuthorizationStateReady } else null
+        val generation = historical?.generation ?: mediaAccountRevision.value
+        fun current() = historical?.current?.invoke() ?: currentMediaAccount(generation)
+        if (!current()) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
@@ -1418,12 +1589,13 @@ class TdGateway internal constructor(
         while (pagesLeft > 0 && messages.size < targetLimit) {
             val remaining = targetLimit - messages.size
             val batchLimit = if (cursor == 0L) remaining else remaining + 1
-            val raw = td.send(GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)).messages
-            if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
+            val request = GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)
+            val raw = if (historical == null) td.send(request).messages else (historical.dispatch(request) as Messages).messages
+            if (!current()) return HistoryPage(emptyList())
             if (raw.isEmpty()) break
             val nonNull = raw.filterNotNull()
             val fresh = nonNull.filter { msg ->
-                (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
+                (historical == null || (msg.chatId == chat && msg.id > 0L)) && (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
             }
             totalRawCount += rawContribution(raw, cursor)
             if (fresh.isEmpty()) break
@@ -1433,13 +1605,13 @@ class TdGateway internal constructor(
             cursor = nextCursor
             pagesLeft--
         }
-        val nativeChat = loadMediaChat(chat, generation)
-        if (!currentMediaAccount(generation)) return HistoryPage(emptyList())
+        val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
+        if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe) }.asReversed()
         val snapshots = currentRows.map { it.toGhostSnapshot() }
         val visibleRows = archiveLock.withLock {
-            if (!currentMediaAccount(generation)) return@withLock emptyList()
+            if (!current()) return@withLock emptyList()
             if (archiveRevision != memoryRequestedAt) {
                 // A concurrent policy/auth/ephemeral change invalidated this response.
                 return@withLock archive.visible(
@@ -1479,20 +1651,25 @@ class TdGateway internal constructor(
                 originalBody = row.originalBody,
             )
         }
-        return if (currentMediaAccount(generation)) HistoryPage(rows, messages.map { it.id }, totalRawCount)
+        return if (current()) HistoryPage(rows, messages.map { it.id }, totalRawCount)
         else HistoryPage(emptyList())
     }
 
-    override suspend fun timelineRow(chat: Long, id: Long): TextRow? {
-        val musicProbe = identityProbeVersion.value.takeIf { identityVerified.value && _authorizationState.value is AuthorizationStateReady }
-        val generation = mediaAccountRevision.value
-        if (!currentMediaAccount(generation)) return null
+    override suspend fun timelineRow(chat: Long, id: Long): TextRow? = timelineRowInternal(chat,id)
+
+    private suspend fun timelineRowInternal(chat: Long, id: Long, historical: HistoricalReadAccess? = null): TextRow? {
+        val musicProbe = if (historical == null) identityProbeVersion.value.takeIf { identityVerified.value && _authorizationState.value is AuthorizationStateReady } else null
+        val generation = historical?.generation ?: mediaAccountRevision.value
+        fun current() = historical?.current?.invoke() ?: currentMediaAccount(generation)
+        if (!current()) return null
         val requestedAt = mediaRevision.value
-        val message = try { td.send(GetMessage(chatId = chat,messageId = id)) }
+        val request = GetMessage(chatId = chat,messageId = id)
+        val message = try { if (historical == null) td.send(request) else historical.dispatch(request) as Message }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
-        if (message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
-        val nativeChat = loadMediaChat(chat, generation)
+        if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
+        val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
+        if (!current()) return null
         return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe)
     }
 
@@ -1619,6 +1796,53 @@ class TdGateway internal constructor(
     override suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult =
         ghostGateway.openContent(chat, messageId)
 
+    override val archivedChats: StateFlow<List<FolderChatItem>> get() = foldersController.archivedChats
+    override val archiveLoadState: StateFlow<ChatFolderLoadState> get() = foldersController.archiveLoadState
+    override val archiveIdentityVerified: StateFlow<Boolean> get() = archiveIdentity.asStateFlow()
+    override val archiveOwnerRevision: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+
+    /** Immutable receipt-time identity. Capturing it never suspends or locks. */
+    private fun captureFolderAccess(
+        ownerClient: TdClient, ownerRevision: Long, confirmedOwnerRequired: Boolean = false,
+    ): ArchiveAccess? {
+        val ownerEpoch = _authEpoch.value
+        val generation = mediaAccountRevision.value
+        val owner = if (confirmedOwnerRequired) documentOwner.value ?: return null else null
+        fun current(): Boolean = !shuttingDown && ownerClient === td &&
+            ownerEpoch == _authEpoch.value && ownerRevision == identityProbeVersion.value &&
+            currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady &&
+            (!confirmedOwnerRequired || (archiveIdentity.value && documentOwner.value == owner))
+        if (!current()) return null
+        suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = coroutineScope {
+            val pending = identityLock.withLock {
+                if (!current()) throw ArchiveOwnerChanged()
+                async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
+            }
+            pending.await().also { if (!current()) throw ArchiveOwnerChanged() }
+        }
+        return ArchiveAccess(::current, ::dispatch, acceptChat = { chat ->
+            identityLock.withLock {
+                if (!current()) throw ArchiveOwnerChanged()
+                rememberChat(chat)
+                issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
+            }
+        })
+    }
+
+    override val archivePendingMoves: StateFlow<Set<Long>> get() = foldersController.archivePendingMoves
+    override val archiveReconciliationError: StateFlow<Boolean> get() = foldersController.archiveReconciliationError
+
+    override suspend fun openArchiveSession(ownerRevision: Long): ChatArchiveSession? {
+        val access = captureFolderAccess(td, ownerRevision, confirmedOwnerRequired = true) ?: return null
+        return object : ChatArchiveSession {
+            override fun isCurrent() = access.current()
+            override suspend fun loadMore(limit: Int) = foldersController.loadArchivePage(access, limit)
+            override suspend fun retryPendingMoves() = foldersController.reconcileHeldMoves(access)
+            override suspend fun setArchived(chatId: Long, archived: Boolean): Result<Unit> =
+                foldersController.moveArchiveChat(access, chatId, archived)
+        }
+    }
+
     override val chatFolders: StateFlow<ChatFoldersSnapshot> get() = foldersController.chatFolders
     override val activeChatList: StateFlow<ChatListFilterTarget> get() = foldersController.activeChatList
     override val folderChats: StateFlow<Map<Int, List<FolderChatItem>>> get() = foldersController.folderChats
@@ -1647,7 +1871,10 @@ class TdGateway internal constructor(
             }
             pending.await().also { if (!current()) throw ChatSearchOwnerChanged() }
         }
+        val historical = HistoricalReadAccess(generation, ::current, ::dispatch)
         TdChatSearchSession(chatId, ownerProbe, ::current, ::dispatch,
+            historicalOlder = { before -> historyPage(chatId, before, historical) },
+            historicalRow = { id -> timelineRowInternal(chatId, id, historical) },
             visibilityVersion = { mediaRevision.value },
             stillVisible = { msg, requestedAt -> !isDeletedMessage(chatId, msg.id) && messageRevisionOf(chatId, msg.id) <= requestedAt },
             contextWindow = { targetId ->

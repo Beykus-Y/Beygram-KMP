@@ -63,6 +63,8 @@ data class FolderChatItem(
     val isOnline: Boolean = false,
     val lastMessageOutgoing: Boolean = false,
     val lastMessageRead: Boolean = false,
+    /** Native Archive position is independent of Main and custom folder positions. */
+    val archivePosition: FolderChatPosition? = null,
 )
 
 val telegramChatListOrder: Comparator<FolderChatItem> =
@@ -93,6 +95,13 @@ fun orderedFolderChats(chats: Collection<FolderChatItem>, folderId: Int): List<F
 
 fun orderedMainChats(chats: Collection<FolderChatItem>): List<FolderChatItem> =
     chats.filter { it.order > 0L }.sortedWith(telegramChatListOrder)
+
+fun FolderChatItem.isArchived(): Boolean = (archivePosition?.order ?: 0L) > 0L
+
+internal fun archiveRowFor(chat: FolderChatItem): FolderChatItem? {
+    val position = chat.archivePosition?.takeIf { it.order > 0L } ?: return null
+    return chat.copy(order = position.order, isPinned = position.pinned)
+}
 
 /**
  * Isolated gateway contract for TDLib chat folders and active chat list filtering.

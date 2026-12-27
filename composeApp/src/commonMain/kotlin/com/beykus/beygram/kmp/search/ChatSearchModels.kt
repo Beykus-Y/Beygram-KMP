@@ -27,6 +27,9 @@ interface ChatSearchSession {
     suspend fun search(criteria: ChatSearchCriteria, fromMessageId: Long = 0): ChatSearchPage
     /** Missing/revoked targets return null; never claim an adjacent message is the requested hit. */
     suspend fun window(messageId: Long): ChatSearchWindow?
+    val supportsHistoricalPaging: Boolean get() = false
+    suspend fun olderPage(before: Long): HistoryPage = HistoryPage(emptyList())
+    suspend fun refreshRow(messageId: Long): com.beykus.beygram.kmp.TextRow? = null
 }
 
 internal class ChatSearchOwnerChanged : IllegalStateException("Аккаунт изменился")

@@ -139,6 +139,13 @@ internal class EngineTdFixture(
     val onlineAttempts: List<Boolean> get() = attemptedOnlineOptions.value
     @Volatile var deferNextOnlineOption = false
     val chatIds = mutableListOf<Long>()
+    // Archive-only fixtures use immutable snapshots; existing tests' Main list is unchanged.
+    val archivedChatIds = MutableStateFlow<List<Long>>(emptyList())
+    val restoredArchiveChatIds = MutableStateFlow<List<Long>>(emptyList())
+    val archiveFolderPositions = mutableMapOf<Long, Map<Int, Long>>()
+    @Volatile var autoArchiveMoveOnRequest = false
+    @Volatile var rejectArchiveMove = false
+    @Volatile var archiveNoMore = false
     val contactIds = mutableListOf<Long>()
     val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
     val searchContactIds = mutableListOf<Long>()
@@ -147,6 +154,13 @@ internal class EngineTdFixture(
     @Volatile var deferredContacts: Pair<Pending, JsonObject>? = null
     val failGetChatIds = mutableSetOf<Long>()
     val chatTitles = mutableMapOf<Long, String>()
+    val draftMessages = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
+    @Volatile var deferNextDraftWrite = false
+    @Volatile var pendingDraftWrite: Pending? = null
+    @Volatile var failNextDraftWrite = false
+    @Volatile var deferNextDraftSend = false
+    @Volatile var pendingDraftSend: Pending? = null
+    @Volatile var nextDraftSendResponse: JsonObject? = null
     val chatProtected = mutableSetOf<Long>()
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
@@ -210,18 +224,18 @@ internal class EngineTdFixture(
         put("title", chatTitles[id] ?: "Chat $id")
         put("has_protected_content", id in chatProtected)
         put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
+        draftMessages.value[id]?.let { put("draft_message", it) }
         put("type", buildJsonObject {
             put("@type", if (id in chatSecret) "chatTypeSecret" else "chatTypePrivate")
             if (id in chatSecret) put("secret_chat_id", 11)
             put("user_id", id)
         })
         put("positions", buildJsonArray {
-            add(buildJsonObject {
-                put("@type", "chatPosition")
-                put("list", buildJsonObject { put("@type", "chatListMain") })
-                put("order", 200L - id)
-                put("is_pinned", false)
-            })
+            if (id !in archivedChatIds.value) add(archivePositionJson("chatListMain", 200L - id))
+            if (id in archivedChatIds.value) add(archivePositionJson("chatListArchive", 1_000L + id))
+            archiveFolderPositions[id].orEmpty().forEach { (folder, order) ->
+                add(archivePositionJson("chatListFolder", order, folder))
+            }
         })
         for ((key, type) in listOf(
             "permissions" to "chatPermissions",
@@ -229,6 +243,71 @@ internal class EngineTdFixture(
             "available_reactions" to "chatAvailableReactionsAll",
             "video_chat" to "videoChat",
         )) put(key, buildJsonObject { put("@type", type) })
+    }
+
+    private fun archivePositionJson(type: String, order: Long, folder: Int? = null): JsonObject = buildJsonObject {
+        put("@type", "chatPosition")
+        put("list", buildJsonObject {
+            put("@type", type)
+            if (folder != null) put("chat_folder_id", folder)
+        })
+        put("order", order)
+        put("is_pinned", false)
+    }
+
+    /** Explicit TDLib server update after native AddChatToList acknowledgement. */
+    fun moveArchivePosition(id: Long, archived: Boolean) {
+        archivedChatIds.update { old -> if (archived) (old + id).distinct() else old - id }
+        restoredArchiveChatIds.update { old -> if (archived) old - id else (old + id).distinct() }
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatPosition")
+            put("chat_id", id)
+            put("position", archivePositionJson("chatListMain", if (archived) 0L else 200L - id))
+        })
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatPosition")
+            put("chat_id", id)
+            put("position", archivePositionJson("chatListArchive", if (archived) 1_000L + id else 0L))
+        })
+    }
+
+    fun emitArchiveFixtureFolder(id: Int, title: String = "Fixture folder") =
+        emitArchiveFixtureFolders(listOf(id to title))
+
+    fun emitArchiveFixtureFolders(folders: List<Pair<Int, String>>) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatFolders")
+            put("main_chat_list_position", 0)
+            put("are_tags_enabled", false)
+            put("chat_folders", buildJsonArray {
+                folders.forEach { (id, title) -> add(buildJsonObject {
+                    put("@type", "chatFolderInfo")
+                    put("id", id)
+                    put("name", buildJsonObject {
+                        put("@type", "chatFolderName")
+                        put("text", tdFormattedText(title))
+                        put("animate_custom_emoji", false)
+                    })
+                    put("icon", buildJsonObject { put("@type", "chatFolderIcon"); put("name", "Custom") })
+                    put("color_id", 1)
+                    put("is_shareable", false)
+                    put("has_my_invite_links", false)
+                }) }
+            })
+        })
+    }
+
+    private fun fixtureListIds(request: JsonObject): List<Long> {
+        val list = request["chat_list"] as? JsonObject
+        return when (list?.get("@type")?.jsonPrimitive?.content) {
+            "chatListArchive" -> archivedChatIds.value
+            "chatListFolder" -> {
+                val folder = list?.get("chat_folder_id")?.jsonPrimitive?.int
+                if (folder == null || archiveFolderPositions.isEmpty()) chatIds.toList()
+                else archiveFolderPositions.filterValues { it.containsKey(folder) }.keys.toList()
+            }
+            else -> (chatIds + restoredArchiveChatIds.value).distinct() - archivedChatIds.value.toSet()
+        }
     }
 
     private fun respond(clientId: Int, extra: JsonElement?, body: JsonObject) {
@@ -305,6 +384,46 @@ internal class EngineTdFixture(
         put("is_contact", true)
         put("status", buildJsonObject { put("@type", "userStatusEmpty") })
         put("type", buildJsonObject { put("@type", "userTypeRegular") })
+    }
+
+    fun emitDraft(chatId: Long, draft: JsonObject?, apply: Boolean = true) {
+        if (apply) draftMessages.update { if (draft == null) it - chatId else it + (chatId to draft) }
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatDraftMessage")
+            put("chat_id", chatId)
+            put("draft_message", draft ?: JsonNull)
+            put("positions", chatJson(chatId).getValue("positions"))
+        })
+    }
+
+    private fun applyDraftWrite(request: JsonObject) {
+        val chatId = request.getValue("chat_id").jsonPrimitive.long
+        val draft = request["draft_message"] as? JsonObject
+        draftMessages.update { if (draft == null) it - chatId else it + (chatId to draft) }
+    }
+
+    private fun draftSendMessage(request: JsonObject): JsonObject {
+        nextDraftSendResponse?.let {
+            nextDraftSendResponse = null
+            return it
+        }
+        val chatId = request.getValue("chat_id").jsonPrimitive.long
+        val text = request.getValue("input_message_content").jsonObject.getValue("text").jsonObject
+            .getValue("text").jsonPrimitive.content
+        return tdMessageBase(9L, chatId, tdTextContent(text), outgoing = true)
+    }
+
+    fun answerDeferredDraftSend() {
+        val pending = pendingDraftSend ?: error("No pending draft send")
+        pendingDraftSend = null
+        respond(pending.clientId, pending.extra, draftSendMessage(pending.request))
+    }
+
+    fun answerDeferredDraft(fail: Boolean = false, apply: Boolean = true) {
+        val pending = pendingDraftWrite ?: error("No pending draft write")
+        pendingDraftWrite = null
+        if (!fail && apply) applyDraftWrite(pending.request)
+        respond(pending.clientId, pending.extra, if (fail) error(500, "Draft fixture failure") else ok())
     }
 
     fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
@@ -638,14 +757,27 @@ internal class EngineTdFixture(
                 else answer(chatJson(id))
             }
             "loadChats" -> {
-                if (chatIds.isEmpty()) answer(error(404, "No more chats")) else answer(ok())
+                val type = (json["chat_list"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
+                if (fixtureListIds(json).isEmpty() || (type == "chatListArchive" && archiveNoMore) ||
+                    autoArchiveMoveOnRequest) answer(error(404, "No more chats")) else answer(ok())
             }
             "getChats" -> {
+                val ids = fixtureListIds(json)
                 answer(buildJsonObject {
                     put("@type", "chats")
-                    put("total_count", chatIds.size)
-                    put("chat_ids", buildJsonArray { chatIds.forEach { add(JsonPrimitive(it)) } })
+                    put("total_count", ids.size)
+                    put("chat_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
                 })
+            }
+            "addChatToList" -> {
+                if (rejectArchiveMove) answer(error(403, "Archive move rejected"))
+                else {
+                    answer(ok())
+                    val kind = (json["chat_list"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
+                    if (autoArchiveMoveOnRequest && (kind == "chatListArchive" || kind == "chatListMain")) {
+                        moveArchivePosition(json.getValue("chat_id").jsonPrimitive.long, kind == "chatListArchive")
+                    }
+                }
             }
             "getChat" -> {
                 val id = json.getValue("chat_id").jsonPrimitive.long
@@ -656,6 +788,27 @@ internal class EngineTdFixture(
                         deferredGetChats[id] = Pending(clientId, extra, json)
                     }
                     else -> answer(chatJson(id))
+                }
+            }
+            "sendMessage" -> {
+                val kind = (json["input_message_content"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
+                if (kind == "inputMessageDocument") answer(error(400, "Fixture rejects document submission"))
+                else if (kind != "inputMessageText") answer(ok()) // Preserve the fixture's prior non-text fallback.
+                else if (deferNextDraftSend) {
+                    deferNextDraftSend = false
+                    pendingDraftSend = Pending(clientId, extra, json)
+                } else answer(draftSendMessage(json))
+            }
+            "setChatDraftMessage" -> {
+                if (deferNextDraftWrite) {
+                    deferNextDraftWrite = false
+                    pendingDraftWrite = Pending(clientId, extra, json)
+                } else if (failNextDraftWrite) {
+                    failNextDraftWrite = false
+                    answer(error(500, "Draft fixture failure"))
+                } else {
+                    applyDraftWrite(json)
+                    answer(ok())
                 }
             }
             "searchChatMessages" -> {
@@ -703,13 +856,6 @@ internal class EngineTdFixture(
                     deferNextGetMessage = false
                     deferredGetMessage = Pending(clientId,extra,json) to body
                 } else answer(body)
-            }
-            "sendMessage" -> {
-                if (json["input_message_content"]?.jsonObject?.get("@type")?.jsonPrimitive?.content == "inputMessageDocument") {
-                    // Synthetic fixture verifies dispatch and explicit rejected submission;
-                    // never enqueue a real upload.
-                    answer(error(400, "Fixture rejects document submission"))
-                } else answer(ok())
             }
             "openMessageContent" -> {
                 openContentRequests += json

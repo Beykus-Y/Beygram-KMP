@@ -20,7 +20,7 @@ import kotlin.time.Instant
 
 @Composable
 internal fun ChatSearchHost(gateway: ChatSearchGateway, chatId: Long,
-    onOpenWindow: (ChatSearchWindow, Long) -> Boolean, onClose: () -> Unit) {
+    onOpenWindow: suspend (ChatSearchWindow, ChatSearchSession) -> Boolean, onClose: () -> Unit) {
     val verified by gateway.chatSearchIdentityVerified.collectAsState()
     val ownerRevision by gateway.chatSearchOwnerRevision.collectAsState()
     if (!verified) {
@@ -59,7 +59,7 @@ private fun ChatSearchKind?.label(): String = when (this) {
 }
 
 @Composable
-private fun ChatSearchDialog(session: ChatSearchSession, onOpenWindow: (ChatSearchWindow, Long) -> Boolean, onClose: () -> Unit) {
+private fun ChatSearchDialog(session: ChatSearchSession, onOpenWindow: suspend (ChatSearchWindow, ChatSearchSession) -> Boolean, onClose: () -> Unit) {
     var query by remember(session) { mutableStateOf("") }
     var kind by remember(session) { mutableStateOf<ChatSearchKind?>(null) }
     var filterMenu by remember(session) { mutableStateOf(false) }
@@ -108,7 +108,7 @@ private fun ChatSearchDialog(session: ChatSearchSession, onOpenWindow: (ChatSear
                 val window = session.window(hit.messageId)
                 coroutineContext.ensureActive()
                 if (session.isCurrent() &&
-                    (window == null || !currentOpen(window, session.ownerRevision))) {
+                    (window == null || !currentOpen(window, session))) {
                     openFailure = "Сообщение недоступно или уже удалено"
                 }
             } catch (e: CancellationException) { throw e }

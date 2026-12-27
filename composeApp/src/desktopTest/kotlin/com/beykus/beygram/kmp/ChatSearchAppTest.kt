@@ -24,6 +24,7 @@ class ChatSearchAppTest {
             chatIds += listOf(42L, 43L)
             chatTitles[42] = "Search fixture chat"
             chatTitles[43] = "Other chat fixture"
+            draftMessages.value = mapOf(42L to tdPlainDraftFixture("cloud draft"))
             val history = (1L..100L).map { id ->
                 tdMessageBase(id, 42, tdTextContent(when (id) {
                     20L -> "needle target"
@@ -85,6 +86,10 @@ class ChatSearchAppTest {
             waitUntil(conditionDescription = "native document owner verified before explicit picker", timeoutMillis = 8_000) {
                 gateway.verifiedDocumentOwner.value != null
             }
+            waitUntil(conditionDescription = "native plain draft restored", timeoutMillis = 8_000) { enabled("composerField") && hasText("cloud draft") }
+            native.deferNextDraftWrite = true
+            onNodeWithTag("composerField").performTextReplacement("local historical draft")
+            waitUntil(conditionDescription = "draft native write admitted before anchor", timeoutMillis = 8_000) { native.pendingDraftWrite != null }
             onNodeWithContentDescription("Прикрепить файл").assertIsEnabled().performClick()
             waitUntil(conditionDescription = "native picker held before returning the selected input", timeoutMillis = 8_000) {
                 pickerStarted.isCompleted
@@ -121,6 +126,9 @@ class ChatSearchAppTest {
             onNodeWithText("neighbor 19").assertIsDisplayed()
             onNodeWithText("recent 100").assertDoesNotExist()
             onNodeWithTag("composerField").assertIsNotEnabled()
+            onNodeWithTag("composerField").assertTextContains("local historical draft")
+            native.answerDeferredDraft()
+            native.emitDraft(42, null, apply = false)
             val nativeQueries = native.requestsOf("searchChatMessages")
             assertEquals(listOf("old", "needle", "needle"), nativeQueries.map { it["query"]?.jsonPrimitive?.content })
             assertTrue(nativeQueries.all { it["chat_id"]?.jsonPrimitive?.long == 42L })
@@ -150,6 +158,9 @@ class ChatSearchAppTest {
             onNodeWithText("needle target").assertIsDisplayed()
             onNodeWithText("recent live 101").assertDoesNotExist()
             assertEquals(before, latestCalls(), "historical window must not fetch latest on new-message update")
+            assertEquals(1, native.requestsOf("setChatDraftMessage").size)
+            onNodeWithTag("composerField").assertTextContains("local historical draft")
+            assertTrue(native.requestsOf("viewMessages").isEmpty())
 
             // File picker result arrives after the jump. Keep the explicit selection,
             // but its separate review panel must not allow a historical-window send.
@@ -171,7 +182,9 @@ class ChatSearchAppTest {
             }
             onNodeWithText("recent live 101").assertIsDisplayed()
             onNodeWithText("needle target").assertDoesNotExist()
+            waitUntil(conditionDescription = "live composer resumed", timeoutMillis = 8_000) { enabled("composerField") }
             onNodeWithTag("composerField").assertIsEnabled()
+            onNodeWithTag("composerField").assertTextContains("local historical draft")
             assertTrue(latestCalls() > before)
             onNodeWithText("synthetic-document.txt").assertIsDisplayed()
             trace.phase("explicit send in latest")
