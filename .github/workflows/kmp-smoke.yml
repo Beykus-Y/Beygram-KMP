@@ -84,6 +84,7 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
@@ -197,6 +198,7 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
@@ -241,7 +243,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: bash .github/scripts/launch-android.sh && bash .github/scripts/test-android-appearance.sh && bash .github/scripts/test-android-workspace.sh
+          script: bash .github/scripts/launch-android.sh && bash .github/scripts/test-android-appearance.sh && bash .github/scripts/test-android-workspace.sh && bash .github/scripts/test-android-settings.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: beygram-kmp-sandbox-debug-apk
@@ -269,6 +271,13 @@ jobs:
             build/appearance-proof/*.png
             build/appearance-proof/failure-*.xml
           if-no-files-found: error
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: settings-proof-android
+          path: build/settings-proof-android/*.png
+          if-no-files-found: warn
           retention-days: 5
   android-api34-appearance:
     needs: android
