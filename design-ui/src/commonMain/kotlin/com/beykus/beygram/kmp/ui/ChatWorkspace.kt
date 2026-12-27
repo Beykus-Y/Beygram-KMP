@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -475,6 +476,8 @@ private fun ChatList(
                 Text(labels.chats, Modifier.weight(1f).testTag("compactChatListTitle"),
                     color = p.text, fontSize = if (geometry.classic) 22.sp else if (geometry.tonal) 24.sp else 26.sp,
                     fontWeight = if (geometry.classic) FontWeight.Medium else if (geometry.tonal) FontWeight.Normal else FontWeight.SemiBold,
+                    style = workspaceChatTextStyle(),
+                    lineHeight = if (geometry.classic) 25.sp else if (geometry.tonal) 27.sp else 29.sp,
                     letterSpacing = if (geometry.glass) (-0.2).sp else 0.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 compactHeaderActions?.invoke()
@@ -492,7 +495,7 @@ private fun ChatList(
             ) {
                 DesktopGlyphIcon(DesktopGlyph.Search, p.muted, Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Поиск", color = p.muted, fontSize = 15.sp)
+                Text("Поиск", color = p.muted, fontSize = 15.sp, style = workspaceChatTextStyle())
             }
         } else {
             Row(
@@ -924,6 +927,7 @@ private fun WorkspaceThreadHeader(
                     color = p.text,
                     fontSize = if (back) 17.sp else 14.sp,
                     lineHeight = if (back) 21.sp else 17.sp,
+                    style = workspaceChatTextStyle(back),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = if (tightHeader) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
@@ -943,6 +947,7 @@ private fun WorkspaceThreadHeader(
                         color = p.muted,
                         fontSize = if (back) 13.sp else 12.sp,
                         lineHeight = if (back) 16.sp else 14.sp,
+                        style = workspaceChatTextStyle(back),
                         maxLines = if (tightHeader) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1125,6 +1130,7 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                     color = p.text,
                     fontSize = if (compactBubbleMaxWidth != null) 16.sp else 14.sp,
                     lineHeight = if (compactBubbleMaxWidth != null) 22.sp else 19.sp,
+                    style = workspaceChatTextStyle(compact),
                 )
             }
         }
@@ -1224,15 +1230,20 @@ private fun MessageComposer(
                                 send(); true
                             } else false
                         },
-                    textStyle = TextStyle(color = p.text, fontSize = if (compact) 16.sp else 14.sp,
-                        lineHeight = if (compact) 24.sp else 19.sp),
+                    textStyle = if (compact) {
+                        // Original FormattingTextField uses a fresh 16/24sp editor
+                        // style, not the Material body tracking of the placeholder.
+                        TextStyle(color = p.text, fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal,
+                            fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.sp)
+                    } else TextStyle(color = p.text, fontSize = 14.sp, lineHeight = 19.sp),
                     cursorBrush = SolidColor(p.accent),
                     maxLines = 5,
                     decorationBox = { innerTextField ->
                         Box(Modifier.fillMaxWidth().padding(vertical = if (compact) 12.dp else 6.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
                                 Text(labels.message, color = p.muted, fontSize = if (compact) 16.sp else 14.sp,
-                                    lineHeight = if (compact) 24.sp else 19.sp, maxLines = 1)
+                                    lineHeight = if (compact) 24.sp else 19.sp, maxLines = 1,
+                                    style = workspaceChatTextStyle(compact))
                             }
                             innerTextField()
                         }

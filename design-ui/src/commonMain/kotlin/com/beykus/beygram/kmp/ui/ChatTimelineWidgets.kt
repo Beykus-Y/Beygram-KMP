@@ -11,6 +11,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
@@ -35,8 +37,11 @@ internal fun WorkspaceMessageMetaRow(
             Text(
                 text = message.timeLabel,
                 color = p.muted,
-                fontSize = 11.sp,
-                lineHeight = 13.sp,
+                fontSize = if (compact) 12.sp else 11.sp,
+                lineHeight = if (compact) 16.sp else 13.sp,
+                style = workspaceChatTextStyle(compact),
+                fontWeight = if (compact) FontWeight.Medium else null,
+                modifier = if (compact) Modifier.testTag("compactMessageTime-${message.id}") else Modifier,
                 maxLines = 1,
             )
         }
