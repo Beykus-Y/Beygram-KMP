@@ -732,10 +732,10 @@ class TriggerWordsTdDesktopTest {
     @Test fun serialAccountRetirementRevokesRealTriggerAlertBeforeNativeCloseCompletes() = runBlocking {
         val root = Files.createTempDirectory("trigger-account-retirement")
         val fixture = EngineTdFixture()
-        val manager = DesktopAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),fixture)
+        val manager = SerialAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),fixture)
         try {
             withTimeout(20_000) {
-                val first = assertIs<DesktopAccountState.Active>(manager.state.value)
+                val first = assertIs<SerialAccountState.Active>(manager.state.value)
                 loginEngineGatewayToReady(first.gateway)
                 val session = first.gateway.triggerWords
                 val initial = session.state.first { it.identity?.account == fixture.selfUserId && it.storageReady }
@@ -769,7 +769,7 @@ class TriggerWordsTdDesktopTest {
                 fixture.deferClose = true
                 val switching = async { manager.add(first.gateway) }
                 fixture.awaitRequest("close")
-                assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertIs<SerialAccountState.Switching>(manager.state.value)
                 assertNull(session.currentIdentity())
                 assertFalse(first.gateway.triggerAlertStillAllowed(alert))
                 assertTrue(session.takePending(owner).isEmpty())
@@ -788,7 +788,7 @@ class TriggerWordsTdDesktopTest {
                         it["chat_id"]?.jsonPrimitive?.longOrNull == 44L
                 },"Retired collector cannot start metadata work for a queued message")
 
-                val second = assertIs<DesktopAccountState.Active>(manager.state.value)
+                val second = assertIs<SerialAccountState.Active>(manager.state.value)
                 fixture.selfUserId = 101L
                 loginEngineGatewayToReady(second.gateway)
                 val fresh = second.gateway.triggerWords.state.first { it.identity?.account == 101L && it.storageReady }

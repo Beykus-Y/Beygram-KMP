@@ -103,8 +103,23 @@ internal class AndroidAccountRegistry(private val home: File) : SerialAccountSto
     }
 
     private fun syncDirectory(dir: File) {
-        val fd = Os.open(dir.path,OsConstants.O_RDONLY or OsConstants.O_DIRECTORY,0)
-        try { Os.fsync(fd) } finally { Os.close(fd) }
+        // Android's public API exposes O_NOFOLLOW but not O_DIRECTORY.
+        // Match the opened descriptor to the checked directory before syncing;
+        // never fsync a symlink target or a path replaced with another inode.
+        val expected = checkNotNull(stat(dir))
+        require(OsConstants.S_ISDIR(expected.st_mode) && dir.canonicalFile == dir.absoluteFile)
+        val fd = Os.open(dir.path,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK,0)
+        try {
+            val actual = Os.fstat(fd)
+            require(OsConstants.S_ISDIR(actual.st_mode) && actual.st_dev == expected.st_dev &&
+                actual.st_ino == expected.st_ino) { "Account directory changed before sync" }
+            Os.fsync(fd)
+            val current = checkNotNull(stat(dir))
+            require(OsConstants.S_ISDIR(current.st_mode) && current.st_dev == actual.st_dev &&
+                current.st_ino == actual.st_ino && dir.canonicalFile == dir.absoluteFile) {
+                "Account directory changed during sync"
+            }
+        } finally { Os.close(fd) }
     }
 
     override fun save(state: AccountRegistry) {
