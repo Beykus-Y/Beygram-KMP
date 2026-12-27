@@ -49,6 +49,9 @@ internal sealed interface TelegramMusicLookup {
 internal interface TelegramMusicGateway {
     val supported: Boolean
     val librarySupported: Boolean get() = false
+    val recentSupported: Boolean get() = false
+    val denialReceipts: Flow<TelegramMusicDenialHistory>? get() = null
+    suspend fun openRecentLibrary(origins: List<TelegramMusicOrigin>, identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? = null
     suspend fun openLibrarySearch(query: String, identity: TelegramMusicIdentity): TelegramMusicLibrarySearch? = null
     val identity: Flow<TelegramMusicIdentity?>
     val owner: Flow<Long?> get() = identity.map { it?.owner }.distinctUntilChanged()

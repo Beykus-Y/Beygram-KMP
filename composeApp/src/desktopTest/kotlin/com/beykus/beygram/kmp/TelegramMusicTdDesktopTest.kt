@@ -449,6 +449,95 @@ class TelegramMusicTdDesktopTest {
         }
     }
 
+    @Test fun recentOriginsUseSharedMetadataProofAndNeverSearchOrDownloadUntilExplicitSelection() = runBlocking {
+        val root = Files.createTempDirectory("telegram-music-recent-source")
+        val fixture = EngineTdFixture()
+        val gateway = TdGateway(root.toString(),fixture)
+        try {
+            withTimeout(30_000) {
+                loginEngineGatewayToReady(gateway)
+                val source = gateway.telegramMusicGateway
+                val identity = source.identity.first { it?.owner == 99L }!!
+                fixture.emitConnectionState("connectionStateReady")
+                source.connected.first { it }
+                val good = audioMessage(301,42,27,100)
+                val second = audioMessage(302,46,28,100)
+                val secret = audioMessage(303,43,29,100)
+                val protected = audioMessage(304,44,30,100)
+                val timer = JsonObject(audioMessage(305,45,31,100) + ("auto_delete_in" to JsonPrimitive(5.0)))
+                fixture.chatHistories[42] = mutableListOf(good,audioMessage(306,42,32,100))
+                fixture.chatHistories[46] = mutableListOf(second)
+                fixture.chatHistories[43] = mutableListOf(secret)
+                fixture.chatHistories[44] = mutableListOf(protected)
+                fixture.chatHistories[45] = mutableListOf(timer)
+                fixture.chatSecret.add(43)
+                fixture.chatProtected.add(44)
+                val allowedA = TelegramMusicOrigin(99,42,301)
+                val allowedB = TelegramMusicOrigin(99,46,302)
+                val origins = listOf(allowedB,TelegramMusicOrigin(99,43,303),
+                    allowedA,TelegramMusicOrigin(99,44,304),TelegramMusicOrigin(99,45,305))
+                assertNull(source.openRecentLibrary(origins + allowedA.copy(owner=100),identity))
+                assertNull(source.openRecentLibrary(origins + allowedA,identity))
+                assertNull(source.openRecentLibrary(origins,identity.copy(owner=100)))
+                val recent = assertNotNull(source.openRecentLibrary(origins,identity))
+                val page = assertIs<TelegramMusicLibraryResult.Page>(recent.loadNext())
+                assertEquals(listOf(allowedB,allowedA),page.rows.map { it.origin })
+                assertFalse(page.hasMore)
+                assertTrue(fixture.requestsOf("searchMessages").isEmpty())
+                assertTrue(fixture.requestsOf("downloadFile").isEmpty())
+                assertTrue(fixture.requestsOf("getFile").isEmpty())
+                val row = page.rows.last()
+                assertTrue(recent.validRow(row))
+                val noGrant = com.beykus.beygram.kmp.ui.UiMediaRef(42,27,
+                    com.beykus.beygram.kmp.ui.UiMediaKind.Audio,100L,0,0,true,301,musicProbe=identity.probe)
+                assertFalse(source.validClick(identity,noGrant))
+                val explicit = assertIs<TelegramMusicLookup.Found>(source.inspect(row.origin,identity)).track
+                assertTrue(explicit.allowed())
+                fixture.chatProtected.add(42) // Other caller's fresh denial, no update.
+                assertEquals(TelegramMusicLookup.Denied,source.inspect(TelegramMusicOrigin(99,42,306),identity))
+                assertFalse(recent.validRow(row))
+                recent.validity.first { !it }
+                assertFalse(explicit.allowed())
+                assertNull(explicit.prepare())
+                assertTrue(fixture.requestsOf("downloadFile").isEmpty())
+                assertTrue(fixture.requestsOf("getFile").isEmpty())
+                recent.close()
+            }
+        } finally {
+            withTimeout(4_000) { gateway.shutdown() }
+            fixture.finish()
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun recentOriginStoreReopensPrivateFileWithoutPlaybackMetadataOrForeignOwner() = runBlocking {
+        val root = Files.createTempDirectory("telegram-music-recent-storage")
+        try {
+            val storage = DesktopTelegramRecentStorage(root.resolve("recent"))
+            val origin = TelegramMusicOrigin(99,42,8)
+            val store = TelegramRecentStore(storage)
+            assertTrue(store.record(origin,10_000L) { true })
+            val reopened = TelegramRecentStore(DesktopTelegramRecentStorage(root.resolve("recent")))
+            assertEquals(listOf(TelegramRecentEntry(origin,10_000L)),
+                assertIs<TelegramRecentRead.Ready>(reopened.load(99) { true }).entries)
+            assertTrue(assertIs<TelegramRecentRead.Ready>(reopened.load(100) { true }).entries.isEmpty())
+            val raw = Files.readString(root.resolve("recent").resolve("99.json"))
+            assertFalse(raw.contains("title")); assertFalse(raw.contains("artist"))
+            assertFalse(raw.contains("file")); assertFalse(raw.contains("path"))
+            // Simulate process death after candidate replacement but before
+            // marker finalization. A fresh storage instance must recover the
+            // journal, never expose the candidate as a committed listen.
+            storage.writeJournal(99,raw)
+            storage.write(99,raw.replace("\"message\":8","\"message\":9"))
+            val afterRestart = TelegramRecentStore(DesktopTelegramRecentStorage(root.resolve("recent")))
+            assertEquals(listOf(TelegramRecentEntry(origin,10_000L)),
+                assertIs<TelegramRecentRead.Ready>(afterRestart.load(99) { true }).entries)
+            assertNull(storage.readJournal(99))
+            assertTrue(reopened.removeDenied(TelegramMusicDenial(TelegramMusicIdentity(99,1,1),42)) { true })
+            assertTrue(assertIs<TelegramRecentRead.Ready>(store.load(99) { true }).entries.isEmpty())
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun durableStoreRejectsCrossOwnerAndDoesNotPersistMetadata() = runBlocking {
         val root = Files.createTempDirectory("telegram-music-storage")
         try {
