@@ -45,6 +45,27 @@ class ChatSearchAndroidTest {
         onNodeWithText("Latest Android fixture").assertIsDisplayed()
         onNodeWithTag("chatSearchLatest").assertDoesNotExist()
         onNodeWithTag("composerField").assertIsEnabled()
+
+        // Repeat via a media filter (no keyboard); physical Android Back must
+        // take the same safe Latest route instead of leaving or exiting.
+        onNodeWithContentDescription("Поиск по сообщениям").performClick()
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("chatSearchFilter").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("chatSearchFilter").performClick()
+        onNodeWithText("Фото и видео").performClick()
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("chatSearchResult-7").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("chatSearchResult-7").performClick()
+        waitUntil(timeoutMillis = 8_000) {
+            onAllNodesWithTag("chatSearchLatest").fetchSemanticsNodes().isNotEmpty() &&
+                onAllNodesWithText("Old target in Android").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("composerField").assertIsNotEnabled()
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            .sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithText("Latest Android fixture").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Latest Android fixture").assertIsDisplayed()
+        onNodeWithTag("chatSearchLatest").assertDoesNotExist()
+        onNodeWithTag("workspaceCompactNavigation").assertDoesNotExist()
+        onNodeWithTag("composerField").assertIsEnabled()
     }
 }
 

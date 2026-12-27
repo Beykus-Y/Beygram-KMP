@@ -1,6 +1,12 @@
 package com.beykus.beygram.kmp.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.skiaShader
@@ -93,6 +99,165 @@ class ChatWorkspaceTest {
         writeFrame("desktop-1120x700",onRoot().captureToImage())
     }
 
+
+    @Test fun compact320UsesWholeThreadRetainsFolderNavAndSecondaryActions() = runDesktopComposeUiTest(320,640) {
+        val chat = UiChat(42, "Inbox fixture", statusText = "был(а) недавно")
+        var selected by mutableStateOf<Long?>(null)
+        var profile by mutableStateOf(false)
+        var nav = 0
+        var searched = 0L
+        var called = 0L
+        var sends = 0
+        var voiceActive by mutableStateOf(false)
+        setContent {
+            BeyGramTheme(BeyGramThemeMode.Amoled, BeyGramStyle.LiquidGlass) {
+                CompositionLocalProvider(LocalDesktopChrome provides DesktopChromeSlots(
+                    railTop = { Text("Wide menu", Modifier.testTag("wideMenuFixture")) },
+                    compactNavigation = { TextButton(onClick = { nav++ }) { Text("Compact menu") } },
+                )) {
+                    ChatWorkspace(
+                        ChatWorkspaceState(listOf(chat, two), selected, listOf(UiMessage(1,"A synthetic message",false))),
+                        ChatWorkspaceActions(
+                            openChat = { selected = it }, closeChat = { selected = null }, sendMessage = { _, _ -> sends++ },
+                            searchInChat = { searched = it }, callChat = { called = it },
+                        ),
+                        hooks = ChatWorkspaceHooks(
+                            folderRailSlot = { Text("Wide folders") },
+                            folderTabsSlot = { Text("Compact folders") },
+                            onOpenProfile = { if (it == chat.id) profile = true },
+                            composerVoiceActive = voiceActive,
+                            rightInspectorSlot = if (profile) ({
+                                TextButton(onClick = { profile = false }, modifier = Modifier.testTag("closeCompactProfile")) {
+                                    Text("Close actual inspector slot")
+                                }
+                            }) else null,
+                        ),
+                    )
+                }
+            }
+        }
+        onNodeWithTag("workspaceCompactNavigation").assertIsDisplayed()
+        onNodeWithTag("workspaceDesktopRail").assertDoesNotExist()
+        onNodeWithText("Compact folders").assertIsDisplayed()
+        onNodeWithText("Compact menu").performClick()
+        runOnIdle { assertEquals(1, nav) }
+        writeFrame("phone-320x640-compact-list", onRoot().captureToImage())
+        onNodeWithText(chat.title).performClick()
+        onNodeWithTag("workspaceDesktopRail").assertDoesNotExist()
+        onNodeWithTag("workspaceCompactNavigation").assertDoesNotExist()
+        val rootWidth = onRoot(useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        val feedWidth = onNodeWithTag("chatTimeline", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        assertTrue(feedWidth >= rootWidth * 0.90f, "Compact thread must use >=90% of the viewport ($feedWidth/$rootWidth)")
+        for (tag in listOf("chatHeaderTitle", "chatHeaderStatus")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(layouts)) }
+            assertTrue(layouts.isNotEmpty())
+            assertTrue(layouts.none { it.hasVisualOverflow }, "Short fixture title/status must fit: $tag")
+        }
+        writeFrame("phone-320x640-compact-chat", onRoot().captureToImage())
+        onNodeWithContentDescription("Поиск по сообщениям").performClick()
+        runOnIdle { assertEquals(chat.id,searched) }
+        onNodeWithTag("chatHeaderOverflow").performClick()
+        onNodeWithTag("chatOverflowCall").assertIsEnabled().performClick()
+        runOnIdle { assertEquals(chat.id,called) }
+        onNodeWithTag("composerField").performClick().performTextInput("Retained draft")
+        onNodeWithTag("composerField").assertIsFocused()
+        val retainedSend = assertNotNull(onNodeWithTag("composerSend").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        onNodeWithTag("chatHeaderOverflow").performClick()
+        onNodeWithTag("chatOverflowProfile").assertIsEnabled().performClick()
+        onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
+        onNodeWithTag("chatHeader").assertIsNotDisplayed()
+        assertTrue(onAllNodes(hasTestTag("composerField") and isFocused(), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        // A callback captured before the compact cover may not dispatch now.
+        runOnIdle { retainedSend() }
+        waitForIdle()
+        runOnIdle { assertEquals(0, sends) }
+        onNodeWithTag("closeCompactProfile").performClick()
+        onNodeWithTag("composerField").assertTextContains("Retained draft").assertIsNotFocused()
+        // An active/sending voice state must never hide its composer behind a compact profile.
+        runOnIdle { voiceActive = true }
+        onNodeWithTag("chatHeaderOverflow").performClick()
+        onNodeWithTag("chatOverflowProfile").assertIsNotEnabled()
+        onNodeWithTag("chatOverflowCall").performClick()
+        onNodeWithTag("workspaceCompactProfile").assertDoesNotExist()
+        onNodeWithTag("chatHeader").assertIsDisplayed()
+        runOnIdle { voiceActive = false }
+        onNodeWithTag("composerField").assertTextContains("Retained draft")
+        runOnIdle { assertEquals(0, sends) }
+        onNodeWithContentDescription("Назад").performClick()
+        onNodeWithTag("workspaceCompactNavigation").assertIsDisplayed()
+        onNodeWithText("Compact folders").assertIsDisplayed()
+    }
+
+    @Test fun compactUsesOriginalWarmCanvasAndBottomAlignedThreadAcrossStyles() = runDesktopComposeUiTest(320,640) {
+        var mode by mutableStateOf(BeyGramThemeMode.Dark)
+        var style by mutableStateOf(BeyGramStyle.Material)
+        setContent {
+            BeyGramTheme(mode, style) {
+                ChatWorkspace(
+                    ChatWorkspaceState(listOf(one), one.id, listOf(UiMessage(1,"A synthetic short message",false))),
+                    ChatWorkspaceActions({},{},{_,_->}),
+                )
+            }
+        }
+        for (requestedStyle in BeyGramStyle.entries) for (requestedMode in listOf(
+            BeyGramThemeMode.Dark, BeyGramThemeMode.Light, BeyGramThemeMode.Amoled,
+        )) {
+            runOnIdle { style = requestedStyle; mode = requestedMode }
+            val composer = onNodeWithTag("compactComposerPill", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val timeline = onNodeWithTag("chatTimeline", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val message = onNodeWithText("A synthetic short message", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertEquals(320f, timeline.width, 1f, "No inset desktop panel on compact")
+            assertTrue(composer.top - message.bottom in 0f..64f, "Short history must be bottom-aligned")
+            val canvas = onRoot().captureToImage()
+            val pixel = IntArray(1)
+            canvas.readPixels(pixel, startX = 160, startY = timeline.top.toInt() + 8, width = 1, height = 1)
+            val expected = when(requestedMode) {
+                BeyGramThemeMode.Light -> Color(0xFFFAF8F5)
+                BeyGramThemeMode.Dark -> Color(0xFF161417)
+                else -> Color.Black
+            }
+            assertEquals(expected.toArgb(), pixel.single(), "Exact original warm canvas; AMOLED remains black")
+            writeFrame("compact-original-${requestedStyle.name.lowercase()}-${requestedMode.name.lowercase()}", canvas)
+        }
+    }
+
+    @Test fun wide1120RetainsDesktopRailAndDirectHeaderActions() = runDesktopComposeUiTest(1120,760) {
+        var selected by mutableStateOf<Long?>(null)
+        var called = 0L
+        var profiled = 0L
+        setContent {
+            BeyGramTheme {
+                CompositionLocalProvider(LocalDesktopChrome provides DesktopChromeSlots(
+                    railTop = { Text("Wide menu", Modifier.testTag("wideMenuFixture")) },
+                    compactNavigation = { Text("Compact menu") },
+                )) {
+                    ChatWorkspace(
+                        ChatWorkspaceState(listOf(one,two), selected, listOf(UiMessage(1,"Desktop synthetic message",false))),
+                        ChatWorkspaceActions({ selected = it }, { selected = null }, { _, _ -> },
+                            searchInChat = {}, callChat = { called = it }),
+                        hooks = ChatWorkspaceHooks(onOpenProfile = { profiled = it }),
+                    )
+                }
+            }
+        }
+        onNodeWithTag("workspaceDesktopRail").assertIsDisplayed()
+        val rail = onNodeWithTag("workspaceDesktopRail", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+        assertEquals(68f, rail, 1f)
+        onNodeWithTag("workspaceCompactNavigation").assertDoesNotExist()
+        onNodeWithText(one.title).performClick()
+        onNodeWithText(two.title).assertIsDisplayed()
+        onNodeWithTag("workspaceDesktopRail").assertIsDisplayed()
+        onNodeWithTag("chatHeaderOverflow").assertDoesNotExist()
+        onNodeWithContentDescription("Позвонить").performClick()
+        onNodeWithContentDescription("Профиль").performClick()
+        runOnIdle { assertEquals(one.id,called); assertEquals(one.id,profiled) }
+        writeFrame("desktop-1120x760-wide-rail", onRoot().captureToImage())
+    }
+
     @Test fun rejectedSendKeepsDraftAndRetryClearsItOnlyAfterSuccess() = runDesktopComposeUiTest(390,844) {
         var attempts=0
         setContent {
@@ -181,7 +346,7 @@ class ChatWorkspaceTest {
             val background=onRoot().captureToImage()
             val id=variant.name.lowercase()+"-"+if(isPortable) "portable" else "skia"
             assertIconContrast(page,back,"$id Back")
-            assertGlyphContrast(page,background,placeholder,palette.muted.toArgb(),"$id placeholder")
+            assertGlyphContrast(page,background,placeholder,compactChatPalette(palette).muted.toArgb(),"$id placeholder")
             writeFrame("contrast-$id-390x844",page)
         }
     }

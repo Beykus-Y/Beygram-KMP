@@ -25,6 +25,13 @@ class ContactsAndroidTest {
         onNodeWithTag("contactsNavButton").performClick()
         waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("contactRow-71").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithTag("contactRow-71").assertIsDisplayed()
+        onNodeWithTag("contactsNavButton").assertIsSelected()
+        onNodeWithTag("compactChatsTab").performClick()
+        onNodeWithTag("contactsPane").assertDoesNotExist()
+        onNodeWithTag("compactChatsTab").assertIsSelected()
+        onNodeWithTag("contactsNavButton").performClick()
+        waitUntil(timeoutMillis = 8_000) { onAllNodesWithTag("contactRow-71").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("contactRow-71").assertIsDisplayed()
         onNodeWithTag("contactsAdd").performClick()
         onNodeWithTag("contactFirstName").performTextInput("Cancelled")
         onNodeWithTag("contactPhone").performTextInput("+10000000073")
