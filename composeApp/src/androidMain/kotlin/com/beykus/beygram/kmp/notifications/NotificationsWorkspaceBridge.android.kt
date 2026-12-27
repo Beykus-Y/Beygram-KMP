@@ -8,8 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.ui.platform.LocalContext
 import com.beykus.beygram.kmp.ChatMediaGateway
+import com.beykus.beygram.kmp.TdGateway
 import com.beykus.beygram.kmp.ChatMediaTransfer
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,7 +38,65 @@ actual fun NotificationsWorkspaceHost(
     val owner by controller.notificationOwner?.collectAsState() ?: remember { mutableStateOf<NotificationOwner?>(null) }
     val retired by controller.notificationSessionRetired?.collectAsState() ?: remember { mutableStateOf(false) }
     val revision by runtime.revision.collectAsState()
+    val bindingRevision by runtime.ownerBindingRevision.collectAsState()
     val visible = authorized && verified && owner?.userId?.let { it > 0 } == true && owner?.authEpoch == authEpoch && !retired
+    val triggerGateway = controller as? TdGateway
+    val triggers = triggerGateway?.triggerWords
+    val triggerState by triggers?.state?.collectAsState() ?: remember { mutableStateOf(TriggerWordsState()) }
+    val triggerChanges by triggerGateway?.triggerMetadataChanges?.collectAsState()
+        ?: remember { mutableStateOf(0L) }
+    val triggerRenderer = remember(context,controller,authEpoch) {
+        if (triggerGateway != null) AndroidTriggerAlerts(context) else null
+    }
+    val latestPreferences by rememberUpdatedState(preferences)
+    val latestAuthorized by rememberUpdatedState(authorized)
+    val latestVerified by rememberUpdatedState(verified)
+    val latestEpoch by rememberUpdatedState(authEpoch)
+    val latestNotificationOwner by rememberUpdatedState(owner)
+    val latestRetired by rememberUpdatedState(retired)
+    DisposableEffect(triggerRenderer) {
+        // Clear generic notifications surviving a dead prior host; no foreign prefix.
+        triggerRenderer?.cancelAll()
+        onDispose { triggerRenderer?.cancelAll() }
+    }
+    LaunchedEffect(triggerState.pending,triggerState.identity,triggerState.revision,triggerChanges,
+        preferences,presentation,authorized,verified,authEpoch,owner,retired,bindingRevision) {
+        if (triggerRenderer == null || triggerGateway == null || triggers == null) return@LaunchedEffect
+        val triggerOwner = triggerState.identity
+        val job = currentCoroutineContext()[Job]
+        fun bindingCurrent(identity: TriggerIdentity): Boolean {
+            val proof = latestNotificationOwner ?: return false
+            return !latestRetired && proof.userId == identity.account && proof.authEpoch == identity.epoch &&
+                proof.generation == identity.probe &&
+                runtime.isActiveNotificationOwner(controller,proof)
+        }
+        fun allowed(alert: TriggerAlert): Boolean = job?.isActive == true && bindingCurrent(alert.identity) &&
+            mayDeliverTrigger(alert,latestPreferences,triggerGateway.notificationPresentation.value,
+                latestAuthorized && latestVerified && alert.identity.epoch == latestEpoch) {
+                triggerGateway.triggerAlertStillAllowed(alert)
+            }
+        val bindingReady = triggerOwner?.let(::bindingCurrent) == true
+        if (!latestAuthorized || !latestVerified || triggerOwner == null || triggerOwner.epoch != latestEpoch ||
+            triggers.currentIdentity() != triggerOwner || !bindingReady || !latestPreferences.enabled) {
+            triggerRenderer.cancelAll()
+        } else {
+            // Receipt-time invalidation makes already published Android alerts
+            // retractable without touching unrelated notification channels.
+            triggerRenderer.cancelInvalid(::allowed)
+        }
+        // A positive trigger match can precede #56's durable active-store
+        // binding. Do not consume it until the exact binding is available;
+        // ownerBindingRevision wakes this effect on binding/owner changes.
+        if (triggerOwner == null || !bindingReady) return@LaunchedEffect
+        val pending = triggers.takePending(triggerOwner) {
+            job?.isActive == true && bindingCurrent(triggerOwner)
+        }
+        for (alert in pending) {
+            currentCoroutineContext().ensureActive()
+            if (allowed(alert)) triggerRenderer.post(alert) { allowed(alert) }
+        }
+    }
+
     val avatarBytes = remember(controller, mediaGateway, visible, authEpoch, owner) {
         mutableStateMapOf<NotificationAvatarKey, ByteArray>()
     }

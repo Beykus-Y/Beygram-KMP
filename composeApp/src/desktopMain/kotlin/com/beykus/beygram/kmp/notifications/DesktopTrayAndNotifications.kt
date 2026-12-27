@@ -145,6 +145,18 @@ class DesktopSystemTrayController(
         }
     }
 
+    internal fun postTriggerAlert(
+        alert: TriggerAlert,
+        preferences: NotificationPreferences,
+        presentation: NotificationPresentation,
+        authorized: Boolean,
+        stillAllowed: () -> Boolean,
+    ): Boolean {
+        if (!mayDeliverTrigger(alert,preferences,presentation,authorized,stillAllowed)) return false
+        // No message/word/title is passed in notify-send command arguments.
+        return (notificationSink ?: ::postOsNotification)("BeyGram","Совпадение триггер-слова в заглушённом чате")
+    }
+
     private fun postOsNotification(title: String, body: String): Boolean {
         val icon = trayIcon
         if (icon != null && !isLinux) {

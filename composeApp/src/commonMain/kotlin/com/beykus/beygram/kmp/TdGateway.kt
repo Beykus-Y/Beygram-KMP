@@ -36,6 +36,13 @@ import com.beykus.beygram.kmp.notifications.NotificationsState
 import com.beykus.beygram.kmp.notifications.NotificationOwner
 import com.beykus.beygram.kmp.notifications.OwnedNotificationResult
 import com.beykus.beygram.kmp.notifications.TdNotificationsController
+import com.beykus.beygram.kmp.notifications.TriggerWordsSession
+import com.beykus.beygram.kmp.notifications.TriggerIdentity
+import com.beykus.beygram.kmp.notifications.TriggerNativeScope
+import com.beykus.beygram.kmp.notifications.TriggerAlert
+import com.beykus.beygram.kmp.notifications.TdTriggerWords
+import com.beykus.beygram.kmp.notifications.platformTriggerDisk
+import com.beykus.beygram.kmp.notifications.triggerWordsSupported
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
@@ -260,6 +267,41 @@ class TdGateway internal constructor(
     @Volatile private var notificationsController = createNotificationsController(td)
     private fun createNotificationsController(client: TdClient) = TdNotificationsController(client, lifetime, ::rememberChat) {
         issued(it.avatarRef()?.copy(revision = effectiveRevision(it.id, null)))
+    }
+
+    internal val triggerWords by lazy {
+        TriggerWordsSession(platformTriggerDisk(databaseDirectory),{ triggerIdentityNow(td) },{ nowMillis()/1000L })
+    }
+
+    private val tdTriggerWords by lazy {
+        TdTriggerWords(triggerWords,lifetime,{ nowMillis()/1000L },::triggerIdentityNow,
+            { chat,message -> effectiveRevision(chat,message) },
+            { chat,message -> chat !in revokedMediaChats.value && !isDeletedMessage(chat,message) },
+            { notificationsController.notificationPresentation.value },
+            { native,owner,commit ->
+                identityLock.withLock {
+                    if (triggerIdentityNow(native.client) == owner && mediaAccountRevision.value == native.generation)
+                        commit()
+                }
+            })
+
+    }
+
+    private fun triggerIdentityNow(source: TdClient): TriggerIdentity? {
+        if (!triggerWordsSupported || source !== td) return null
+        val proof = _notificationOwner.value ?: return null
+        if (!notificationOwnerCurrent(proof)) return null
+        val owner = TriggerIdentity(proof.userId,proof.authEpoch,proof.generation)
+        return owner.takeIf { source === td && notificationOwnerCurrent(proof) }
+    }
+
+    internal val triggerMetadataChanges get() = tdTriggerWords.metadataChanges
+
+    internal fun triggerAlertStillAllowed(alert: TriggerAlert): Boolean {
+        val source = td
+        val owner = triggerIdentityNow(source) ?: return false
+        if (owner != alert.identity) return false
+        return tdTriggerWords.stillEligible(alert,TriggerNativeScope(source,owner.account,owner.epoch,mediaAccountRevision.value))
     }
 
     private fun messageRevisionOf(chat: Long, message: Long): Long =
@@ -681,7 +723,27 @@ class TdGateway internal constructor(
         val receivedTransfer = (update as? UpdateFile)?.file?.id?.let { id ->
             musicTransfers.value[id]?.takeIf { it.authority === receivedMusic }
         }
+        val observeTrigger = triggerWordsSupported && tdTriggerWords.observesReceipt(update)
+        val triggerEpoch = _authEpoch.value
+        val triggerProbe = identityProbeVersion.value
+        val receivedTrigger = if (observeTrigger) triggerIdentityNow(source) else null
+        val triggerScope = receivedTrigger?.let { TriggerNativeScope(source,it.account,it.epoch,receivedGeneration) }
+        val receivedTriggerPrivacy = (update as? UpdateNewMessage)?.message?.let { effectiveRevision(it.chatId,it.id) }
         fun sameMediaSource() = source === td && mediaAccountRevision.value == receivedGeneration && !shuttingDown
+        val receivedTriggerMetadata = if (observeTrigger) identityLock.withLock {
+            // No network or disk call in this receipt transaction. Drop a retired
+            // collector/probe rather than poisoning the current account's ledger.
+            if (!sameMediaSource() || _authEpoch.value != triggerEpoch) null
+            else if (identityProbeVersion.value != triggerProbe || triggerIdentityNow(source) != receivedTrigger) {
+                // A same-scope probe transition may have made this receipt ambiguous.
+                // Keep only an unverified hold barrier, never its specific privacy facts.
+                tdTriggerWords.observeReceipt(source,null,triggerEpoch,receivedGeneration,update)
+                null
+            } else tdTriggerWords.observeReceipt(source,triggerScope,triggerEpoch,receivedGeneration,update)
+        } else null
+        // The extra receipt lock may have waited for an account/source change.
+        // Match the existing post-archive fence before touching archive facts too.
+        if (!acceptUpdateSource(source === td,update is UpdateAuthorizationState,mediaAccountRevision.value == receivedGeneration)) return
         if (receivedMusic != null) {
             val event = when (update) {
                 is UpdateNewChat -> if (!update.chat.canEnterGhostArchive())
@@ -723,7 +785,7 @@ class TdGateway internal constructor(
             }
             else -> Unit
         }
-        if (source !== td || mediaAccountRevision.value != receivedGeneration) return
+        if (!acceptUpdateSource(source === td,update is UpdateAuthorizationState,mediaAccountRevision.value == receivedGeneration)) return
         var restartClosedClient: TdClient? = null
         var resetUnsupportedClient: TdClient? = null
         when (update) {
@@ -763,7 +825,7 @@ class TdGateway internal constructor(
             }
             is UpdateAuthorizationState -> {
                 val next = update.authorizationState
-                if (handleAuthorizationUpdate(source, next) && source === td) {
+                if (handleAuthorizationUpdate(source, update) && source === td) {
                     if (next is AuthorizationStateClosed && !shuttingDown) restartClosedClient = source
                     if (isUnsupportedAuthorization(next)) resetUnsupportedClient = source
                 }
@@ -840,6 +902,11 @@ class TdGateway internal constructor(
         }
         stickerAndVideoNoteController.handleUpdate(update)
         notificationsController.handleUpdate(update)
+        if (receivedTrigger != null && triggerScope != null && receivedTriggerPrivacy != null && receivedTriggerMetadata != null &&
+            update is UpdateNewMessage && sameMediaSource() && triggerIdentityNow(source) == receivedTrigger)
+            tdTriggerWords.receive(triggerScope,receivedTrigger,update.message,receivedTriggerPrivacy,receivedTriggerMetadata)
+        if (triggerWordsSupported && update is UpdateAuthorizationState)
+            lifetime.launch { triggerWords.refreshIdentity() }
         restartClosedClient?.let { closed ->
             lifetime.launch { restartAfterClosed(closed) }
         }
@@ -871,8 +938,17 @@ class TdGateway internal constructor(
             }
         }
 
-    private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Boolean = identityLock.withLock {
+    private suspend fun handleAuthorizationUpdate(source: TdClient, update: UpdateAuthorizationState): Boolean = identityLock.withLock {
         if (source !== td) return@withLock false
+        val next = update.authorizationState
+        // Authorization transitions are source lifecycle events, not media events.
+        // Observe their trigger barrier under the handler's own source lock.
+        if (triggerWordsSupported) {
+            val owner = triggerIdentityNow(source)
+            val generation = mediaAccountRevision.value
+            tdTriggerWords.observeReceipt(source,owner?.let { TriggerNativeScope(source,it.account,it.epoch,generation) },
+                _authEpoch.value,generation,update)
+        }
         _notificationOwner.value = null
         _notificationSessionRetired.value = next is AuthorizationStateLoggingOut || next is AuthorizationStateWaitPhoneNumber ||
             next is AuthorizationStateWaitCode || next is AuthorizationStateWaitPassword
@@ -940,6 +1016,7 @@ class TdGateway internal constructor(
             heldFolderProbe.value = null
             heldFolderUpdate.value = null
             if (changed) _authEpoch.update { it + 1L }
+            if (triggerWordsSupported) tdTriggerWords.activate(TriggerNativeScope(client,me.id,_authEpoch.value,mediaAccountRevision.value))
             identityVerified.value = true
             documentOwner.value = me.id
             _notificationOwner.value = NotificationOwner(me.id,_authEpoch.value,probe)
@@ -959,6 +1036,9 @@ class TdGateway internal constructor(
             } else null
         }
         // Never request native data while holding identityLock.
+        // Load local settings only for the exact positively verified probe, outside identityLock.
+        if (triggerWordsSupported && triggerIdentityNow(client)?.probe == probe)
+            lifetime.launch { triggerWords.refreshIdentity() }
         rehydrate?.let { (access, oldIds) -> foldersController.rehydrateArchive(access, oldIds) }
     }
 
@@ -2017,3 +2097,7 @@ class TdGateway internal constructor(
         const val CLOSE_TIMEOUT_MS = 5_000L
     }
 }
+/** Same-source authorization must survive a concurrent account/media generation reset. */
+internal fun acceptUpdateSource(sourceCurrent: Boolean,authorization: Boolean,generationCurrent: Boolean): Boolean =
+    sourceCurrent && (authorization || generationCurrent)
+

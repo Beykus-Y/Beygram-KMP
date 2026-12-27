@@ -86,7 +86,12 @@ class NotificationAccountIsolationAndroidTest {
         assertTrue(storage(a).edit().putBoolean("authorized",true).putString("queued_replies",unknown)
             .putInt("handled_19",100).putString("reply_token","old").putString("intent_token","old").commit())
         try {
+            val beforeBinding = runtime.ownerBindingRevision.value
             runtime.attachController(first,5,a)
+            val aProof = requireNotNull(first.owner.value)
+            assertTrue(runtime.ownerBindingRevision.value > beforeBinding)
+            assertTrue(runtime.isActiveNotificationOwner(first,aProof,a))
+            assertFalse(runtime.isActiveNotificationOwner(first,aProof,b))
             val aReply = token(a,"reply_token")
             val aIntent = token(a,"intent_token")
             assertEquals(unknown,storage(a).getString("queued_replies",null))
@@ -99,6 +104,12 @@ class NotificationAccountIsolationAndroidTest {
             await { first.entered.isCompleted }
             val hold = requireNotNull(first.holdReply)
             runtime.attachController(second,6,b)
+            val bProof = requireNotNull(second.owner.value)
+            assertFalse(runtime.isActiveNotificationOwner(first,aProof,a))
+            assertTrue(runtime.isActiveNotificationOwner(second,bProof,b))
+            assertFalse(runtime.isActiveNotificationOwner(second,bProof,a))
+            assertFalse(runtime.isActiveNotificationOwner(Controller(502L,6L),bProof,b),
+                "A different controller with identical numeric proof cannot post")
             hold.complete(Unit)
             // The old binding's gate rejects before dispatch and its claimed
             // queue entry is restored, not sent to either controller.
@@ -129,9 +140,13 @@ class NotificationAccountIsolationAndroidTest {
 
             // A same numeric local account slot switched to another actual
             // GetMe identity invalidates both intent/reply bearer tokens.
+            val previousBindingRevision = runtime.ownerBindingRevision.value
             first.owner.value = NotificationOwner(503L,5,2)
+            assertFalse(runtime.isActiveNotificationOwner(first,aProof,a))
             runtime.render(NotificationsState(),NotificationPreferences(),NotificationPresentation(),true,
                 authEpoch=5,controller=first,accountId=a,expectedOwner=first.owner.value)
+            assertTrue(runtime.ownerBindingRevision.value > previousBindingRevision)
+            assertTrue(runtime.isActiveNotificationOwner(first,requireNotNull(first.owner.value),a))
             assertNotEquals(aReply,token(a,"reply_token"))
             assertNull(AndroidNotificationIntents.parseChatOpenTarget(context,openIntent(a,aIntent)))
             queue(a,aReply,"stale")
@@ -141,6 +156,7 @@ class NotificationAccountIsolationAndroidTest {
             assertEquals(listOf(42L to "fixture-pending",42L to "fixture-a",42L to "fixture-new"),first.replies)
 
             first.verified.value = false
+            assertFalse(runtime.isActiveNotificationOwner(first,requireNotNull(first.owner.value),a))
             queue(a,fresh,"held-must-not-send")
             assertNull(AndroidNotificationIntents.parseChatOpenTarget(context,openIntent(a,token(a,"intent_token"))))
             first.verified.value = true
