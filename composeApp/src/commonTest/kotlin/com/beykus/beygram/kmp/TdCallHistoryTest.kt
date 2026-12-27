@@ -21,6 +21,9 @@ internal fun callFixtureRow(
 private fun JsonObject.withTimer(seconds: Double) = JsonObject(this + ("auto_delete_in" to JsonPrimitive(seconds)))
 
 class TdCallHistoryTest {
+    // TDLib JSON omits default-valued fields: an absent offset is the
+    // first page, and an absent only_missed is false. Non-default cursors
+    // and the required limit are still checked against actual requests.
     private suspend fun open(gateway: TdGateway): CallHistorySession {
         gateway.callHistoryOwner.first { it != null }
         return assertNotNull(gateway.openCallHistory(gateway.callHistoryProbe.value))
@@ -78,9 +81,9 @@ class TdCallHistoryTest {
                     assertFalse(session.state.value.failed)
                     session.loadMore()
                     val searches = native.requestsOf("searchCallMessages")
-                    assertEquals(listOf("", "cursor-2"), searches.map { it.getValue("offset").jsonPrimitive.content })
+                    assertEquals(listOf("", "cursor-2"), searches.map { it["offset"]?.jsonPrimitive?.content ?: "" })
                     assertTrue(searches.all { it.getValue("limit").jsonPrimitive.int == 50 &&
-                        !it.getValue("only_missed").jsonPrimitive.boolean })
+                        !(it["only_missed"]?.jsonPrimitive?.boolean ?: false) })
                     val checkedIds = native.requestsOf("getMessage").map { it.getValue("message_id").jsonPrimitive.long }
                     assertFalse(5L in checkedIds || 4L in checkedIds || 3L in checkedIds)
                     for (type in listOf("createCall", "acceptCall", "discardCall", "openChat", "viewMessages",
@@ -127,7 +130,7 @@ class TdCallHistoryTest {
                     assertFalse(session.state.value.failed)
                     assertEquals(listOf(9L), session.state.value.rows.map { it.messageId })
                     assertEquals(listOf("", "next", "next"),
-                        native.requestsOf("searchCallMessages").map { it.getValue("offset").jsonPrimitive.content })
+                        native.requestsOf("searchCallMessages").map { it["offset"]?.jsonPrimitive?.content ?: "" })
                 } finally { session.close() }
             } finally { gateway.shutdown(); native.finish() }
         } }
@@ -236,7 +239,7 @@ class TdCallHistoryTest {
                     nextPage.await()
                     assertEquals(listOf(8L, 7L), session.state.value.rows.map { it.messageId })
                     assertEquals(listOf("", "more"), native.requestsOf("searchCallMessages")
-                        .map { it.getValue("offset").jsonPrimitive.content })
+                        .map { it["offset"]?.jsonPrimitive?.content ?: "" })
                     // Ready-to-Ready must hide even the same owner's stale
                     // snapshot while its fresh GetMe is held.
                     val probe = gateway.callHistoryProbe.value

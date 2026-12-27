@@ -57,6 +57,7 @@ import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
 import com.beykus.beygram.kmp.voicerecorder.rememberVoiceRecorderBinding
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -72,12 +73,16 @@ fun App(
     onOpenWindow: () -> Unit = {},
     onExitApplication: () -> Unit = {},
     onCheckUpdates: (() -> Unit)? = null,
+    persistedNotificationPreferences: StateFlow<NotificationPreferences>? = null,
+    onPersistNotificationPreferences: ((NotificationPreferences) -> Unit)? = null,
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
     val authEpochState = gateway.authEpoch?.collectAsState() ?: remember { mutableStateOf(0L) }
     val authEpoch = authEpochState.value
     var settingsOpen by remember(gateway, authEpoch) { mutableStateOf(false) }
-    var notificationPreferences by remember(gateway, authEpoch) { mutableStateOf(NotificationPreferences()) }
+    var localNotificationPreferences by remember(gateway, authEpoch) { mutableStateOf(NotificationPreferences()) }
+    val storedNotificationPreferences = persistedNotificationPreferences?.collectAsState()?.value
+    val notificationPreferences = storedNotificationPreferences ?: localNotificationPreferences
     var selfProfile by remember(gateway, authEpoch) { mutableStateOf<SelfProfile?>(null) }
     val drawerNavigation = remember(gateway, authEpoch) { DesktopDrawerNavigation() }
     var playerPanelOpenSignal by remember(gateway, authEpoch) { mutableIntStateOf(0) }
@@ -145,7 +150,10 @@ fun App(
                     WorkspaceSettingsDialog(
                         gateway = gateway,
                         notificationPreferences = notificationPreferences,
-                        onNotificationPreferencesChange = { notificationPreferences = it },
+                        onNotificationPreferencesChange = { value ->
+                            if (persistedNotificationPreferences != null) onPersistNotificationPreferences?.invoke(value)
+                            else localNotificationPreferences = value
+                        },
                         openAppearance = openAppearance,
                         onCheckUpdates = onCheckUpdates,
                         onDismiss = { settingsOpen = false },

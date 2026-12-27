@@ -11,7 +11,7 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class DesktopAccountManagerTest {
-    private fun active(manager: DesktopAccountManager) = assertIs<DesktopAccountState.Active>(manager.state.value)
+    private fun active(manager: SerialAccountManager) = assertIs<SerialAccountState.Active>(manager.state.value)
     private suspend fun login(gateway: TdGateway, id: Long) {
         loginEngineGatewayToReady(gateway)
         gateway.verifiedDocumentOwner.first { it == id }
@@ -25,7 +25,7 @@ class DesktopAccountManagerTest {
             Files.writeString(marker, "untouched")
             val native = EngineTdFixture()
             val storage = DesktopAccountRegistry(legacy)
-            val manager = DesktopAccountManager(storage, native)
+            val manager = SerialAccountManager(storage, native)
             var selected = LEGACY_ACCOUNT_ID
             try {
                 val first = active(manager)
@@ -70,7 +70,7 @@ class DesktopAccountManagerTest {
 
             // New process/native receiver: use the same registry, not a copied database.
             val nextNative = EngineTdFixture()
-            val restarted = DesktopAccountManager(DesktopAccountRegistry(legacy), nextNative)
+            val restarted = SerialAccountManager(DesktopAccountRegistry(legacy), nextNative)
             try {
                 assertEquals(selected, active(restarted).registry.active)
                 nextNative.selfUserId = 101L
@@ -87,7 +87,7 @@ class DesktopAccountManagerTest {
             val root = Files.createTempDirectory("kmp-account-retirement-gate")
             val legacy = Files.createDirectory(root.resolve("tdlib"))
             val native = EngineTdFixture()
-            val manager = DesktopAccountManager(DesktopAccountRegistry(legacy), native)
+            val manager = SerialAccountManager(DesktopAccountRegistry(legacy), native)
             try {
                 val first = active(manager)
                 login(first.gateway, 99L)
@@ -102,7 +102,7 @@ class DesktopAccountManagerTest {
                 native.deferClose = true
                 val switching = async { manager.add(first.gateway) }
                 native.awaitRequest("close")
-                assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertIs<SerialAccountState.Switching>(manager.state.value)
                 assertEquals(oldId, native.currentClientId)
                 val sent = native.requests.size
                 // Actual calls through the retained gateway while the native Close
@@ -155,13 +155,51 @@ class DesktopAccountManagerTest {
         }
     }
 
+    @Test fun finishingHostAndRapidReopenUseOneRawClosedLease() = runBlocking {
+        withTimeout(20_000) {
+            val root = Files.createTempDirectory("kmp-account-host-fence")
+            val native = EngineTdFixture()
+            val storage = DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib")))
+            val manager = SerialAccountManager(storage,native)
+            try {
+                val initial = active(manager)
+                login(initial.gateway,99L)
+                val oldId = native.currentClientId
+                native.deferClose = true
+                val pause = async { manager.pauseWhenUnhosted { true } }
+                native.awaitRequest("close")
+                assertIs<SerialAccountState.Switching>(manager.state.value)
+                val resume = async { manager.resumeWhenHosted { true } }
+                assertEquals(oldId,native.currentClientId)
+                assertFalse(resume.isCompleted)
+                while (native.deferredClose == null) delay(10)
+                native.deferClose = false
+                native.completeClose()
+                pause.await()
+                resume.await()
+                val fresh = active(manager)
+                assertNotSame(initial.gateway,fresh.gateway)
+                assertEquals(LEGACY_ACCOUNT_ID,fresh.registry.active)
+                assertEquals(LEGACY_ACCOUNT_ID,storage.load().active)
+                assertNotEquals(oldId,native.currentClientId)
+                assertEquals(1,native.requestsOf("close").size)
+                // A stale lifecycle callback cannot pause an already re-hosted client.
+                manager.pauseWhenUnhosted { false }
+                manager.add(fresh.gateway) { false }
+                assertEquals(listOf(LEGACY_ACCOUNT_ID),storage.load().slots)
+                assertSame(fresh.gateway,active(manager).gateway)
+                assertEquals(1,native.requestsOf("close").size)
+            } finally { manager.shutdown(); native.finish(); root.toFile().deleteRecursively() }
+        }
+    }
+
     @Test fun transportSynthesizedClosedCannotAuthorizeAnotherAccount() = runBlocking {
         withTimeout(15_000) {
             val root = Files.createTempDirectory("kmp-account-failed-close")
             val legacy = Files.createDirectory(root.resolve("tdlib"))
             val native = EngineTdFixture()
             val storage = DesktopAccountRegistry(legacy)
-            val manager = DesktopAccountManager(storage, native, closeTimeoutMs = 5_000)
+            val manager = SerialAccountManager(storage, native, closeTimeoutMs = 5_000)
             try {
                 val first = active(manager)
                 login(first.gateway, 99L)
@@ -169,10 +207,10 @@ class DesktopAccountManagerTest {
                 native.deferClose = true
                 val attempt = async { manager.add(first.gateway) }
                 native.awaitRequest("close")
-                assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertIs<SerialAccountState.Switching>(manager.state.value)
                 native.finish() // wrapper's failure path synthesizes AuthorizationStateClosed
                 attempt.await()
-                assertIs<DesktopAccountState.Blocked>(manager.state.value)
+                assertIs<SerialAccountState.Blocked>(manager.state.value)
                 assertEquals(id, native.currentClientId, "No new native client was created")
                 assertEquals(listOf(LEGACY_ACCOUNT_ID), storage.load().slots)
                 assertEquals(LEGACY_ACCOUNT_ID, storage.load().active)
@@ -186,7 +224,7 @@ class DesktopAccountManagerTest {
             val legacy = Files.createDirectory(root.resolve("tdlib"))
             val native = EngineTdFixture()
             val storage = DesktopAccountRegistry(legacy)
-            val manager = DesktopAccountManager(storage, native)
+            val manager = SerialAccountManager(storage, native)
             try {
                 val first = active(manager)
                 manager.add(first.gateway)
@@ -200,7 +238,7 @@ class DesktopAccountManagerTest {
                 native.deferLogOut = true
                 val removing = async { manager.remove(secondary.gateway) }
                 native.awaitRequest("logOut")
-                assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertIs<SerialAccountState.Switching>(manager.state.value)
                 assertNull(secondary.gateway.notificationOwner.value)
                 assertTrue(secondary.gateway.notificationSessionRetired.value,"Explicit logout retires the notification session")
                 assertFalse(secondary.gateway.notificationOwnerCurrent(owned))
@@ -213,7 +251,7 @@ class DesktopAccountManagerTest {
                 // Even genuine Closed alone cannot commit the removal without an
                 // acknowledgment for the exact dedicated native LogOut request.
                 native.emitAuth("authorizationStateClosed", id)
-                assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertIs<SerialAccountState.Switching>(manager.state.value)
                 assertTrue(secondary.registry.active in storage.load().slots)
                 while (native.deferredLogOut == null) delay(10)
                 native.completeLogOut(false)
@@ -229,7 +267,7 @@ class DesktopAccountManagerTest {
             val legacy = Files.createDirectory(root.resolve("tdlib"))
             val native = EngineTdFixture()
             val storage = DesktopAccountRegistry(legacy)
-            val manager = DesktopAccountManager(storage,native)
+            val manager = SerialAccountManager(storage,native)
             try {
                 // Establish an actual second slot and return to it later.
                 val initial = active(manager)
@@ -250,6 +288,9 @@ class DesktopAccountManagerTest {
                 draft.edit("fixture unsent")
                 // Even before the debounce/dispatch completes, switching must
                 // keep the exact old App/editor and native lease alive.
+                manager.pauseWhenUnhosted { true }
+                assertSame(first.gateway,active(manager).gateway)
+                assertEquals(closeCount,native.requestsOf("close").size)
                 manager.switchTo(first.gateway,target)
                 assertSame(first.gateway,active(manager).gateway)
                 assertNotNull(active(manager).notice)
@@ -302,7 +343,7 @@ class DesktopAccountManagerTest {
             val root = Files.createTempDirectory("kmp-account-clear-fence")
             val legacy = Files.createDirectory(root.resolve("tdlib"))
             val native = EngineTdFixture()
-            val manager = DesktopAccountManager(DesktopAccountRegistry(legacy),native)
+            val manager = SerialAccountManager(DesktopAccountRegistry(legacy),native)
             try {
                 val first = active(manager)
                 login(first.gateway,99L)
@@ -350,7 +391,7 @@ class DesktopAccountManagerTest {
             val root = Files.createTempDirectory("kmp-account-draft-hold")
             val legacy = Files.createDirectory(root.resolve("tdlib"))
             val native = EngineTdFixture()
-            val manager = DesktopAccountManager(DesktopAccountRegistry(legacy),native)
+            val manager = SerialAccountManager(DesktopAccountRegistry(legacy),native)
             try {
                 val first = active(manager)
                 login(first.gateway,99L)
@@ -404,7 +445,7 @@ class DesktopAccountManagerTest {
         withTimeout(25_000L) {
             val root = Files.createTempDirectory("kmp-account-historical-draft")
             val native = EngineTdFixture()
-            val manager = DesktopAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),native)
+            val manager = SerialAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),native)
             try {
                 val first = active(manager)
                 login(first.gateway,99L)
@@ -464,7 +505,7 @@ class DesktopAccountManagerTest {
         withTimeout(25_000L) {
             val root = Files.createTempDirectory("kmp-account-historical-clear")
             val native = EngineTdFixture()
-            val manager = DesktopAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),native)
+            val manager = SerialAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),native)
             try {
                 val first = active(manager)
                 login(first.gateway,99L)

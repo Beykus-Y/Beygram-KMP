@@ -278,7 +278,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: default
-          script: bash .github/scripts/launch-android.sh && bash .github/scripts/test-android-appearance.sh && bash .github/scripts/test-android-workspace.sh && bash .github/scripts/test-android-settings.sh
+          script: bash .github/scripts/launch-android.sh && bash .github/scripts/test-android-appearance.sh && bash .github/scripts/test-android-workspace.sh && bash .github/scripts/test-android-settings.sh && bash .github/scripts/test-android-accounts.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: beygram-kmp-sandbox-debug-apk

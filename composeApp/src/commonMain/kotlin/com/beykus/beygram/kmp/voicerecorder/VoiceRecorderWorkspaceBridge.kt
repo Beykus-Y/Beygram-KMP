@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.beykus.beygram.kmp.accounts.GuardSerialAccountWork
 import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderActions
 import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderLabels
 import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderState
@@ -71,6 +72,8 @@ fun rememberVoiceRecorderBinding(
             errorText = msg
         },
     )
+
+    GuardSerialAccountWork(recorder) { recorder.active || sending || recordingChatId != null }
 
     fun begin() {
         if (!currentEnabled || currentGateway == null || currentChatId == 0L || sending) return
