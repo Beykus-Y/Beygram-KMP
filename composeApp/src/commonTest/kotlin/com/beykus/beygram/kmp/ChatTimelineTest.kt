@@ -135,4 +135,27 @@ class ChatTimelineTest {
         timeline.prepend(1,listOf(row(0)))
         assertEquals(HISTORY_WINDOW_LIMIT,timeline.rows.size)
     }
+    @Test fun oldestDayBoundaryIsProvenOnlyByNativeEmptyPageAndLostWhenHistoryClipsOrJumps() {
+        val capped = ChatTimeline()
+        capped.refresh((1L..HISTORY_WINDOW_LIMIT.toLong()).map { row(it) })
+        assertFalse(capped.oldestBoundaryKnown)
+        assertTrue(capped.prepend(1, HistoryPage(emptyList())))
+        assertTrue(capped.oldestBoundaryKnown)
+        capped.applyLiveMessage(row(HISTORY_WINDOW_LIMIT.toLong() + 1L))
+        assertFalse(capped.oldestBoundaryKnown)
+        capped.remove(listOf(HISTORY_WINDOW_LIMIT.toLong() + 1L))
+        assertFalse(capped.oldestBoundaryKnown)
+        assertEquals(2L, capped.olderAnchor(), "A clipped beginning is no longer authoritative after deletion")
+        val jumped = ChatTimeline()
+        jumped.refresh((1L..10L).map { row(it) })
+        assertTrue(jumped.prepend(1, HistoryPage(emptyList())))
+        assertTrue(jumped.oldestBoundaryKnown)
+        jumped.refresh((50L..60L).map { row(it) })
+        assertTrue(jumped.hasGap)
+        assertFalse(jumped.oldestBoundaryKnown)
+        assertEquals(50L, jumped.olderAnchor())
+        assertTrue(jumped.replaceWindow(HistoryPage(listOf(row(4), row(5))), 4))
+        assertFalse(jumped.oldestBoundaryKnown)
+    }
+
 }
