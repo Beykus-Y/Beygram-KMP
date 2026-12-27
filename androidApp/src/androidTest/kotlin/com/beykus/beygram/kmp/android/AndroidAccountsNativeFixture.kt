@@ -20,6 +20,7 @@ internal class AndroidAccountsNativeFixture(
     private val next = AtomicInteger()
     private val events = Channel<String>(Channel.UNLIMITED)
     val requests = CopyOnWriteArrayList<Pair<Int,JSONObject>>()
+    val globalHistoryResponses = CopyOnWriteArrayList<String>()
     private val startedClients = ConcurrentHashMap.newKeySet<Int>()
     private val loadedMainLists = ConcurrentHashMap.newKeySet<Int>()
     private val pathByClient = ConcurrentHashMap<Int,String>()
@@ -44,6 +45,11 @@ internal class AndroidAccountsNativeFixture(
         body.put("@client_id",client)
         if (request.has("@extra")) body.put("@extra",request.get("@extra"))
         check(events.trySend(body.toString()).isSuccess)
+        if (globalHistoryFixture && request.optString("@type") == "getChatHistory" && request.optLong("chat_id") == 43L) {
+            val rows = body.optJSONArray("messages")
+            val ids = if (rows == null) emptyList() else (0 until rows.length()).map { rows.optJSONObject(it)?.optLong("id") }
+            globalHistoryResponses += "type=${body.optString("@type")} count=${body.optInt("total_count")} ids=$ids extra=${body.has("@extra")}"
+        }
     }
 
     private fun emitAuth(client: Int,state: String) {

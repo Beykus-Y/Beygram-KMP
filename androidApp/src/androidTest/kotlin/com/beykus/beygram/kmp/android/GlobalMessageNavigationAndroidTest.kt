@@ -20,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /** Actual Android App and typed TdGateway, synthetic native JSON transport. */
 @RunWith(AndroidJUnit4::class)
@@ -34,6 +35,18 @@ class GlobalMessageNavigationAndroidTest {
         val native = AndroidAccountsNativeFixture().apply { globalHistoryFixture = true }
         val gateway = TdGateway(root.absolutePath, native, GhostModeController())
         var mounted by mutableStateOf(true)
+        val routeFailure = AtomicReference<String?>(null)
+        // Do not report messages/serialized native data, only exception type,
+        // known native error code and class/file/line from the synthetic stack.
+        fun failureTrace(error: Throwable): String =
+            generateSequence(error) { it.cause?.takeUnless { cause -> cause === it } }.take(4)
+                .joinToString("\ncaused by ") { cause ->
+                    val code = (cause as? io.xbot.tdlib.client.TdException)?.code
+                    cause.javaClass.name + (code?.let { " code=$it" } ?: "") + "\n" +
+                        cause.stackTrace.take(24).joinToString("\n") { frame ->
+                            "  ${frame.className}.${frame.methodName}(${frame.fileName}:${frame.lineNumber})"
+                        }
+                }
         val appearance = object : AppearanceStore {
             override fun read(): String = "1:Dark:Material"
             override fun write(record: String) {}
@@ -41,7 +54,8 @@ class GlobalMessageNavigationAndroidTest {
         fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         fun hasText(value: String) = onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
         try {
-            setContent { if (mounted) App(gateway, appearanceStore = appearance, enableNotifications = false) }
+            setContent { if (mounted) App(gateway, appearanceStore = appearance, enableNotifications = false,
+                onGlobalNavigationFailure = { stage, error -> routeFailure.set("stage=$stage\n" + failureTrace(error)) }) }
             runBlocking {
                 withTimeout(12_000) {
                     gateway.login.first { it == LoginStep.AppKeys }
@@ -117,7 +131,27 @@ class GlobalMessageNavigationAndroidTest {
                 "globalMessageNavigationError", "chatSearchLatest", "composerField").joinToString(", ") {
                 it + "=" + runCatching { exists(it) }.getOrDefault(false)
             }
-            val report = "Global navigation route: " + tags + "\n" + trace
+            val responses = native.globalHistoryResponses.toList().joinToString("\n")
+            val originalError = routeFailure.get()
+            // If the actual UI failed in its native read, independently probe
+            // that same read for diagnosis only. Never retry UI or turn this
+            // original failing test into a pass. No mutation or new account.
+            val nativeProbe = if (originalError?.startsWith("stage=read-window") == true) {
+                try {
+                    runBlocking { withTimeout(8_000) {
+                        val session = gateway.openGlobalMessageSearch(43L, gateway.chatSearchOwnerRevision.value)
+                        try {
+                            val window = session?.window(20L)
+                            "windowRows=" + window?.page?.rows?.map { it.id } + " current=" +
+                                (window != null && session?.isWindowCurrent(window) == true)
+                        } finally { session?.closeGlobalContext() }
+                    } }
+                } catch (probeError: Throwable) { failureTrace(probeError) }
+            } else "not needed"
+            val report = "Global navigation route: " + tags + "\n" + trace +
+                "\nFixture responses before diagnostic probe:\n" + responses +
+                "\nOriginal route failure:\n" + (originalError ?: "no exception observed") +
+                "\nDiagnostic-only native probe:\n" + nativeProbe
             runCatching { File(instrumentation.targetContext.filesDir, "global-message-android-diagnostic.txt").writeText(report) }
             runCatching {
                 waitForIdle()

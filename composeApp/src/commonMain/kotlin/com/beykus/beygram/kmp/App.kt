@@ -81,6 +81,8 @@ fun App(
     onCheckUpdates: (() -> Unit)? = null,
     persistedNotificationPreferences: StateFlow<NotificationPreferences>? = null,
     onPersistNotificationPreferences: ((NotificationPreferences) -> Unit)? = null,
+    // Optional in-process observer for synthetic integration tests. No logging or UI disclosure.
+    onGlobalNavigationFailure: ((String, Throwable) -> Unit)? = null,
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
     val authEpochState = gateway.authEpoch?.collectAsState() ?: remember { mutableStateOf(0L) }
@@ -188,6 +190,7 @@ fun App(
                         drawerNavigation = drawerNavigation,
                         playerPanelOpenSignal = playerPanelOpenSignal,
                         onOpenProfile = { playerPanelCloseSignal++ },
+                        onGlobalNavigationFailure = onGlobalNavigationFailure,
                     )
                 }
                 }
@@ -224,6 +227,7 @@ private fun TelegramSurface(
     drawerNavigation: DesktopDrawerNavigation? = null,
     playerPanelOpenSignal: Int = 0,
     onOpenProfile: () -> Unit = {},
+    onGlobalNavigationFailure: ((String, Throwable) -> Unit)? = null,
 ) {
     var nativeVersion by remember { mutableStateOf("") }
     val qrState by (gateway.qrLogin?.collectAsState() ?: remember { mutableStateOf<QrLoginState>(QrLoginState.None) })
@@ -899,9 +903,12 @@ private fun TelegramSurface(
                     scope.launch {
                         var candidateSession: com.beykus.beygram.kmp.search.ChatSearchSession? = null
                         var transferred = false
+                        var failureStage = "open-session"
                         try {
                             val nativeSession = search.openGlobalMessageSearch(chatId, sourceProbe).also { candidateSession = it }
+                            failureStage = "read-window"
                             val window = nativeSession?.window(messageId)
+                            failureStage = "validate-window"
                             currentCoroutineContext().ensureActive()
                             if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id ||
                                 compactVoiceBusy) return@launch
@@ -916,6 +923,7 @@ private fun TelegramSurface(
                                 ?: ChatRow(candidate.chat.id, candidate.chat.title)
                             val jump = GlobalHistoricalJump(previous, previousArchive, target, window, nativeSession, searchSession,
                                 ::ownerCurrent, ::sourceCurrent)
+                            failureStage = "dismiss-input"
                             workspaceFocus.clearFocus(force = true)
                             workspaceKeyboard?.hide()
                             if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id || compactVoiceBusy) return@launch
@@ -923,6 +931,7 @@ private fun TelegramSurface(
                             // admitted handoff and its target together. Do not
                             // expose an intermediate selected-chat state that
                             // can cancel the handoff or start live history.
+                            failureStage = "publish-handoff"
                             Snapshot.withMutableSnapshot {
                                 globalJump = jump
                                 globalReturn = null
@@ -937,7 +946,10 @@ private fun TelegramSurface(
                             }
                             transferred = true
                         } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) {
+                        catch (failure: Exception) {
+                            // Observer is opt-in and cannot change failure semantics. The app
+                            // never emits raw diagnostic content into the UI or production log.
+                            runCatching { onGlobalNavigationFailure?.invoke(failureStage, failure) }
                             if (globalOpening === token && sourceCurrent()) error = "Не удалось загрузить сообщение"
                         } finally {
                             if (!transferred) candidateSession?.closeGlobalContext()
