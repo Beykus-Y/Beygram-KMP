@@ -59,6 +59,26 @@ class ChatTimelineTest {
         assertNull(timeline.rows.firstOrNull { it.id==3L })
     }
 
+    @Test fun concealedEditNeverRevealsOldBodyWhileAwaitingAuthority() {
+        val timeline = ChatTimeline()
+        timeline.refresh(listOf(row(4, "formerly visible"), row(5)))
+        val token = assertNotNull(timeline.beginEdit(4, 10, concealPrevious = true))
+        val placeholder = timeline.rows.single { it.id == 4L }
+        assertEquals(CONCEALED_MESSAGE_TEXT, placeholder.body)
+        assertTrue(placeholder.hasConcealedText)
+        timeline.refresh(listOf(row(4, "formerly visible"), row(5)))
+        assertEquals(CONCEALED_MESSAGE_TEXT, timeline.rows.single { it.id == 4L }.body)
+        // No available placeholder after an empty authoritative window must not
+        // turn the pending edit into permission to reinsert a stale raw row.
+        timeline.refresh(emptyList())
+        timeline.refresh(listOf(row(4, "stale raw payload"), row(5)))
+        assertTrue(timeline.rows.none { it.id == 4L })
+        timeline.completeEdit(4, token, row(4, "••••", 10).copy(hasConcealedText = true))
+        assertEquals("••••", timeline.rows.single { it.id == 4L }.body)
+        timeline.refresh(listOf(row(4, "stale raw payload"), row(5)))
+        assertEquals("••••", timeline.rows.single { it.id == 4L }.body)
+    }
+
     @Test fun anEditOfARowNotYetLoadedInvalidatesInFlightOlderPayloadButKeepsCursor() {
         val timeline = ChatTimeline()
         timeline.refresh(listOf(row(4),row(5)))

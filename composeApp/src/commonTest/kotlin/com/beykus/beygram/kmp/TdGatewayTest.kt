@@ -242,7 +242,8 @@ class TdGatewayTest {
                 gateway.authenticate(LoginStep.Phone,"+10000000000")
                 assertEquals(emptyList(),gateway.chats())
                 gateway.open(42)
-                assertEquals(listOf(TextRow(7,"fixture",false)),gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
                 assertTrue(native.requests.none { it["@type"]?.jsonPrimitive?.content == "sendMessage" })
                 assertFailsWith<IllegalArgumentException> { gateway.send(42," ") }
                 val denied = assertFailsWith<io.xbot.tdlib.client.TdException> { gateway.send(42,"explicit tap") }
@@ -280,7 +281,8 @@ class TdGatewayTest {
                 gateway.verifiedDocumentOwner.first { it == 5L }
                 assertEquals(listOf(ChatRow(42,"Fixture chat")),gateway.chats())
                 gateway.open(42)
-                assertEquals(listOf(TextRow(7,"fixture",false)),gateway.history(42))
+                assertEquals(listOf(TextRow(7, "fixture", false,
+                    previewVersion = gateway.previewConcealment.value.version)), gateway.history(42))
                 fun sends() = fake.requests.filter { it["@type"]?.jsonPrimitive?.content == "sendMessage" }
                 assertTrue(sends().isEmpty())
                 val doc = LocalDocument("/fixture/chosen-video.mp4","chosen-video.mp4")
@@ -522,15 +524,18 @@ class TdGatewayTest {
                     it != null && it.owner == 5L && it.epoch == gateway.authEpoch.value
                 }
                 gateway.open(42)
+                // The snapshot carries the receipt revision captured before the native read.
+                // No concealed updates occur during this outbox-only scenario.
+                val previewVersion = gateway.previewConcealment.value.version
                 val observing = launch { gateway.observeHistory(42).collect { snapshots.send(it) } }
                 try {
-                    assertEquals(listOf(TextRow(7,"fixture",false)), nextSnapshot("initial load"),
+                    assertEquals(listOf(TextRow(7, "fixture", false, previewVersion = previewVersion)), nextSnapshot("initial load"),
                         "Initial history after authorization")
                     gateway.send(42,exactText)
-                    assertEquals(listOf(TextRow(21,exactText,true,TextStatus.Pending)),nextSnapshot("TDLib enqueue"),
+                    assertEquals(listOf(TextRow(21, exactText, true, TextStatus.Pending, previewVersion = previewVersion)), nextSnapshot("TDLib enqueue"),
                         "Pending message must retain the local id and exact text before server confirmation")
                     native.resolveQueuedSend(result)
-                    assertEquals(listOf(TextRow(finalId,exactText,true,result)),nextSnapshot("TDLib $result update"),
+                    assertEquals(listOf(TextRow(finalId, exactText, true, result, previewVersion = previewVersion)), nextSnapshot("TDLib $result update"),
                         "Terminal update must replace the local id/status with the exact server result")
                     assertEquals(1, native.requests.count { it["@type"]?.jsonPrimitive?.content == "sendMessage" },
                         "Refreshing after server confirmation must not resend")

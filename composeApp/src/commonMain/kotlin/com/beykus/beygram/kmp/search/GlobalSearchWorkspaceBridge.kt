@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp.search
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -11,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.beykus.beygram.kmp.ChatMediaKind
+import com.beykus.beygram.kmp.PreviewConcealmentSource
 import com.beykus.beygram.kmp.ui.search.GlobalSearchPane
 import com.beykus.beygram.kmp.ui.search.UiGlobalSearchActions
 import com.beykus.beygram.kmp.ui.search.UiGlobalSearchFilter
@@ -56,6 +58,7 @@ class GlobalSearchSessionState(initialQuery: String = "") {
     var publicFailed by mutableStateOf(false)
     var publicRetryVersion by mutableIntStateOf(0)
 
+    var messagePreviewVersion by mutableLongStateOf(0L)
     var messageHits by mutableStateOf<List<GlobalSearchMessageHit>>(emptyList())
     var messageChats by mutableStateOf<Map<Long, GlobalSearchChatItem>>(emptyMap())
     var messagesNextOffset by mutableStateOf("")
@@ -86,6 +89,7 @@ class GlobalSearchSessionState(initialQuery: String = "") {
         publicChats = emptyList()
         publicLoading = false
         publicFailed = false
+        messagePreviewVersion = 0L
         messageHits = emptyList()
         messageChats = emptyMap()
         messagesNextOffset = ""
@@ -114,6 +118,10 @@ fun GlobalSearchWorkspaceHost(
 ) {
     val scope = rememberCoroutineScope()
     val parsedQuery = remember(session.query) { parseGlobalSearchQuery(session.query) }
+    val previews = (gateway as? PreviewConcealmentSource)?.previewConcealment
+    val previewVersion = previews?.collectAsState()?.value?.version ?: 0L
+    fun previewsCurrent(version: Long) = (previews?.value?.version ?: 0L) == version
+    val previewsVisible = session.messagePreviewVersion == previewVersion
 
     // Debounced local+server chat search
     LaunchedEffect(session.query, session.generation, session.chatsRetryVersion) {
@@ -176,11 +184,18 @@ fun GlobalSearchWorkspaceHost(
     }
 
     // Debounced global message search
-    LaunchedEffect(session.query, session.filter, session.generation, session.messagesRetryVersion) {
+    LaunchedEffect(session.query, session.filter, session.generation, session.messagesRetryVersion, previewVersion) {
+        if (!previewsCurrent(previewVersion)) return@LaunchedEffect
         session.messagesMoreJob?.cancel()
         session.messagesLoadingMore = false
         session.messagesMoreFailed = false
         session.messagesFailed = false
+        if (session.messagePreviewVersion != previewVersion) {
+            session.messageHits = emptyList()
+            session.messageChats = emptyMap()
+            session.messagesNextOffset = ""
+            session.messagePreviewVersion = previewVersion
+        }
         val reqQuery = session.query
         val reqFilter = session.filter
         val reqGen = session.generation
@@ -193,7 +208,7 @@ fun GlobalSearchWorkspaceHost(
         }
         val isCurrent = {
             !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
-                session.filter == reqFilter
+                session.filter == reqFilter && previewsCurrent(previewVersion)
         }
         session.messagesLoading = true
         try {
@@ -243,7 +258,7 @@ fun GlobalSearchWorkspaceHost(
             loading = session.publicLoading,
             failed = session.publicFailed,
         ),
-        messages = session.messageHits.map { hit ->
+        messages = session.messageHits.takeIf { previewsVisible }.orEmpty().map { hit ->
             val chat = session.messageChats[hit.chatId]
             UiSearchMessageResult(
                 chatId = hit.chatId,
@@ -257,11 +272,11 @@ fun GlobalSearchWorkspaceHost(
             )
         },
         messagesStatus = UiSearchSourceStatus(
-            loading = session.messagesLoading,
-            failed = session.messagesFailed,
-            hasMore = session.messagesNextOffset.isNotEmpty(),
-            loadingMore = session.messagesLoadingMore,
-            moreFailed = session.messagesMoreFailed,
+            loading = session.messagesLoading || (!previewsVisible && session.query.isNotBlank()),
+            failed = previewsVisible && session.messagesFailed,
+            hasMore = previewsVisible && session.messagesNextOffset.isNotEmpty(),
+            loadingMore = previewsVisible && session.messagesLoadingMore,
+            moreFailed = previewsVisible && session.messagesMoreFailed,
         ),
     )
 
@@ -282,7 +297,10 @@ fun GlobalSearchWorkspaceHost(
             val match = session.publicChats.firstOrNull { it.id == ui.id }
             if (match != null) onOpenPublicChat(match)
         },
-        onOpenMessage = onOpenMessage,
+        onOpenMessage = { chatId, messageId ->
+            if (previewsCurrent(session.messagePreviewVersion) && session.messageHits.any { it.chatId == chatId && it.messageId == messageId })
+                onOpenMessage(chatId, messageId)
+        },
         onLoadMoreChats = {
             if (!session.chatsLoadingMore && session.chatsHasMore) {
                 val reqQuery = session.query
@@ -316,7 +334,8 @@ fun GlobalSearchWorkspaceHost(
             }
         },
         onLoadMoreMessages = {
-            if (!session.messagesLoadingMore && session.messagesNextOffset.isNotEmpty()) {
+            if (previewsCurrent(session.messagePreviewVersion) && !session.messagesLoadingMore && session.messagesNextOffset.isNotEmpty()) {
+                val reqPreview = session.messagePreviewVersion
                 val reqQuery = session.query
                 val reqFilter = session.filter
                 val reqGen = session.generation
@@ -329,7 +348,7 @@ fun GlobalSearchWorkspaceHost(
                         gateway.searchGlobalMessages(reqQuery, reqOffset, reqFilter, SEARCH_PAGE_SIZE)
                             .onSuccess { page ->
                                 val same = !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
-                                    session.filter == reqFilter
+                                    session.filter == reqFilter && previewsCurrent(reqPreview)
                                 if (same) {
                                     session.messageHits = appendDistinctBy(session.messageHits, page.messages) { it.chatId to it.messageId }
                                     session.messageChats = session.messageChats + page.chats
@@ -337,12 +356,14 @@ fun GlobalSearchWorkspaceHost(
                                 }
                             }
                             .onFailure {
-                                if (!isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation)) {
+                                if (previewsCurrent(reqPreview) &&
+                                    !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation)) {
                                     session.messagesMoreFailed = true
                                 }
                             }
                     } finally {
-                        if (!isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation)) {
+                        if (previewsCurrent(reqPreview) &&
+                            !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation)) {
                             session.messagesLoadingMore = false
                         }
                     }
@@ -356,10 +377,11 @@ fun GlobalSearchWorkspaceHost(
             val raw = session.query
             val submitted = raw.trim()
             if (submitted.isNotBlank()) {
+                val reqPreview = previews?.value?.version ?: 0L
                 scope.launch {
                     val parsed = parseGlobalSearchQuery(raw)
                     val reqGen = session.generation
-                    fun stillCurrent() = session.query.trim() == submitted && session.generation == reqGen
+                    fun stillCurrent() = session.query.trim() == submitted && session.generation == reqGen && previewsCurrent(reqPreview)
                     if (!stillCurrent()) return@launch
                     val cached = if (parsed.publicText.isNotBlank()) recentChats.firstOrNull {
                         it.title.contains(parsed.publicText, ignoreCase = true)
@@ -378,6 +400,7 @@ fun GlobalSearchWorkspaceHost(
                     if (messagePage != null) {
                         val firstMessage = messagePage.messages.firstOrNull()
                         if (firstMessage != null) {
+                            session.messagePreviewVersion = reqPreview
                             session.messageHits = messagePage.messages
                             session.messageChats = messagePage.chats
                             session.messagesNextOffset = messagePage.nextOffset
