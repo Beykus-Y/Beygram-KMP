@@ -1,16 +1,27 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.music.PlaybackRepeatMode
 import com.beykus.beygram.kmp.ui.BeyGramTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -30,6 +41,46 @@ class MusicPlayerUiTest {
         override fun clear() { playing = false }
         override suspend fun seekTo(positionMs: Long) = true
         override fun setVolume(volume: Float) {}
+    }
+
+    @Test fun realRemoteArtworkStateNeverDrawsOldTrackWhileNewCoverLoads() = runDesktopComposeUiTest(160, 160) {
+        fun picture(argb: Int): ImageBitmap = runBlocking {
+            val source = BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB)
+            for (y in 0 until 8) for (x in 0 until 8) source.setRGB(x, y, argb)
+            val bytes = ByteArrayOutputStream().also { check(ImageIO.write(source, "png", it)) }.toByteArray()
+            checkNotNull(decodeChatMedia(bytes))
+        }
+        val red = 0xffc83322.toInt()
+        val green = 0xff227733.toInt()
+        val first = picture(red)
+        val second = picture(green)
+        val pending = CompletableDeferred<ImageBitmap?>()
+        var url by mutableStateOf<String?>("https://fixture.invalid/a.png")
+        setContent {
+            val image = rememberArtworkForRequest(url) {
+                if (it.endsWith("/a.png")) first else pending.await()
+            }
+            if (image == null) Box(Modifier.size(80.dp).testTag("fixtureArtworkFallback"))
+            else Image(image, contentDescription = null, modifier = Modifier.size(80.dp).testTag("fixtureArtwork"))
+        }
+        fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun assertCenter(expected: Int) {
+            val frame = onNodeWithTag("fixtureArtwork", useUnmergedTree = true).assertIsDisplayed().captureToImage()
+            val pixels = IntArray(frame.width * frame.height)
+            frame.readPixels(pixels)
+            assertEquals(expected, pixels[(frame.height / 2) * frame.width + frame.width / 2])
+        }
+        waitUntil(timeoutMillis = 5_000) { exists("fixtureArtwork") }
+        assertCenter(red)
+        runOnIdle { url = "https://fixture.invalid/b.png" }
+        waitUntil(timeoutMillis = 5_000) { exists("fixtureArtworkFallback") }
+        onNodeWithTag("fixtureArtwork", useUnmergedTree = true).assertDoesNotExist()
+        runOnIdle { pending.complete(second) }
+        waitUntil(timeoutMillis = 5_000) { exists("fixtureArtwork") }
+        assertCenter(green)
+        runOnIdle { url = null }
+        onNodeWithTag("fixtureArtworkFallback", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag("fixtureArtwork", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun miniPlayerExpandsToFullPlayerWithQueueSeekVolumeLikeAndModes() = runDesktopComposeUiTest(390, 844) {

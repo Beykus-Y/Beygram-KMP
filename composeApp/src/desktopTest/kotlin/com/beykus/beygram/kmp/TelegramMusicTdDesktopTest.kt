@@ -9,12 +9,13 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.*
 
 class TelegramMusicTdDesktopTest {
-    private fun audioMessage(id: Long, chat: Long, file: Int, size: Int, path: String = "") =
+    private fun audioMessage(id: Long, chat: Long, file: Int, size: Int, path: String = "",
+                             fileName: String = "tone.wav", mimeType: String = "audio/wav") =
         tdMessageBase(id,chat,buildJsonObject {
             put("@type","messageAudio")
             put("audio",buildJsonObject {
                 put("@type","audio"); put("duration",4); put("title","Synthetic tone")
-                put("performer","Fixture"); put("file_name","tone.wav"); put("mime_type","audio/wav")
+                put("performer","Fixture"); put("file_name",fileName); put("mime_type",mimeType)
                 put("audio",tdFileJson(file,size,downloaded=if(path.isEmpty()) 0 else size,
                     complete=path.isNotEmpty(), path=path))
             })
@@ -81,6 +82,55 @@ class TelegramMusicTdDesktopTest {
         } finally {
             session.stop()
             deck.shutdown()
+            withTimeout(4_000) { gateway.shutdown() }
+            fixture.finish()
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun exactPreparedNativeGrantSuppliesArtworkWithoutExtraFileRequests() = runBlocking {
+        val root = Files.createTempDirectory("telegram-music-artwork")
+        val fixture = EngineTdFixture()
+        // Synthetic ID3-only file: the native request/permission path is real;
+        // the deck accepts it as a fixture, not evidence of audible MP3 decoding.
+        val bytes = embeddedId3Fixture(syntheticArtworkPng())
+        val path = Files.write(root.resolve("tag.mp3"),bytes).toString()
+        val gateway = TdGateway(root.toString(),fixture)
+        val deck = ArtworkFixtureDeck()
+        val session = MusicSession(deck,this)
+        try {
+            withTimeout(12_000) {
+                loginEngineGatewayToReady(gateway)
+                val source = gateway.telegramMusicGateway
+                source.owner.first { it == 99L }
+                fixture.emitConnectionState("connectionStateReady")
+                source.connected.first { it }
+                fixture.chatHistories[42] = mutableListOf(audioMessage(8,42,27,bytes.size,path,"tag.mp3","audio/mpeg"))
+                fixture.emitCompleteFile(27,path,bytes.size)
+                val beforeFiles = fixture.requestsOf("getFile").size
+                val beforeDownloads = fixture.requestsOf("downloadFile").size
+                val origin = TelegramMusicOrigin(99,42,8)
+                val track = assertNotNull(source.resolve(origin))
+                assertEquals(beforeFiles,fixture.requestsOf("getFile").size)
+                assertEquals(beforeDownloads,fixture.requestsOf("downloadFile").size)
+                assertNull(session.embeddedArtwork)
+                session.playQueue(listOf(track.queueTrack()))
+                while (session.embeddedArtwork == null && session.error.isEmpty()) delay(10)
+                assertEquals("",session.error)
+                assertSyntheticCover(assertNotNull(session.embeddedArtwork))
+                assertEquals(1,deck.loads)
+                assertEquals(beforeFiles + 1,fixture.requestsOf("getFile").size)
+                assertEquals(beforeDownloads,fixture.requestsOf("downloadFile").size)
+                fixture.emitChatHasProtectedContent(42,true)
+                while (track.allowed()) delay(10)
+                assertNull(session.embeddedArtwork)
+                assertFalse(session.enforceTelegramMusicAuthority())
+                assertFalse(deck.playing)
+                assertNull(track.prepare())
+                assertEquals(beforeFiles + 1,fixture.requestsOf("getFile").size)
+            }
+        } finally {
+            session.stop()
             withTimeout(4_000) { gateway.shutdown() }
             fixture.finish()
             root.toFile().deleteRecursively()

@@ -7,7 +7,7 @@ import kotlin.math.*
 /** Common runtime playback contract. Positions are sampled from the real backend, never a UI clock. */
 internal sealed interface MusicMedia {
     data object Demo : MusicMedia
-    class Local(val ref: String) : MusicMedia
+    class Local(val ref: String, val artworkSource: LocalTrackArtworkSource? = null) : MusicMedia
     class Stream(
         val url: String,
         val hls: Boolean,
