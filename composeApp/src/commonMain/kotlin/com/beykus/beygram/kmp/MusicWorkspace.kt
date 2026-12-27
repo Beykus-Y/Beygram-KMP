@@ -944,6 +944,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     onPlayerPanelOpened: (() -> Unit)? = null,
     playerPanelCloseSignal: Int = 0,
     telegramMusic: TelegramMusicGateway? = null,
+    onOpenCalls: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
@@ -960,7 +961,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         ),
     ) {
         Surface(color=c.background, contentColor=c.onBackground) {
-            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,content)
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,onOpenCalls,content)
         }
     }
 }
@@ -974,6 +975,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     onPlayerPanelOpened: (() -> Unit)?,
     playerPanelCloseSignal: Int,
     telegramMusic: TelegramMusicGateway?,
+    onOpenCalls: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -1082,7 +1084,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             )
         }
     }
-    val compactListNavigation: @Composable (Boolean, Boolean, () -> Unit) -> Unit = { contactsAvailable, contactsSelected, onChats ->
+    val compactListNavigation: @Composable (Boolean, Boolean, Boolean, Boolean, () -> Unit) -> Unit = { contactsAvailable, contactsSelected, callsAvailable, callsSelected, onChats ->
         val colors = workspaceColors()
         val g = workspaceGeometry()
         val capsule = RoundedCornerShape(if (g.glass) 24.dp else if (g.tonal) 20.dp else 0.dp)
@@ -1097,13 +1099,20 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 .padding(horizontal = 4.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            CompactNavDestination("Чаты", DesktopGlyph.Chat, !contactsSelected, "compactChatsTab", onChats, Modifier.weight(1f))
-            CompactNavDestination("Музыка", DesktopGlyph.Music, false, "musicNavButton", { showMusic(true) }, Modifier.weight(1f))
+            CompactNavDestination("Чаты", DesktopGlyph.Chat, !contactsSelected && !callsSelected, "compactChatsTab", onChats, Modifier.weight(1f))
+            if (callsAvailable && onOpenCalls != null) {
+                CompactNavDestination("Звонки", DesktopGlyph.Phone, callsSelected, "callsNavButton", onOpenCalls, Modifier.weight(1f))
+            } else {
+                CompactNavDestination("Музыка", DesktopGlyph.Music, false, "musicNavButton", { showMusic(true) }, Modifier.weight(1f))
+            }
             if (contactsAvailable && onOpenContacts != null) {
                 CompactNavDestination("Контакты", DesktopGlyph.Users, contactsSelected, "contactsNavButton", onOpenContacts, Modifier.weight(1f))
             }
             if (openSettings != null) {
                 CompactNavDestination("Настройки", DesktopGlyph.Settings, false, "settingsNavButton", openSettings, Modifier.weight(1f))
+            }
+            if (callsAvailable && onOpenCalls != null) {
+                CompactNavDestination("Музыка", DesktopGlyph.Music, false, "musicNavButton", { showMusic(true) }, Modifier.weight(1f))
             }
         }
     }
@@ -1207,6 +1216,9 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             onContacts = {
                 drawerOpen = false
                 onOpenContacts?.invoke()
+            },
+            onCalls = onOpenCalls?.let { open ->
+                { drawerOpen = false; open() }
             },
             onMusic = {
                 drawerOpen = false
