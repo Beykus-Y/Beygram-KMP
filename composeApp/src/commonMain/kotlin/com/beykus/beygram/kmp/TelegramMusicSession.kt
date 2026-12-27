@@ -309,7 +309,7 @@ internal fun rememberTelegramMusicActions(
     }
 
     val captured = identity ?: return null
-    fun select(origin: TelegramMusicOrigin, fileId: Int, valid: () -> Boolean, completed: (TelegramMusicLibraryPlayResult) -> Unit) {
+    fun select(origin: TelegramMusicOrigin, fileId: Int, valid: () -> Boolean, onFreshDenial: () -> Unit = {}, completed: (TelegramMusicLibraryPlayResult) -> Unit) {
         if (!valid()) { completed(TelegramMusicLibraryPlayResult.Unavailable); return }
         val ticket = intent.updateAndGet { it+1 }
         val generation = session.playbackGeneration
@@ -319,8 +319,10 @@ internal fun rememberTelegramMusicActions(
                 try { gateway.inspect(origin,captured) }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
-            if (result == TelegramMusicLookup.Denied && gateway.currentIdentity() == captured)
+            if (result == TelegramMusicLookup.Denied && gateway.currentIdentity() == captured) {
+                onFreshDenial()
                 store?.clearDenied(TelegramMusicDenial(captured,origin.chat,origin.message)) { gateway.currentIdentity() == captured }
+            }
             if (!valid() || ticket != intent.value || session.playbackGeneration != generation) {
                 completed(TelegramMusicLibraryPlayResult.Unavailable)
                 return@launch
@@ -336,13 +338,13 @@ internal fun rememberTelegramMusicActions(
         playChat = { ref ->
             val message = ref.message
             if (gateway.validClick(captured,ref) && ref.kind == UiMediaKind.Audio && ref.allowed && message != null && message > 0L)
-                select(TelegramMusicOrigin(captured.owner,ref.chat,message),ref.file,{ gateway.validClick(captured,ref) },{})
+                select(TelegramMusicOrigin(captured.owner,ref.chat,message),ref.file,{ gateway.validClick(captured,ref) },completed = {})
         },
         playLibrary = { source,row,wanted,completed ->
             select(row.origin,row.metadata.fileId,{
                 source.identity == captured && row.origin.owner == captured.owner && gateway.currentIdentity() == captured &&
                     gateway.connectedNow() && source.validRow(row) && wanted()
-            },completed)
+            },onFreshDenial = source::close, completed = completed)
         },
     )
 }

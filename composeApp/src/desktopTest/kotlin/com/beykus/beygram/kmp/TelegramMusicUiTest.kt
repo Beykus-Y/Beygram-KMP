@@ -96,6 +96,7 @@ class TelegramMusicUiTest {
         val ownerState = MutableStateFlow<TelegramMusicIdentity?>(token)
         val opened = mutableListOf<String>()
         val origin = TelegramMusicOrigin(99,42,8)
+        var denySelection = true
         var resolves = 0
         var prepares = 0
         var resumes = 0
@@ -118,7 +119,7 @@ class TelegramMusicUiTest {
             }
             override suspend fun inspect(origin: TelegramMusicOrigin,identity: TelegramMusicIdentity): TelegramMusicLookup {
                 resolves++
-                if (identity != token || ownerState.value != token) return TelegramMusicLookup.Denied
+                if (denySelection || identity != token || ownerState.value != token) return TelegramMusicLookup.Denied
                 return TelegramMusicLookup.Found(TelegramMusicTrack(origin,27,"Synthetic library tone","Fixture",4000L,
                     { ownerState.value == token },{ prepares++; MusicMedia.Local("synthetic-fixture.wav") }))
             }
@@ -156,8 +157,13 @@ class TelegramMusicUiTest {
         onNodeWithText("Synthetic library tone").assertIsDisplayed()
         runOnIdle { assertEquals(listOf("tone"),opened); assertEquals(0,resolves); assertEquals(0,prepares) }
         onNodeWithTag("telegramMusicRow-0").performClick()
+        waitUntil(timeoutMillis=6_000) { resolves == 1 && onAllNodesWithTag("telegramMusicRow-0").fetchSemanticsNodes().isEmpty() }
+        runOnIdle { assertEquals(0,prepares); assertEquals(0,resumes); denySelection = false }
+        onNodeWithTag("telegramMusicSearch").performClick()
+        waitUntil(timeoutMillis=6_000) { onAllNodesWithTag("telegramMusicRow-0").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithTag("telegramMusicRow-0").performClick()
         waitUntil(timeoutMillis=6_000) { resumes == 1 }
-        runOnIdle { assertEquals(1,resolves); assertEquals(1,prepares); ownerState.value = null }
+        runOnIdle { assertEquals(2,resolves); assertEquals(1,prepares); ownerState.value = null }
         waitUntil(timeoutMillis=6_000) { !deck.snapshot().playing }
         onNodeWithText("Synthetic library tone").assertDoesNotExist()
     }

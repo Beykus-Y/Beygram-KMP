@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -38,7 +39,7 @@ internal data class TelegramMusicLibraryRawPage(val origins: List<TelegramMusicO
 
 internal sealed interface TelegramMusicLibraryValidation {
     data class Found(val metadata: TelegramMusicLibraryMetadata) : TelegramMusicLibraryValidation
-    data object Denied : TelegramMusicLibraryValidation
+    data class Denied(val chatWide: Boolean = false) : TelegramMusicLibraryValidation
     data object Unavailable : TelegramMusicLibraryValidation
 }
 
@@ -74,6 +75,7 @@ internal class OwnedTelegramMusicLibrarySearch(
 ) : TelegramMusicLibrarySearch {
     private val closed = MutableStateFlow(false)
     private val issued = MutableStateFlow<Set<TelegramMusicLibraryRow>>(emptySet())
+    private val denied = MutableStateFlow<Set<TelegramMusicDenial>>(emptySet())
     private val pageLock = Mutex()
     private val seenOrigins = mutableSetOf<TelegramMusicOrigin>()
     private val seenOffsets = mutableSetOf<String>()
@@ -81,11 +83,13 @@ internal class OwnedTelegramMusicLibrarySearch(
     private var pages = 0
     private var finished = false
 
-    override val validity: Flow<Boolean> = combine(ownerValidity, closed) { valid, stopped ->
-        valid && !stopped && ownerCurrent()
+    override val validity: Flow<Boolean> = combine(ownerValidity, closed, denied, issued) { valid, stopped, _, _ ->
+        valid && !stopped && isCurrent()
     }.distinctUntilChanged()
 
-    override fun isCurrent(): Boolean = !closed.value && ownerCurrent()
+    private fun deniedOrigin(origin: TelegramMusicOrigin): Boolean = denied.value.any { it.matches(origin) }
+
+    override fun isCurrent(): Boolean = !closed.value && ownerCurrent() && issued.value.none { deniedOrigin(it.origin) }
 
     override fun validRow(row: TelegramMusicLibraryRow): Boolean =
         isCurrent() && row.origin.owner == identity.owner && row in issued.value
@@ -112,7 +116,11 @@ internal class OwnedTelegramMusicLibrarySearch(
                     origins.map { origin ->
                         async { limit.withPermit {
                             if (!isCurrent()) TelegramMusicLibraryValidation.Unavailable
-                            else validate(origin, ::isCurrent)
+                            else validate(origin, ::isCurrent).also { result ->
+                                if (result is TelegramMusicLibraryValidation.Denied) {
+                                    denied.update { it + TelegramMusicDenial(identity,origin.chat,if (result.chatWide) null else origin.message) }
+                                }
+                            }
                         } }
                     }.awaitAll()
                 }
@@ -120,6 +128,7 @@ internal class OwnedTelegramMusicLibrarySearch(
                     return@withTimeoutOrNull null
                 }
                 val rows = origins.zip(results).mapNotNull { (origin, result) ->
+                    if (deniedOrigin(origin)) return@mapNotNull null
                     val metadata = (result as? TelegramMusicLibraryValidation.Found)?.metadata
                         ?.takeIf { it.fileId > 0 && it.title.isNotBlank() } ?: return@mapNotNull null
                     TelegramMusicLibraryRow(origin, metadata)
@@ -131,7 +140,10 @@ internal class OwnedTelegramMusicLibrarySearch(
         } catch (_: Exception) {
             null
         }
-        if (!isCurrent()) return@withLock TelegramMusicLibraryResult.Invalidated
+        if (!isCurrent()) {
+            close()
+            return@withLock TelegramMusicLibraryResult.Invalidated
+        }
         if (checked == null) return@withLock TelegramMusicLibraryResult.Unavailable
 
         // Bounded in-memory search, no files or persisted result history.

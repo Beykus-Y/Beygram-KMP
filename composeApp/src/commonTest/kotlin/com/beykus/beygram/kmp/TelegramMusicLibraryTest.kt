@@ -25,7 +25,7 @@ class TelegramMusicLibraryTest {
             validate = { o,_ ->
                 validated += o
                 when {
-                    o.message == 2L -> TelegramMusicLibraryValidation.Denied
+                    o.message == 2L -> TelegramMusicLibraryValidation.Denied()
                     o.message == 4L && fail -> TelegramMusicLibraryValidation.Unavailable
                     else -> TelegramMusicLibraryValidation.Found(meta(o.message.toInt()))
                 }
