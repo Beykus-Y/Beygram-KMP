@@ -23,12 +23,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.beykus.beygram.kmp.ui.UiMediaRef
 import com.beykus.beygram.kmp.ui.UiMediaState
 import com.beykus.beygram.kmp.ui.LocalChatMediaLoader
 import com.beykus.beygram.kmp.ui.workspacePalette
+import com.beykus.beygram.kmp.ui.LocalCompactReplyChrome
+import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.flow.collect
 
 val DefaultQuickReactions: List<String> = listOf("👍", "❤️", "🔥", "😂", "😮", "😢", "🙏")
@@ -208,11 +211,15 @@ fun MessageReplyEditBar(
 ) {
     if (preview == null) return
     val p = workspacePalette.current
+    val compact = LocalCompactReplyChrome.current
+    val geometry = workspaceGeometry()
+    val radius = if (!compact) 14.dp else if (geometry.classic) 4.dp else if (geometry.glass) 14.dp else 12.dp
     Row(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = if (compact) 14.dp else 8.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(radius))
+            .then(if (compact) Modifier.testTag("compactReplyPreview") else Modifier)
             .background(p.soft)
             .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -229,7 +236,7 @@ fun MessageReplyEditBar(
             Text(
                 if (preview.isEdit) "Редактирование" else preview.title.ifBlank { "Ответ" },
                 color = p.accentInk,
-                style = MaterialTheme.typography.labelLarge,
+                style = if (compact) MaterialTheme.typography.labelLarge.copy(fontSize=14.sp) else MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -237,12 +244,12 @@ fun MessageReplyEditBar(
             Text(
                 preview.text,
                 color = p.muted,
-                style = MaterialTheme.typography.bodySmall,
+                style = if (compact) MaterialTheme.typography.bodySmall.copy(fontSize=13.sp) else MaterialTheme.typography.bodySmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = onCancel) { Text("Отмена", color = p.accent) }
+        TextButton(onClick = onCancel, modifier = if (compact) Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp) else Modifier) { Text("Отмена", color = p.accent) }
     }
 }
 

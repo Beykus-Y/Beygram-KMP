@@ -190,7 +190,15 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           BEYGRAM_CONTACTS_DIAGNOSTICS: ${{ github.event_name == 'pull_request' && github.head_ref == 'feat/parity-contacts' && '1' || '0' }}
+          BEYGRAM_COMPACT_THREAD_EVIDENCE_DIR: ${{ github.workspace }}/design-ui/build/reports/workspace-frames
         run: xvfb-run -a bash gradlew --no-build-cache --console=plain -I scripts/m37/desktop-parity-diagnostics.gradle :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --rerun --stacktrace
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: compact-thread-parity-linux
+          path: design-ui/build/reports/workspace-frames/compact-thread-*.png
+          if-no-files-found: error
+          retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
