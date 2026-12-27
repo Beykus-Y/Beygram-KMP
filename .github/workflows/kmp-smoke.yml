@@ -96,12 +96,22 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: own-profile-proof-windows
+          path: |
+            composeApp/build/reports/chat-media-frames/own-profile-native.png
+            composeApp/build/reports/chat-media-frames/own-profile-name-editor.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: synthetic-regression-xml-windows
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.ChatWorkspaceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.OwnProfileNameDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkDesktopTest.xml
@@ -251,12 +261,22 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: own-profile-proof-linux
+          path: |
+            composeApp/build/reports/chat-media-frames/own-profile-native.png
+            composeApp/build/reports/chat-media-frames/own-profile-name-editor.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: synthetic-regression-xml-linux
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.ChatWorkspaceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.OwnProfileNameDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkDesktopTest.xml
@@ -374,6 +394,13 @@ jobs:
         with:
           name: settings-proof-android
           path: build/settings-proof-android/*.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: own-profile-proof-android
+          path: build/own-profile-proof-android/*.png
           if-no-files-found: warn
           retention-days: 5
   android-api34-appearance:

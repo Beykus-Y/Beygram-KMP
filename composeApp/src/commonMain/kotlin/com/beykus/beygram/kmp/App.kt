@@ -8,6 +8,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +43,7 @@ import com.beykus.beygram.kmp.pinned.PinnedMessagesHost
 import com.beykus.beygram.kmp.replies.TimelineReplyGateway
 import com.beykus.beygram.kmp.replies.rememberTimelineReplySlot
 import com.beykus.beygram.kmp.proxy.ProxyAuthControl
+import com.beykus.beygram.kmp.profiles.SelfProfileEditIdentity
 import com.beykus.beygram.kmp.search.ChatSearchGateway
 import com.beykus.beygram.kmp.search.ChatSearchHost
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
@@ -85,17 +88,34 @@ fun App(
     var localNotificationPreferences by remember(gateway, authEpoch) { mutableStateOf(NotificationPreferences()) }
     val storedNotificationPreferences = persistedNotificationPreferences?.collectAsState()?.value
     val notificationPreferences = storedNotificationPreferences ?: localNotificationPreferences
-    var selfProfile by remember(gateway, authEpoch) { mutableStateOf<SelfProfile?>(null) }
+    val profileGateway = gateway as? TdGateway
+    val profileOwner = profileGateway?.verifiedDocumentOwner?.collectAsState()?.value
+    val profileProbe = profileGateway?.replyProbe?.collectAsState()?.value
+    val ownIdentity = if (login==LoginStep.Ready && profileOwner!=null && profileOwner>0L && profileProbe!=null)
+        SelfProfileEditIdentity(profileOwner,authEpoch,profileProbe) else null
+    fun ownIdentityCurrent(expected: SelfProfileEditIdentity): Boolean {
+        val source = profileGateway ?: return false
+        return source.verifiedDocumentOwner.value==expected.owner && source.replyProbe.value==expected.probe &&
+            source.authEpoch.value==expected.epoch
+    }
+    var ownProfileOpen by remember(gateway,authEpoch,ownIdentity) { mutableStateOf(false) }
+    var ownProfileRefresh by remember(gateway,authEpoch,ownIdentity) { mutableIntStateOf(0) }
+    val ownProfileAction: (() -> Unit)? = ownIdentity?.let { expected ->
+        { if (ownIdentityCurrent(expected)) ownProfileOpen=true }
+    }
+    var selfProfile by remember(gateway,authEpoch,ownIdentity) { mutableStateOf<SelfProfile?>(null) }
     val drawerNavigation = remember(gateway, authEpoch) { DesktopDrawerNavigation() }
     var playerPanelOpenSignal by remember(gateway, authEpoch) { mutableIntStateOf(0) }
     var playerPanelCloseSignal by remember(gateway, authEpoch) { mutableIntStateOf(0) }
 
-    LaunchedEffect(gateway, authEpoch, login) {
-        selfProfile = if (login == LoginStep.Ready) {
+    LaunchedEffect(gateway,authEpoch,login,ownIdentity,ownProfileRefresh) {
+        val loaded = if (login==LoginStep.Ready && (profileGateway==null || ownIdentity!=null)) {
             try { gateway.selfProfile() }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
         } else null
+        // Do not publish a former account's drawer/avatar after a Ready hold.
+        if (profileGateway==null || ownIdentity==null || ownIdentityCurrent(ownIdentity)) selfProfile=loaded
     }
 
     if (enableNotifications && gateway is NotificationsController) {
@@ -117,6 +137,27 @@ fun App(
             // Android UI Automator (uiautomator dump) only sees testTag values as resource-id when
             // the app root opts in to testTagsAsResourceId. Inert on Desktop/iOS.
             Box(Modifier.fillMaxSize().appTestTagsAsResourceId()) {
+                val avatarSlot: (@Composable () -> Unit)? = if (ownProfileAction==null) null else {
+                    {
+                        Box(Modifier.size(48.dp).clip(CircleShape)
+                            .clickable(role=Role.Button,onClick=ownProfileAction)
+                            .semantics { contentDescription="Мой профиль" }
+                            .testTag("compactOwnProfile"),contentAlignment=Alignment.Center) {
+                            val summary=selfProfile
+                            // The new always-mounted entry must not enqueue a
+                            // self-photo transfer on read-only call/reply screens.
+                            // Use the verified account's initials until an explicit
+                            // cache-only avatar capability exists. Existing drawer
+                            // behavior and media grants are unchanged.
+                            if (summary!=null) WorkspaceAvatar(summary.name,null,32.dp)
+                            else DesktopGlyphIcon(DesktopGlyph.Users,workspaceColors().muted,Modifier.size(24.dp))
+                        }
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalOpenOwnProfile provides ownProfileAction,
+                    LocalCompactOwnProfileSlot provides avatarSlot,
+                ) {
                 MusicFrame(
                     sessionKey = login == LoginStep.Ready,
                     telegramMusic = (gateway as? TdGateway)?.telegramMusicGateway,
@@ -147,6 +188,12 @@ fun App(
                         playerPanelOpenSignal = playerPanelOpenSignal,
                         onOpenProfile = { playerPanelCloseSignal++ },
                     )
+                }
+                }
+                if (ownProfileOpen && ownIdentity!=null && profileGateway!=null) {
+                    OwnProfileDialog(gateway=profileGateway,identity=ownIdentity,
+                        onProfileRefresh={ if (ownIdentityCurrent(ownIdentity)) ownProfileRefresh++ },
+                        onDismiss={ ownProfileOpen=false })
                 }
                 if (settingsOpen && login == LoginStep.Ready) {
                     WorkspaceSettingsDialog(

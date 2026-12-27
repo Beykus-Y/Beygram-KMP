@@ -518,20 +518,31 @@ private fun ChatList(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 compactHeaderActions?.invoke()
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(if (geometry.classic) 6.dp else 24.dp))
-                    .background(p.searchField)
-                    .clickable(enabled = hooks.onOpenSearch != null, role = Role.Button, onClickLabel = "Поиск") { hooks.onOpenSearch?.invoke() }
-                    .semantics { contentDescription = "Поиск" }
-                    .testTag("compactChatListSearch")
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            val searchField: @Composable (Modifier) -> Unit = { searchModifier ->
+                Row(
+                    searchModifier.heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(if (geometry.classic) 6.dp else 24.dp))
+                        .background(p.searchField)
+                        .clickable(enabled = hooks.onOpenSearch != null, role = Role.Button, onClickLabel = "Поиск") { hooks.onOpenSearch?.invoke() }
+                        .semantics { contentDescription = "Поиск" }
+                        .testTag("compactChatListSearch")
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DesktopGlyphIcon(DesktopGlyph.Search, p.muted, Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Поиск", color = p.muted, fontSize = 15.sp, style = workspaceChatTextStyle())
+                }
+            }
+            val ownProfile = LocalCompactOwnProfileSlot.current
+            if (ownProfile == null) searchField(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp))
+            else Row(
+                Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),
+                verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(6.dp),
             ) {
-                DesktopGlyphIcon(DesktopGlyph.Search, p.muted, Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("Поиск", color = p.muted, fontSize = 15.sp, style = workspaceChatTextStyle())
+                ownProfile()
+                searchField(Modifier.weight(1f))
             }
         } else {
             Row(

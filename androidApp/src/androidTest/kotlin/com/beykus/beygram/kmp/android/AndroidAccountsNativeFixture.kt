@@ -24,6 +24,7 @@ internal class AndroidAccountsNativeFixture(
     private val loadedMainLists = ConcurrentHashMap.newKeySet<Int>()
     private val pathByClient = ConcurrentHashMap<Int,String>()
     private val pendingOwner = ConcurrentHashMap<Int,Long>()
+    private val namesByOwner = ConcurrentHashMap<Long,Pair<String,String>>()
     private val drafts = ConcurrentHashMap<String,JSONObject>()
     @Volatile var currentClientId = 0
     @Volatile var deferClose = false
@@ -115,10 +116,18 @@ internal class AndroidAccountsNativeFixture(
             }
             "getMe" -> {
                 val user = owner(clientId)
+                val name = namesByOwner[user] ?: ((if (user==900001L) "Primary" else "Secondary") to "Fixture")
                 if (user <= 0L) answer(missing()) else answer(td("user","id" to user,
-                    "first_name" to if (user == 900001L) "Primary" else "Secondary",
-                    "last_name" to "Fixture","phone_number" to "+10000000000","have_access" to true,
+                    "first_name" to name.first,
+                    "last_name" to name.second,"phone_number" to "+10000000000","have_access" to true,
                     "status" to td("userStatusEmpty"),"type" to td("userTypeRegular")))
+            }
+            "setName" -> {
+                val user=owner(clientId)
+                if (user<=0L) answer(missing()) else {
+                    namesByOwner[user]=json.getString("first_name") to json.optString("last_name")
+                    answer(ok())
+                }
             }
             "getUserFullInfo", "getUser", "getSecretChat" -> answer(missing())
             "loadChats" -> {
