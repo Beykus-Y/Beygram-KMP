@@ -1107,7 +1107,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             }
             if (music) {
                 CompositionLocalProvider(LocalMusicRuntime provides runtime) {
-                    MusicLibraryScreen(s, onBack = { showMusic(false) })
+                    MusicLibraryScreen(s, onBack = { showMusic(false) }, onOpenPlayer = { playerExpanded = true })
                 }
             }
         }
@@ -1154,28 +1154,43 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
 internal fun MusicLibraryScreen(
     session: MusicSession,
     onBack: () -> Unit,
+    onOpenPlayer: (() -> Unit)? = null,
     catalog: (@Composable () -> Unit)? = null,
 ) {
     val p = workspaceColors()
-    Column(Modifier.fillMaxSize().background(p.background)) {
-        Row(
-            Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DesktopIconButton(
-                glyph = DesktopGlyph.Back,
-                contentDescription = "Назад к BeyGram",
-                onClick = onBack,
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Назад к чатам",
-                modifier = Modifier.testTag("musicBackToChats"),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxWidth < 880.dp
+        CompositionLocalProvider(LocalCompactMusicLayout provides compact) {
+            Column(
+                Modifier.fillMaxSize().background(p.background)
+                    .then(if (compact) Modifier.testTag("compactMusicHome") else Modifier),
+            ) {
+                if (compact) {
+                    CompactMusicHeader(onBack)
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().height(44.dp).background(p.panel).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DesktopIconButton(
+                            glyph = DesktopGlyph.Back,
+                            contentDescription = "Назад к BeyGram",
+                            onClick = onBack,
+                            size = 36.dp,
+                            glyphSize = 18.dp,
+                            tooltip = "Назад к чатам",
+                            modifier = Modifier.testTag("musicBackToChats"),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Музыка", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+                }
+                // A width change only swaps presentation, never the provider or session owner.
+                MusicLibrary(session, catalog, Modifier.weight(1f))
+                if (compact && onOpenPlayer != null) CompactMusicHomeMiniPlayer(session, onOpenPlayer)
+            }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-        MusicLibrary(session, catalog)
     }
 }
 
@@ -1183,10 +1198,12 @@ internal fun MusicLibraryScreen(
 internal fun MusicLibrary(
     s: MusicSession,
     catalog: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier.fillMaxSize(),
 ) {
     val p = workspaceColors()
+    val compact = LocalCompactMusicLayout.current
     val picker = rememberAudioPicker { name, source -> s.play(name, "Локальная библиотека", source) }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
                 .widthIn(max = 1200.dp)
@@ -1196,33 +1213,37 @@ internal fun MusicLibrary(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 36.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "Библиотека",
-                    modifier = Modifier.weight(1f),
-                    color = p.text,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                TextButton(
-                    enabled = s.available && !s.busy,
-                    onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
-                    modifier = Modifier.testTag("musicPlayAfterglow"),
+            if (compact) {
+                CompactMusicActions(s, picker)
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 36.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Afterglow", color = p.accentInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-                if (picker != null) {
-                    OutlinedButton(
-                        enabled = !s.busy,
-                        onClick = picker,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("musicLocalFile"),
+                    Text(
+                        "Библиотека",
+                        modifier = Modifier.weight(1f),
+                        color = p.text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(
+                        enabled = s.available && !s.busy,
+                        onClick = { s.play("Afterglow", "BeyGram Originals", MusicMedia.Demo) },
+                        modifier = Modifier.testTag("musicPlayAfterglow"),
                     ) {
-                        Text("Локальный файл", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("Afterglow", color = p.accentInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    if (picker != null) {
+                        OutlinedButton(
+                            enabled = !s.busy,
+                            onClick = picker,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("musicLocalFile"),
+                        ) {
+                            Text("Локальный файл", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }

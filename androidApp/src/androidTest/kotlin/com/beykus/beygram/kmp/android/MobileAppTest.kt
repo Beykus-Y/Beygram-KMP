@@ -22,9 +22,30 @@ class MobileAppTest {
             .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
 
     @Test fun musicPlaysThroughAndroidDecoderAndPausesFromChat(): Unit = with(compose) {
+        val instrument = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        fun captureHome(name: String) {
+            val frame = requireNotNull(instrument.uiAutomation.takeScreenshot())
+            try {
+                java.io.File(instrument.targetContext.filesDir, name).outputStream().use {
+                    check(frame.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                }
+            } finally { frame.recycle() }
+        }
         setContent { App(MobileFixture()) }
         onNodeWithTag("musicNavButton").performClick()
+        onNodeWithTag("compactMusicHome").assertIsDisplayed()
+        onNodeWithTag("musicTabYandex").assertIsSelected()
+        onNodeWithTag("musicTabSoundCloud").performClick()
+        onNodeWithTag("musicTabSoundCloud").assertIsSelected()
+        onNodeWithTag("soundCloudQuery").assertIsDisplayed()
+        captureHome("music-home-android.png")
         onNodeWithTag("musicPlayAfterglow").performClick()
+        waitUntil(18_000) {
+            onAllNodesWithTag("musicHomeMiniPlayer", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("musicHomeMiniPlayer").assertIsDisplayed()
+        onNodeWithTag("musicHomeMiniExpand").assertIsDisplayed().assertHasClickAction()
+        captureHome("music-home-playing-android.png")
         // Return to chats: the dock shows the music clock.
         onNodeWithTag("musicBackToChats").performClick()
         onNodeWithTag("chatListRow-33").assertIsDisplayed()
@@ -32,7 +53,6 @@ class MobileAppTest {
             onAllNodesWithTag("musicClock", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
                 clockText().startsWith("0:0")
         }
-        val instrument = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             val clockBottom = onNodeWithTag("musicClock", useUnmergedTree = true).fetchSemanticsNode().boundsInWindow.bottom
             runOnIdle {

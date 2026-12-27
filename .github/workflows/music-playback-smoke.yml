@@ -54,11 +54,14 @@ jobs:
       - name: Verify provider parsing and privacy fixtures
         run: ./gradlew :music-core:desktopTest
       - name: Exercise actual JVM Clip from Compose, pause in chat, resume
-        env: { BEYGRAM_MUSIC_SOUND_PROOF: '1', BEYGRAM_MUSIC_EVIDENCE: '${{ github.workspace }}/music-desktop.png' }
-        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests '*DesktopAppTest.nativeAudioMiniPlayerSurvivesReturningToChat' --stacktrace
+        env:
+          BEYGRAM_MUSIC_SOUND_PROOF: '1'
+          BEYGRAM_MUSIC_EVIDENCE: '${{ github.workspace }}/music-desktop.png'
+          BEYGRAM_MUSIC_HOME_EVIDENCE_DIR: '${{ github.workspace }}/music-home-proof'
+        run: xvfb-run -a ./gradlew :composeApp:desktopTest --tests '*DesktopAppTest.nativeAudioMiniPlayerSurvivesReturningToChat' --tests '*CompactMusicHomeTest' --stacktrace
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: desktop-audio-proof, path: "music-desktop.png\ncomposeApp/build/test-results/desktopTest/**/*.xml", retention-days: 5 }
+        with: { name: desktop-audio-proof, path: "music-desktop.png\nmusic-home-proof/*.png\ncomposeApp/build/test-results/desktopTest/**/*.xml", retention-days: 5 }
   android-pcm:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -81,7 +84,7 @@ jobs:
           script: bash .github/scripts/music-native-smoke.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
-        with: { name: android-audio-proof, path: "music-android.png\nmusic-test-result.txt", retention-days: 5 }
+        with: { name: android-audio-proof, path: "music-android.png\nmusic-home-android.png\nmusic-home-playing-android.png\nmusic-test-result.txt", retention-days: 5 }
   format-fixture:
     runs-on: ubuntu-latest
     timeout-minutes: 5
