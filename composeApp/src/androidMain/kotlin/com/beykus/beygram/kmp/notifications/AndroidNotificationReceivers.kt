@@ -4,8 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
-import com.beykus.beygram.kmp.Telegram
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,93 +16,151 @@ import java.util.UUID
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val REPLY_TIMEOUT_MS = 7_000L
 
 class AndroidNotificationRuntime private constructor(private val context: Context) {
     val preferences = AndroidNotificationPreferencesStore(context)
-    private val renderer = AndroidNotificationRenderer(context, preferences)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val secondaryPreferences = ConcurrentHashMap<String, AndroidNotificationPreferencesStore>()
+    private val renderers = ConcurrentHashMap<String,AndroidNotificationRenderer>()
     private val invalidations = MutableStateFlow(0L)
+    val revision = invalidations.asStateFlow()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
 
-    @Volatile
-    private var controller: NotificationsController? = null
-    private var lastController: WeakReference<NotificationsController>? = null
-    @Volatile
-    private var lastAuthEpoch: Long? = null
+    private class Binding(val controller: NotificationsController,val epoch: Long,val accountId: String,val store: AndroidNotificationPreferencesStore)
+    @Volatile private var binding: Binding? = null
+    private val lastBindings = mutableMapOf<String,Pair<WeakReference<NotificationsController>,Long>>()
 
-    /** Check the live gateway as well as Compose's observed snapshot. */
-    private fun identityHeld(active: NotificationsController? = controller): Boolean =
-        active?.notificationIdentityVerified?.value == false ||
-            (active as? Telegram)?.authEpoch?.value?.let { it != lastAuthEpoch } == true
+    init { scope.launch {
+        for (ignored in wake) {
+            try { flushActive() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* isolate failed storage/native operation; no secret logging */ }
+        }
+    } }
 
-    fun preferencesForAccount(accountId: String): AndroidNotificationPreferencesStore =
-        if (accountId == "legacy") preferences
-        else secondaryPreferences.computeIfAbsent(accountId) {
+    fun preferencesForAccount(accountId: String): AndroidNotificationPreferencesStore {
+        require(isValidNotificationAccountId(accountId))
+        return if (accountId == "legacy") preferences else secondaryPreferences.computeIfAbsent(accountId) {
             preferences.registerAccount(it)
-            AndroidNotificationPreferencesStore(context, it)
-        }
-
-    @Synchronized
-    fun attachController(controller: NotificationsController, authEpoch: Long) {
-        val changedSession = lastAuthEpoch != null &&
-            (lastAuthEpoch != authEpoch || lastController?.get() !== controller)
-        if (changedSession) {
-            // Invalidate native notifications and reply tokens even if Ready never changed.
-            preferences.authorized = false
-            renderer.cancelAllOwned()
-        }
-        lastController = WeakReference(controller)
-        lastAuthEpoch = authEpoch
-        this.controller = controller
-        flushQueuedReplies(controller, authEpoch)
-    }
-
-    @Synchronized
-    fun detachController(controller: NotificationsController? = null, authEpoch: Long? = null) {
-        if ((controller == null || this.controller === controller) &&
-            (authEpoch == null || lastAuthEpoch == authEpoch)
-        ) {
-            this.controller = null
+            AndroidNotificationPreferencesStore(context,it)
         }
     }
 
-    private fun flushQueuedReplies(active: NotificationsController, authEpoch: Long) {
-        scope.launch {
-            val accounts = listOf("legacy") + preferences.knownAccounts()
-            for (accountId in accounts) {
-                val prefs = preferencesForAccount(accountId)
-                if (!prefs.authorized) {
-                    prefs.queuedReplies().forEach { prefs.removeQueuedReply(it.id) }
-                    continue
+    internal fun existingPreferencesForAccount(accountId: String): AndroidNotificationPreferencesStore? = when {
+        !isValidNotificationAccountId(accountId) -> null
+        accountId == "legacy" -> preferences
+        else -> secondaryPreferences[accountId] ?: if (accountId in preferences.knownAccounts()) preferencesForAccount(accountId) else null
+    }
+
+    private fun renderer(accountId: String) = renderers.computeIfAbsent(accountId) {
+        AndroidNotificationRenderer(context,preferencesForAccount(it),it)
+    }
+
+    private fun liveOwner(active: Binding): NotificationOwner? {
+        if (binding !== active || active.controller.notificationIdentityVerified?.value != true ||
+            active.controller.notificationSessionRetired?.value == true) return null
+        return active.controller.notificationOwner?.value?.takeIf { it.userId > 0L && it.authEpoch == active.epoch && active.controller.notificationOwnerCurrent(it) }
+    }
+
+    private fun current(active: Binding,owner: NotificationOwner,stored: StoredNotificationSession): Boolean =
+        liveOwner(active) == owner && active.store.currentSession() == stored
+
+    @Synchronized
+    private fun establish(active: Binding): Pair<NotificationOwner,StoredNotificationSession>? {
+        if (binding !== active) return null
+        val owner = liveOwner(active) ?: return null
+        val prefs = active.store
+        if (prefs.currentSession()?.owner != owner.userId) renderer(active.accountId).cancelAllOwned()
+        val stored = prefs.bindVerifiedOwner(owner.userId) ?: return null
+        return (owner to stored).takeIf { current(active,owner,stored) }
+    }
+
+    @Synchronized
+    fun attachController(controller: NotificationsController,authEpoch: Long,accountId: String = "legacy") {
+        require(isValidNotificationAccountId(accountId))
+        val prior = binding
+        if (prior != null && prior.controller === controller && prior.epoch == authEpoch && prior.accountId == accountId) {
+            establish(prior); wake.trySend(Unit); return
+        }
+        // Withdraw only this old renderer; never retire another account's preferences/queue.
+        prior?.let { renderer(it.accountId).cancelAllOwned(clearReplyFailures=false) }
+        val last = lastBindings[accountId]
+        val prefs = preferencesForAccount(accountId)
+        if (last != null && last.first.get() === controller && last.second != authEpoch) {
+            prefs.authorized = false // A changed auth epoch of this actual gateway is not a switch.
+            renderer(accountId).cancelAllOwned()
+        }
+        val next = Binding(controller,authEpoch,accountId,prefs)
+        lastBindings[accountId] = WeakReference(controller) to authEpoch
+        binding = next
+        establish(next)
+        wake.trySend(Unit)
+    }
+
+    @Synchronized
+    fun detachController(controller: NotificationsController? = null,authEpoch: Long? = null,accountId: String = "legacy") {
+        val active = binding ?: return
+        if (active.accountId == accountId && (controller == null || active.controller === controller) &&
+            (authEpoch == null || active.epoch == authEpoch)) {
+            binding = null
+            renderer(accountId).cancelAllOwned(clearReplyFailures=false)
+        }
+    }
+
+    private suspend fun flushActive() {
+        val active = binding ?: return
+        val (owner,stored) = establish(active) ?: return
+        val prefs = active.store
+        // No iteration over registered accounts: the outbox belongs to one exact binding.
+        for (queued in prefs.queuedReplies()) {
+            if (!current(active,owner,stored)) return
+            if (queued.owner != owner.userId || queued.session != stored.replyToken) continue
+            // Claim durably before dispatch. If the native gate rejects before
+            // dispatch, put it back unchanged; unknown delivery is never retried.
+            val claimed = synchronized(this) {
+                current(active,owner,stored) && prefs.removeQueuedReply(queued.id)
+            }
+            if (!claimed) continue
+            val attempted = AtomicBoolean(false)
+            val result = try { withTimeoutOrNull(REPLY_TIMEOUT_MS) {
+                active.controller.replyOwnedNotification(owner,queued.chatId,queued.text,queued.replyToMessageId,queued.topicId) {
+                    current(active,owner,stored).also { if (it) attempted.set(true) }
                 }
-                for (queued in prefs.queuedReplies()) {
-                    if (controller !== active || lastAuthEpoch != authEpoch || identityHeld(active)) return@launch
-                    if (prefs.replyToken() != queued.session) {
-                        prefs.removeQueuedReply(queued.id)
-                        continue
-                    }
-                    val result = withTimeoutOrNull(REPLY_TIMEOUT_MS) {
-                        active.replyFromNotification(
-                            queued.chatId,
-                            queued.text,
-                            queued.replyToMessageId,
-                            queued.topicId,
-                        )
-                    }
-                    prefs.removeQueuedReply(queued.id)
-                    if (result?.isSuccess == true) {
-                        dismiss(accountId, queued.groupId, queued.maxId)
-                    } else {
-                        renderer.markReplyFailed(queued.groupId, queued.maxId)
-                        invalidations.update { it + 1 }
-                    }
+            } } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { OwnedNotificationResult.FailedOrAmbiguous }
+            synchronized(this) {
+                if (result == OwnedNotificationResult.NotDispatched || !attempted.get()) {
+                    if (prefs.currentSession() == stored) prefs.restoreClaimedReply(queued)
+                    return
                 }
+                if (prefs.currentSession() != stored) return
+                if (result == OwnedNotificationResult.Accepted) {
+                    prefs.dismiss(queued.groupId,queued.maxId)
+                    renderer(active.accountId).cancelGroup(queued.groupId)
+                } else if (current(active,owner,stored)) {
+                    renderer(active.accountId).markReplyFailed(queued.groupId,queued.maxId)
+                }
+                invalidations.update { it+1 }
             }
         }
+        for ((group,maxId) in prefs.pendingDismissals()) {
+            if (!current(active,owner,stored)) return
+            val result = withTimeoutOrNull(REPLY_TIMEOUT_MS) {
+                active.controller.dismissOwnedNotification(owner,group,maxId) { current(active,owner,stored) }
+            }
+            synchronized(this) {
+                if (result == OwnedNotificationResult.Accepted && prefs.currentSession() == stored)
+                    prefs.acknowledge(group,maxId)
+            }
+            if (result == OwnedNotificationResult.NotDispatched) return
+        }
     }
 
+    @Synchronized
     fun render(
         state: NotificationsState,
         config: NotificationPreferences,
@@ -110,30 +168,55 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         authorized: Boolean,
         identityVerified: Boolean = true,
         authEpoch: Long? = null,
+        controller: NotificationsController? = null,
+        accountId: String = "legacy",
+        expectedOwner: NotificationOwner? = null,
     ) {
-        if (authEpoch != null && authEpoch != lastAuthEpoch) return
-        if (authorized && (!identityVerified || identityHeld())) {
-            // A temporary GetMe hold only withdraws native content. It must not
-            // rotate the session token or reset handled/dismissed alert counters.
-            renderer.cancelAllOwned(clearReplyFailures = false)
+        val active = binding ?: return
+        if (active.accountId != accountId || active.controller !== controller || authEpoch != active.epoch) return
+        val renderer = renderer(accountId)
+        if (active.controller.notificationSessionRetired?.value == true) {
+            val prefs = preferencesForAccount(accountId)
+            if (prefs.authorized) prefs.authorized = false
+            renderer.cancelAllOwned()
             return
         }
-        preferences.authorized = authorized
-        renderer.render(state, config, presentation, authorized)
+        val proof = if (authorized && identityVerified && expectedOwner != null && liveOwner(active) == expectedOwner) establish(active) else null
+        if (proof == null) {
+            // Before GetMe, a cached authorization flag is not an identity. A
+            // temporary hold withdraws content without rotating or clearing the outbox.
+            renderer.cancelAllOwned(clearReplyFailures=false)
+            return
+        }
+        val (owner,stored) = proof
+        renderer.render(state,config,presentation,true) { current(active,owner,stored) }
+        wake.trySend(Unit)
     }
 
-    fun dismiss(accountId: String, groupId: Int, maxId: Int) {
-        if (!isValidNotificationAccountId(accountId) || groupId <= 0 || maxId <= 0 || identityHeld()) return
-        val prefs = preferencesForAccount(accountId)
-        prefs.dismiss(groupId, maxId)
-        renderer.cancelGroup(groupId)
-        invalidations.update { it + 1 }
-        val active = controller ?: return
-        scope.launch {
-            if (!identityHeld(active) && active.dismissNotificationGroup(groupId, maxId).isSuccess) {
-                prefs.acknowledge(groupId, maxId)
-            }
-        }
+    /** Active opens require positive current GetMe, not just an old persisted token. */
+    @Synchronized
+    internal fun openOwner(accountId: String,token: String): NotificationOwner? {
+        val active = binding ?: return null
+        if (active.accountId != accountId) return null
+        val owner = liveOwner(active) ?: return null
+        val stored = active.store.currentSession() ?: return null
+        return owner.takeIf { stored.owner == owner.userId && stored.intentToken == token && current(active,owner,stored) }
+    }
+
+    @Synchronized
+    fun dismiss(accountId: String,groupId: Int,maxId: Int,token: String? = null) {
+        if (!isValidNotificationAccountId(accountId) || groupId <= 0 || maxId <= 0 || token == null) return
+        val prefs = existingPreferencesForAccount(accountId) ?: return
+        val stored = prefs.currentSession() ?: return
+        if (stored.intentToken != token) return
+        val active = binding
+        // Cold/inactive dismissals only enter their own account's outbox. A
+        // temporarily held active account cannot accept stale live actions.
+        if (active?.accountId == accountId && liveOwner(active)?.userId != stored.owner) return
+        if (!prefs.dismiss(groupId,maxId)) return
+        renderer(accountId).cancelGroup(groupId)
+        invalidations.update { it+1 }
+        wake.trySend(Unit)
     }
 
     fun reply(
@@ -147,55 +230,33 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         session: String,
         finished: () -> Unit,
     ) {
-        val completed = AtomicBoolean(false)
-        val finishOnce = {
-            if (completed.compareAndSet(false, true)) finished()
-        }
+        // No native IO on the BroadcastReceiver thread; queue only the matching
+        // durable account/session. Inactive account queues are left untouched.
         scope.launch {
             try {
-                withTimeoutOrNull(REPLY_TIMEOUT_MS) {
-                    if (chatId == 0L || groupId <= 0 || maxId <= 0 || text.isBlank()) return@withTimeoutOrNull
-                    val prefs = preferencesForAccount(accountId)
-                    if (!prefs.authorized || prefs.replyToken() != session || identityHeld()) return@withTimeoutOrNull
-                    val active = controller
-                    if (active == null) {
-                        // The process may have been restarted for this broadcast; keep the reply for attachController.
-                        prefs.queueReply(
-                            QueuedNotificationReply(
-                                id = UUID.randomUUID().toString(),
-                                chatId = chatId,
-                                groupId = groupId,
-                                maxId = maxId,
-                                replyToMessageId = replyToMessageId,
-                                topicId = topicId,
-                                text = text,
-                                session = session,
-                            )
-                        )
-                        return@withTimeoutOrNull
-                    }
-                    val res = active.replyFromNotification(chatId, text, replyToMessageId, topicId)
-                    if (res.isSuccess) {
-                        dismiss(accountId, groupId, maxId)
-                    } else {
-                        renderer.markReplyFailed(groupId, maxId)
-                        invalidations.update { it + 1 }
-                    }
+                synchronized(this@AndroidNotificationRuntime) {
+                    if (!isValidNotificationAccountId(accountId) || chatId == 0L || groupId <= 0 || maxId <= 0 ||
+                        text.isBlank() || text.length > 4096 || topicId !in 0L..Int.MAX_VALUE.toLong()) return@synchronized
+                    val prefs = existingPreferencesForAccount(accountId) ?: return@synchronized
+                    val stored = prefs.currentSession() ?: return@synchronized
+                    if (stored.replyToken != session) return@synchronized
+                    val active = binding
+                    if (active?.accountId == accountId && liveOwner(active)?.userId != stored.owner) return@synchronized
+                    if (prefs.queueReply(QueuedNotificationReply(UUID.randomUUID().toString(),chatId,groupId,maxId,
+                            replyToMessageId,topicId,text,session,stored.owner))) wake.trySend(Unit)
+                    else { renderer(accountId).markReplyFailed(groupId,maxId); invalidations.update { it+1 } }
                 }
-            } finally {
-                finishOnce()
-            }
+            } finally { finished() }
         }
     }
 
+    @Synchronized
     fun cancelAll() {
-        renderer.cancelAllOwned()
+        binding?.let { renderer(it.accountId).cancelAllOwned() }
     }
 
     companion object {
-        @Volatile
-        private var instance: AndroidNotificationRuntime? = null
-
+        @Volatile private var instance: AndroidNotificationRuntime? = null
         fun get(context: Context): AndroidNotificationRuntime =
             instance ?: synchronized(this) {
                 instance ?: AndroidNotificationRuntime(context.applicationContext).also { instance = it }
@@ -210,7 +271,7 @@ class NotificationDismissReceiver : BroadcastReceiver() {
         val accountId = AndroidNotificationIntents.accountForDismissIntent(intent) ?: return
         val group = intent.getIntExtra(AndroidNotificationIntents.GROUP_ID, 0)
         val newest = intent.getIntExtra(AndroidNotificationIntents.MAX_ID, 0)
-        AndroidNotificationRuntime.get(context).dismiss(accountId, group, newest)
+        AndroidNotificationRuntime.get(context).dismiss(accountId, group, newest, AndroidNotificationIntents.intentToken(intent))
     }
 }
 

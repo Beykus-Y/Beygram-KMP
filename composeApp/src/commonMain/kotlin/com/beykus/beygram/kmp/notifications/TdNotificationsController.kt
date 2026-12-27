@@ -111,6 +111,11 @@ internal class TdNotificationsController(
 
     override suspend fun dismissNotificationGroup(groupId: Int, maxId: Int): Result<Unit> = runCatching {
         td.send(RemoveNotificationGroup(notificationGroupId = groupId, maxNotificationId = maxId))
+        acknowledgeNativeDismiss(groupId,maxId)
+    }
+
+    /** Local-only acknowledgement of an already accepted exact-source request. */
+    internal suspend fun acknowledgeNativeDismiss(groupId: Int,maxId: Int) {
         lock.withLock {
             val current = groups[groupId]
             if (current != null) {

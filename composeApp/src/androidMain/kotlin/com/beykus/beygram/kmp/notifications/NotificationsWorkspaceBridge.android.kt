@@ -30,8 +30,11 @@ actual fun NotificationsWorkspaceHost(
     val presentation by controller.notificationPresentation.collectAsState()
     val verified by controller.notificationIdentityVerified?.collectAsState()
         ?: remember { mutableStateOf(true) }
-    val visible = authorized && verified
-    val avatarBytes = remember(controller, mediaGateway, visible, authEpoch) {
+    val owner by controller.notificationOwner?.collectAsState() ?: remember { mutableStateOf<NotificationOwner?>(null) }
+    val retired by controller.notificationSessionRetired?.collectAsState() ?: remember { mutableStateOf(false) }
+    val revision by runtime.revision.collectAsState()
+    val visible = authorized && verified && owner?.userId?.let { it > 0 } == true && owner?.authEpoch == authEpoch && !retired
+    val avatarBytes = remember(controller, mediaGateway, visible, authEpoch, owner) {
         mutableStateMapOf<NotificationAvatarKey, ByteArray>()
     }
 
@@ -42,7 +45,7 @@ actual fun NotificationsWorkspaceHost(
 
     // A changed file/revision or revoked grant cannot reuse the previous chat's bytes.
     // The effect is cancelled on session/auth/grant changes; never cache a failed load.
-    LaunchedEffect(state.groups, mediaGateway, visible, authEpoch) {
+    LaunchedEffect(state.groups, mediaGateway, visible, authEpoch, owner) {
         val wanted = state.groups.mapNotNull { notificationAvatarKey(it, visible, authEpoch) }.toSet()
         avatarBytes.keys.filterNot { it in wanted }.forEach { avatarBytes.remove(it) }
         if (!visible || mediaGateway == null) return@LaunchedEffect
@@ -60,7 +63,7 @@ actual fun NotificationsWorkspaceHost(
         state.groups.map { notificationWithAvatar(it, visible, authEpoch, avatarBytes) }
     }
 
-    LaunchedEffect(enrichedGroups, state.initialized, state.snapshot, state.totalUnreadChats, preferences, presentation, authorized, verified, authEpoch) {
+    LaunchedEffect(enrichedGroups, state.initialized, state.snapshot, state.totalUnreadChats, preferences, presentation, authorized, verified, authEpoch, owner, retired, revision) {
         runtime.render(
             state = state.copy(groups = enrichedGroups),
             config = preferences,
@@ -68,6 +71,8 @@ actual fun NotificationsWorkspaceHost(
             authorized = authorized,
             identityVerified = verified,
             authEpoch = authEpoch,
+            controller = controller,
+            expectedOwner = owner,
         )
     }
 }
