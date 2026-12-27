@@ -123,8 +123,10 @@ internal class TdTimelineReplySession(
             val ref = original.replyTo as MessageReplyToMessage
             val formatted = replied.content.formattedReplyText()
             // Never disclose a spoiler's text through this secondary surface.
-            if (formatted?.entities?.any { it.type is TextEntityTypeSpoiler } == true)
+            if (formatted?.entities?.any { it.type is TextEntityTypeSpoiler } == true) {
+                denyRow(target, version)
                 return@withPermit ReplyPreviewFetch.Omit
+            }
             val nativeQuote = ref.quote
             val quoteText = nativeQuote?.text?.text?.takeIf { it.isNotBlank() }
             val text = if (quoteText != null) {

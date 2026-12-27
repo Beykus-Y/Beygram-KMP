@@ -88,9 +88,9 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTimelineReplyTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
-            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
@@ -126,7 +126,6 @@ jobs:
         id: contacts_isolated
         continue-on-error: true
         env:
-          BEYGRAM_REPLY_EVIDENCE_DIR: ${{ github.workspace }}/build/compact-reply-proof
           BEYGRAM_CONTACTS_DIAGNOSTICS: '1'
         run: |
           set -euo pipefail
@@ -193,7 +192,16 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           BEYGRAM_CONTACTS_DIAGNOSTICS: ${{ github.event_name == 'pull_request' && github.head_ref == 'feat/parity-contacts' && '1' || '0' }}
+          BEYGRAM_COMPACT_THREAD_EVIDENCE_DIR: ${{ github.workspace }}/design-ui/build/reports/workspace-frames
+          BEYGRAM_REPLY_EVIDENCE_DIR: ${{ github.workspace }}/build/compact-reply-proof
         run: xvfb-run -a bash gradlew --no-build-cache --console=plain -I scripts/m37/desktop-parity-diagnostics.gradle :ghost-core:desktopTest :music-core:desktopTest :update-core:test :design-ui:desktopTest :composeApp:desktopTest --rerun --stacktrace
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: compact-thread-parity-linux
+          path: design-ui/build/reports/workspace-frames/compact-thread-*.png
+          if-no-files-found: error
+          retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -208,9 +216,9 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTimelineReplyTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
-            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
@@ -224,11 +232,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: success()
         with:
           name: compact-timeline-reply-proof-linux
           path: build/compact-reply-proof/compact-timeline-reply.png
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 5
       - name: Require isolated parity test success as well as the full suite
         if: always()

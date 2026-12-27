@@ -144,6 +144,38 @@ class TdTimelineReplyTest {
         } }
     }
 
+    @Test fun freshTargetSpoilerRevokesPreviouslyVisibleQuoteWithoutUpdate(): Unit = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val native = fixture()
+            val gateway = TdGateway("fixture-reply-spoiler", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val session = open(gateway)
+                try {
+                    val previous = assertIs<ReplyPreviewFetch.Found>(session.preview(101, 100))
+                    val spoiler = buildJsonObject {
+                        put("@type", "messageText")
+                        put("text", buildJsonObject {
+                            put("@type", "formattedText")
+                            put("text", REPLY_FIXTURE_INCOMING)
+                            put("entities", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("@type", "textEntity")
+                                    put("offset", 8)
+                                    put("length", REPLY_FIXTURE_QUOTE.length)
+                                    put("type", buildJsonObject { put("@type", "textEntityTypeSpoiler") })
+                                })
+                            })
+                        })
+                    }
+                    native.chatHistories[42] = mutableListOf(tdMessageBase(100, 42, spoiler), localReplyFixture(101, 42, 100))
+                    assertEquals(ReplyPreviewFetch.Omit, session.preview(101, 100))
+                    assertFalse(session.retains(previous.quote))
+                } finally { session.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun delayedSourceCannotPublishAcrossDeletionOrReadyHold(): Unit = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
             val native = fixture()

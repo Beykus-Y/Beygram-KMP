@@ -47,8 +47,27 @@ class TimelineReplyAppTest {
             onNodeWithText("RAW_CACHED_REPLY_MUST_NOT_LEAK").assertDoesNotExist()
             onNodeWithTag("timelineReplyQuote", useUnmergedTree = true).assertIsDisplayed().assertHasNoClickAction()
             val quote = onNodeWithTag("timelineReplyQuote", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            val body = onNodeWithText(REPLY_FIXTURE_OUTGOING, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            assertTrue("Quote is inside the same outgoing body before its text", quote.bottom <= body.top && quote.left <= body.left)
+            // Exercise the real #69 compact renderer and metadata measurement,
+            // not a wide bubble which happens to show the same text.
+            fun compactBounds(tag: String) = onNodeWithTag(tag, useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val bubble = compactBounds("compactMessageBubble-101")
+            val body = compactBounds("compactMessageText-101")
+            val meta = compactBounds("compactMessageMeta-101")
+            assertEquals(346f, bubble.right, 1f)
+            assertTrue(bubble.width <= 292f)
+            assertTrue(quote.bottom <= body.top && quote.left <= body.left,
+                "Quote is inside the same outgoing bubble before its text")
+            for (bounds in listOf(quote, body, meta)) {
+                assertTrue(bounds.left >= bubble.left && bounds.right <= bubble.right &&
+                    bounds.top >= bubble.top && bounds.bottom <= bubble.bottom,
+                    "Reply, body and metadata must remain inside the measured bubble")
+            }
+            assertTrue(meta.top >= body.bottom - 1f || meta.left >= body.right + 4f,
+                "The #69 time/check row must not overlap the text")
+            assertTrue(meta.top >= quote.bottom)
+            compactBounds("compactComposerPill")
+            compactBounds("compactComposerAttach")
             onNodeWithTag("composerField").assertIsDisplayed()
             waitForIdle()
             capture(onRoot(useUnmergedTree = true).captureToImage())
