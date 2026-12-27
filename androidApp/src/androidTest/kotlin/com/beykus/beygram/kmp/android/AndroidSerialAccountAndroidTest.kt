@@ -154,26 +154,39 @@ class AndroidSerialAccountAndroidTest {
             onNodeWithText("fixture-review.txt").assertIsDisplayed()
             onNodeWithTag("attachmentRemove-0").performClick()
             runOnIdle { assertEquals(1,discarded) }
-            val draft = runBlocking { withTimeout(8_000) {
-                first.draftIdentityVerified.first { it }
-                checkNotNull(first.openTextDraft(42L,first.draftOwnerRevision.value))
-            } }
+            // App already owns the actual editor. Opening another session here
+            // would replace that editor's token and make its edit callback stale.
+            val oldClient = fake.currentClientId
+            val oldDraftProbe = first.draftOwnerRevision.value
+            assertTrue(first.draftIdentityVerified.value)
             fake.deferDraft = true
             onNodeWithTag("composerField").performTextReplacement("unsaved fixture draft")
             waitUntil(timeoutMillis = 8_000) { fake.pendingDraft != null }
-            val oldClient = fake.currentClientId
+            val pending = checkNotNull(fake.pendingDraft)
+            assertEquals(oldClient,pending.client)
+            assertEquals(42L,pending.request.getLong("chat_id"))
+            assertEquals("unsaved fixture draft",pending.request.getJSONObject("draft_message")
+                .getJSONObject("content").getJSONObject("text").getString("text"))
             openPicker()
             onNodeWithTag("androidAccountAdd").performClick()
-            waitUntil(timeoutMillis = 8_000) { exists("androidAccountsNotice") }
+            waitUntil(timeoutMillis = 8_000) { exists("androidAccountsNotice") && !exists("androidAccountAdd") }
             assertSame(first,active.get())
             onNodeWithTag("composerField").assertTextContains("unsaved fixture draft")
             assertEquals(oldClient,fake.currentClientId)
             assertTrue(fake.requestsOf("close").isEmpty())
             assertTrue(runtime.isActiveNotificationOwner(first,firstProof,"legacy"))
             fake.answerDraft()
-            runBlocking { withTimeout(12_000) {
-                draft.state.first { it.status == TextDraftStatus.Synced && it.text == "unsaved fixture draft" }
+            // Leave the real chat first, disposing its only editor. A separate
+            // read-only probe can now await the real acknowledged native draft
+            // without replacing live composer authority.
+            onNodeWithTag("chatBackButton").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("chatListRow-42") && !exists("composerField") }
+            val draft = runBlocking { withTimeout(12_000) {
+                val probe = checkNotNull(first.openTextDraft(42L,oldDraftProbe))
+                probe.state.first { it.status == TextDraftStatus.Synced && it.text == "unsaved fixture draft" }
+                probe
             } }
+            assertTrue(draft.isCurrent())
 
             // A legacy generic trigger must be withdrawn on switch; a foreign
             // slot's independent notification must not be globally cancelled.
@@ -189,6 +202,8 @@ class AndroidSerialAccountAndroidTest {
             assertEquals(1,fake.createCount)
             assertFalse(runtime.isActiveNotificationOwner(first,firstProof,"legacy"))
             assertFalse(draft.isCurrent())
+            assertFalse(first.draftIdentityVerified.value)
+            assertNull(runBlocking { first.openTextDraft(42L,oldDraftProbe) })
             val before = fake.requests.size
             runBlocking {
                 assertEquals(OwnedNotificationResult.NotDispatched,
@@ -228,6 +243,15 @@ class AndroidSerialAccountAndroidTest {
             // Exactly the two explicit offline logins; switching back has no phone/code request.
             assertEquals(2,fake.requestsOf("setAuthenticationPhoneNumber").size)
             assertEquals(2,fake.requestsOf("checkAuthenticationCode").size)
+            // The restored native path must rehydrate the synchronized draft in
+            // the actual composer, not just retain a stale test session's text.
+            waitUntil(timeoutMillis = 12_000) { exists("chatListRow-42") }
+            onNodeWithTag("chatListRow-42").performClick()
+            waitUntil(timeoutMillis = 12_000) {
+                onAllNodes(hasTestTag("composerField") and hasText("unsaved fixture draft") and isEnabled(),
+                    useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("composerField").assertTextContains("unsaved fixture draft")
 
             openPicker()
             onNodeWithTag("androidAccountSlot-1").performClick()
