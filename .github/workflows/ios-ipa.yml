@@ -6,6 +6,7 @@ on:
       - '**/src/iosMain/**'
       - '**/src/iosSimulatorArm64Main/**'
       - 'composeApp/build.gradle.kts'
+      - '.github/scripts/kmp_build.py'
       - '.github/workflows/ios-ipa.yml'
   push:
     branches: [main]
@@ -14,6 +15,7 @@ on:
       - '**/src/iosMain/**'
       - '**/src/iosSimulatorArm64Main/**'
       - 'composeApp/build.gradle.kts'
+      - '.github/scripts/kmp_build.py'
       - '.github/workflows/ios-ipa.yml'
   workflow_dispatch:
 permissions:
@@ -35,6 +37,8 @@ jobs:
     timeout-minutes: 55
     env:
       BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
+      PUBLIC_APPLICATION_BUILD: ${{ matrix.sdk == 'iphoneos' && github.repository == 'Beykus-Y/Beygram-KMP' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) && '1' || '0' }}
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       # No pull_request_target, signing identity, credential store or release publication.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -44,17 +48,31 @@ jobs:
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with: {distribution: temurin, java-version: '21'}
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
         with: {cache-read-only: true}
       - name: Record input revision and build environment
         run: |
           git rev-parse HEAD
           xcodebuild -version
           xcrun --sdk ${{ matrix.sdk }} --show-sdk-version
-      - name: Link Compose and TDLib for this platform
+      - name: Link trusted public device framework with application configuration
+        if: env.PUBLIC_APPLICATION_BUILD == '1'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          MP3_SALT: ${{ secrets.MP3_SALT }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        run: python3 .github/scripts/kmp_build.py public-application-build --target ios --commit "$GITHUB_SHA"
+      - name: Link anonymous Compose and TDLib for this platform
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
         run: |
           fixture_args=()
           if [[ '${{ matrix.sdk }}' == 'iphonesimulator' ]]; then fixture_args+=(-PbeygramSimulatorUiTestFixture=true); fi
           bash gradlew :composeApp:link${{ matrix.config }}Framework${{ matrix.target }} "${fixture_args[@]}" --stacktrace
+      - name: Verify the exact linked framework and fixture boundary
+        run: |
           folder="$PWD/composeApp/build/bin/${{ matrix.targetDir }}/$(echo '${{ matrix.config }}' | tr '[:upper:]' '[:lower:]')Framework"
           test -s "$folder/BeyGramKmp.framework/BeyGramKmp"
           header="$folder/BeyGramKmp.framework/Headers/BeyGramKmp.h"
@@ -79,7 +97,7 @@ jobs:
         if: matrix.sdk == 'iphoneos'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: BeyGram-unsigned-iphoneos-arm64
+          name: BeyGram-unsigned-iphoneos-arm64${{ env.PUBLIC_APPLICATION_BUILD == '1' && '-AppConfig' || '' }}
           path: ${{ runner.temp }}/output/
           if-no-files-found: error
           retention-days: 7

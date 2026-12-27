@@ -34,6 +34,16 @@ class TelegramIdentityUiTest {
         }
     }
 
+    @Test fun generatedMusicApplicationConfigurationMatchesSyntheticBuild() {
+        // Test the generated build constants, not runtime desktop env override.
+        // This fixture never receives repository credentials and never calls Yandex.
+        val expected = if (System.getenv("KMP_IDENTITY_PROOF") == "embedded")
+            listOf("fixture-client-id", "fixture-client-secret", "fixture-salt", "fixture-sign-key")
+        else List(4) { "" }
+        assertEquals(expected, listOf(YandexBuildConfig.OAUTH_CLIENT_ID, YandexBuildConfig.OAUTH_CLIENT_SECRET,
+            YandexBuildConfig.MP3_SALT, YandexBuildConfig.SIGN_KEY))
+    }
+
     @Test fun startupMatchesTheBuiltIdentity() {
         val embedded = System.getenv("KMP_IDENTITY_PROOF") == "embedded"
         runDesktopComposeUiTest(780, 560) {

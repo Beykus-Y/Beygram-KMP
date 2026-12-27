@@ -8,6 +8,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ui.*
+import io.xbot.tdlib.api.FormattedText
+import io.xbot.tdlib.api.TdJson
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.awt.Color
@@ -154,7 +156,13 @@ class AttachmentReviewDesktopTest {
                 val content = native.requestsOf("sendMessage").map { it.getValue("input_message_content").jsonObject }
                 assertEquals(listOf("inputMessagePhoto", "inputMessageDocument"), content.map { it["@type"]!!.jsonPrimitive.content })
                 assertEquals("Photo caption", content[0].getValue("caption").jsonObject.getValue("text").jsonPrimitive.content)
-                assertEquals("", content[1].getValue("caption").jsonObject.getValue("text").jsonPrimitive.content)
+                // Pinned tdlib-kmp-client 1.8.71-1.0.0-alpha05 sources:
+                // TdJson.encodeDefaults=false/explicitNulls=false, FormattedText.text=""
+                // and InputMessageDocument.caption=null all describe a blank caption.
+                val tailCaption = content[1]["caption"]
+                val decodedTail = if (tailCaption == null || tailCaption == JsonNull) FormattedText()
+                    else TdJson.decodeFromJsonElement(FormattedText.serializer(), tailCaption)
+                assertEquals(FormattedText(), decodedTail)
                 assertTrue(native.requestsOf("sendMessage").all { it.getValue("reply_to").jsonObject.getValue("message_id").jsonPrimitive.long == 19L })
                 val photo = content[0].getValue("photo").jsonObject
                 assertEquals(80, photo.getValue("width").jsonPrimitive.int)

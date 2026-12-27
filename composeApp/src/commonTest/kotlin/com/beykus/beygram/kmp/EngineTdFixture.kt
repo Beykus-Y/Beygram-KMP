@@ -168,6 +168,11 @@ internal class EngineTdFixture(
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
     data class MusicSearchFixturePage(val messages: List<JsonObject>, val nextOffset: String = "")
     val musicSearchPages = mutableMapOf<Pair<String, String>, MusicSearchFixturePage>()
+    data class CallSearchFixturePage(val messages: List<JsonObject>, val nextOffset: String = "")
+    val callSearchPages = MutableStateFlow<Map<String, CallSearchFixturePage>>(emptyMap())
+    @Volatile var failNextCallSearch = false
+    @Volatile var deferNextCallSearch = false
+    @Volatile var deferredCallSearch: Pair<Pending, JsonObject>? = null
     data class ChatSearchFixturePage(val messages: List<JsonObject>, val nextId: Long, val total: Int = messages.size)
     val chatSearchPages = mutableMapOf<Triple<Long, String, Long>, ChatSearchFixturePage>()
     @Volatile var deferNextChatSearch = false
@@ -360,6 +365,12 @@ internal class EngineTdFixture(
         respond(pending.clientId,pending.extra,body)
     }
     fun answerOk(pending: Pending) = respond(pending.clientId, pending.extra, ok())
+
+    fun answerDeferredCallSearch() {
+        val (pending, page) = checkNotNull(deferredCallSearch)
+        deferredCallSearch = null
+        respond(pending.clientId, pending.extra, page)
+    }
 
     fun answerDeferredChatSearch() {
         val (pending, page) = checkNotNull(deferredChatSearch)
@@ -849,6 +860,24 @@ internal class EngineTdFixture(
                 } else {
                     applyDraftWrite(json)
                     answer(ok())
+                }
+            }
+            "searchCallMessages" -> {
+                if (failNextCallSearch) {
+                    failNextCallSearch = false
+                    answer(error(500, "Call history fixture failure"))
+                } else {
+                    val offset = json["offset"]?.jsonPrimitive?.content.orEmpty()
+                    val page = callSearchPages.value[offset] ?: CallSearchFixturePage(emptyList())
+                    val response = buildJsonObject {
+                        put("@type", "foundMessages"); put("total_count", page.messages.size)
+                        put("next_offset", page.nextOffset)
+                        put("messages", buildJsonArray { page.messages.forEach { add(it) } })
+                    }
+                    if (deferNextCallSearch) {
+                        deferNextCallSearch = false
+                        deferredCallSearch = Pending(clientId, extra, json) to response
+                    } else answer(response)
                 }
             }
             "searchMessages" -> {

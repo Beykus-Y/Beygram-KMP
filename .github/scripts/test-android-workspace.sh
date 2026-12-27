@@ -104,6 +104,18 @@ grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 
 
+# Calls tab exercises the real App host and Back route with synthetic metadata.
+test_class=com.beykus.beygram.kmp.android.CallHistoryAndroidTest
+test_method=compactCallsReadOnlyRouteAndNativeBack
+adb shell run-as com.beykus.beygram.kmp.sandbox rm -f files/compact-call-history.png
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+adb exec-out run-as com.beykus.beygram.kmp.sandbox cat files/compact-call-history.png > build/chat-media-proof/compact-call-history.png
+test -s build/chat-media-proof/compact-call-history.png
+
 # Compare actual Android App composition with the original's synthetic list.
 # Collect frames even if the later geometry/selection assertion fails; no stale proof.
 test_class=com.beykus.beygram.kmp.android.CompactChatListProofAndroidTest

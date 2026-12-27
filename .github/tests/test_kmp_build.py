@@ -40,6 +40,63 @@ class BuildInputsTest(unittest.TestCase):
         with patch.dict(os.environ, {k: "synthetic" for k in builder.OMIT}, clear=False):
             self.assertFalse(builder.OMIT.intersection(builder.clean_env()))
 
+    def test_public_application_config_requires_all_six_and_filters_other_credentials(self):
+        pair = {"TELEGRAM_API_ID":"42","TELEGRAM_API_HASH":"0"*32}
+        complete = dict(pair, **{name:"fixture-"+name for name in builder.PROVIDER})
+        extra = {name:"synthetic-marker" for name in builder.SIGNING + ("GH_TOKEN",)}
+        self.assertEqual(builder.required_public_application_config(dict(complete, **extra)),
+                         dict(complete, **{builder.EMBED:"1"}))
+        for name in builder.PUBLIC_APPLICATION:
+            with self.assertRaises(builder.BuildError) as error:
+                builder.required_public_application_config(dict(complete, **{name:" "}))
+            self.assertIn(name, str(error.exception))
+            self.assertNotIn("fixture-", str(error.exception))
+        for env in (dict(complete, TELEGRAM_API_ID="2147483648"),
+                    dict(complete, TELEGRAM_API_HASH="synthetic-marker"),
+                    dict(complete, SIGN_KEY="synthetic-marker\n")):
+            with self.assertRaises(builder.BuildError) as error:
+                builder.required_public_application_config(env)
+            self.assertNotIn("synthetic-marker", str(error.exception))
+
+    def test_public_application_event_is_exact_main_or_owner_dispatch(self):
+        commit = "a"*40
+        repo = "Beykus-Y/Beygram-KMP"
+        valid = {"GITHUB_ACTIONS":"true","GITHUB_EVENT_NAME":"push",
+                 "GITHUB_REPOSITORY":repo,"GITHUB_REF":"refs/heads/main",
+                 "GITHUB_WORKFLOW_REF":repo+"/.github/workflows/portable-build.yml@refs/heads/main",
+                 "GITHUB_ACTOR":"Beykus-Y","GITHUB_TRIGGERING_ACTOR":"Beykus-Y","GITHUB_SHA":commit}
+        builder.check_public_application_event(valid, commit, commit, "android")
+        manual = dict(valid, GITHUB_EVENT_NAME="workflow_dispatch")
+        builder.check_public_application_event(manual, commit, commit, "windows")
+        for key in ("GITHUB_ACTIONS","GITHUB_EVENT_NAME","GITHUB_REPOSITORY","GITHUB_REF",
+                    "GITHUB_WORKFLOW_REF","GITHUB_ACTOR","GITHUB_TRIGGERING_ACTOR","GITHUB_SHA"):
+            with self.assertRaises(builder.BuildError):
+                builder.check_public_application_event(dict(manual, **{key:"other"}), commit, commit, "android")
+        with self.assertRaises(builder.BuildError):
+            builder.check_public_application_event(valid, commit, "b"*40, "linux")
+        builder.check_public_application_event(dict(valid,
+            GITHUB_WORKFLOW_REF=repo+"/.github/workflows/ios-ipa.yml@refs/heads/main"), commit, commit, "ios")
+        with self.assertRaises(builder.BuildError):
+            builder.check_public_application_event(valid, commit, commit, "ios")
+
+    def test_generated_application_receipt_is_exact_and_errors_are_redacted(self):
+        vals = builder.required_public_application_config(dict(
+            {name:'fixture-$-"' for name in builder.PROVIDER},
+            TELEGRAM_API_ID="42",TELEGRAM_API_HASH="0"*32))
+        base = self.root / "composeApp/build/generated"
+        id_path = base / "telegramIdentity/com/beykus/beygram/kmp/BuildTelegramAppIdentity.kt"
+        y_path = base / "yandex/kotlin/com/beykus/beygram/kmp/YandexBuildConfig.kt"
+        for path in (id_path,y_path):
+            path.parent.mkdir(parents=True)
+        id_path.write_text('internal fun embeddedTelegramIdentity(): TelegramAppIdentity? = TelegramAppIdentity(42, "' + "0"*32 + '")\n')
+        escaped = r'fixture-\$-\"'
+        y_path.write_text("\n".join('const val ' + k + ': String = "' + escaped + '"' for k in builder.PROVIDER))
+        builder.verify_generated_application_config(self.root, vals)
+        y_path.write_text("synthetic-marker")
+        with self.assertRaises(builder.BuildError) as error:
+            builder.verify_generated_application_config(self.root, vals)
+        self.assertNotIn("synthetic-marker", str(error.exception))
+
     def test_rejects_bad_base64_empty_and_oversized_keystores(self):
         self.assertEqual(builder.decode_keystore("AAAB"), b"\0\0\1")
         for value in ("not-base64", "", "YWFh" * 17_000):

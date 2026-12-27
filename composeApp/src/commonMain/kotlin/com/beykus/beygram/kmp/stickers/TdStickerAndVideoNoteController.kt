@@ -70,6 +70,7 @@ internal class TdStickerAndVideoNoteController(
     private val onThumbnailIssued: (ChatMediaRef?) -> ChatMediaRef?,
     fileLocks: SharedMediaFileLocks = SharedMediaFileLocks(),
     private val accessGate: StateFlow<Boolean> = MutableStateFlow(true),
+    private val loadChat: suspend (TdClient, Long) -> Chat = { client, id -> client.send(GetChat(chatId = id)) },
 ) : StickerAndVideoNoteGateway {
     private val td: TdClient get() = tdProvider()
 
@@ -170,7 +171,7 @@ internal class TdStickerAndVideoNoteController(
         if (!currentAccount(generation)) return emptyList()
         if (messages.any { it.isStickerOrVideoNote() }) {
             try {
-                val chat = td.send(GetChat(chatId = chatId))
+                val chat = loadChat(td, chatId)
                 if (!currentAccount(generation)) return emptyList()
                 onChatRemembered(chat)
                 allowedChats.update { it + (chat.id to chat.supportsAppMedia()) }

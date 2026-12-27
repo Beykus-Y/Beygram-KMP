@@ -23,6 +23,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.folders.ChatArchiveGateway
+import com.beykus.beygram.kmp.calls.CallHistoryGateway
+import com.beykus.beygram.kmp.calls.CallHistoryHost
 import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
 import com.beykus.beygram.kmp.contacts.ContactsHost
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
@@ -128,6 +130,8 @@ fun App(
                     },
                     onOpenSaved = { drawerNavigation.requestSaved() },
                     onOpenContacts = { drawerNavigation.requestContacts() },
+                    onOpenCalls = if (gateway is CallHistoryGateway && login == LoginStep.Ready)
+                        ({ drawerNavigation.requestCalls() }) else null,
                     onPlayerPanelOpened = { playerPanelOpenSignal++ },
                     playerPanelCloseSignal = playerPanelCloseSignal,
                 ) {
@@ -232,6 +236,7 @@ private fun TelegramSurface(
     val compactLayout by rememberUpdatedState(LocalDesktopChrome.current.compactLayout)
     val workspaceFocus = androidx.compose.ui.platform.LocalFocusManager.current
     var contactsOpen by remember(gateway) { mutableStateOf(false) }
+    var callsOpen by remember(gateway) { mutableStateOf(false) }
 
     LaunchedEffect(archiveGateway, archiveOpen, archiveVerified, archiveRevision) {
         if (archiveGateway != null && archiveOpen && archiveVerified &&
@@ -244,6 +249,7 @@ private fun TelegramSurface(
             profileChatId = null
             searchOpen = false
             contactsOpen = false
+            callsOpen = false
         }
     }
 
@@ -410,7 +416,7 @@ private fun TelegramSurface(
     LaunchedEffect(gateway, login, selected, reload) {
         if (login != LoginStep.Ready) {
             messages = emptyList(); rows = emptyList(); selected = null
-            searchOpen = false; profileChatId = null; contactsOpen = false
+            searchOpen = false; profileChatId = null; contactsOpen = false; callsOpen = false
             return@LaunchedEffect
         }
         val current = selected
@@ -535,7 +541,15 @@ private fun TelegramSurface(
         LaunchedEffect(drawerNavigation?.contactsRequests) {
             if ((drawerNavigation?.contactsRequests ?: 0) > 0) {
                 searchOpen = false
+                callsOpen = false
                 contactsOpen = true
+            }
+        }
+        LaunchedEffect(drawerNavigation?.callsRequests) {
+            if ((drawerNavigation?.callsRequests ?: 0) > 0 && gateway is CallHistoryGateway) {
+                searchOpen = false
+                contactsOpen = false
+                callsOpen = true
             }
         }
 
@@ -601,9 +615,12 @@ private fun TelegramSurface(
                             it.title.contains("Избран", ignoreCase = true)
                     }
                     if (saved != null) {
-                        contactsOpen = false
-                        searchOpen = false
-                        leaveAttachmentReview { selected = chatRowFor(saved) }
+                        leaveAttachmentReview {
+                            contactsOpen = false
+                            callsOpen = false
+                            searchOpen = false
+                            selected = chatRowFor(saved)
+                        }
                     }
                 }
             }
@@ -616,6 +633,7 @@ private fun TelegramSurface(
                 messages = emptyList()
                 searchOpen = false
                 contactsOpen = false
+                callsOpen = false
                 profileChatId = null
             }
 
@@ -628,13 +646,14 @@ private fun TelegramSurface(
             // search window must resume through its existing draft hold gate.
             WorkspaceSystemBackHandler(
                 enabled = desktopChrome.compactLayout && desktopChrome.chatBackEnabled &&
-                    (openProfileId != null || chat != null || contactsOpen || searchOpen || archiveOpen),
+                    (openProfileId != null || chat != null || callsOpen || contactsOpen || searchOpen || archiveOpen),
             ) {
                 when {
                     openProfileId != null -> profileChatId = null
                     historyRoute.anchorId != null -> returnToLatest()
                     attachment?.handleBack() == true -> Unit
                     chat != null -> closeSelectedChat()
+                    callsOpen -> callsOpen = false
                     contactsOpen -> contactsOpen = false
                     searchOpen -> searchOpen = false
                     archiveOpen -> toggleArchive()
@@ -679,6 +698,7 @@ private fun TelegramSurface(
                 profileRouteAuthEpoch == gateway.authEpoch?.value
 
             val contactsGateway = gateway as? ContactDirectoryGateway
+            val callsGateway = gateway as? CallHistoryGateway
             val hooks = ChatWorkspaceHooks(
                 chatListLeadingSlot = if (archiveGateway != null) ({
                     if (compactLayout) {
@@ -767,12 +787,15 @@ private fun TelegramSurface(
                 }) else null,
                 compactContactsAvailable = contactsGateway != null,
                 compactContactsSelected = contactsOpen,
+                compactCallsAvailable = callsGateway != null,
+                compactCallsSelected = callsOpen,
                 onCompactChats = {
                     searchOpen = false
                     contactsOpen = false
+                    callsOpen = false
                 },
                 chatListHeaderTrailing = if (contactsGateway != null) ({
-                    TextButton(onClick = { searchOpen = false; contactsOpen = true },
+                    TextButton(onClick = { searchOpen = false; callsOpen = false; contactsOpen = true },
                         modifier = Modifier.testTag("contactsNavButton")) { Text("Адресная книга") }
                 }) else null,
                 folderTabsSlot = if (foldersGateway != null && !archiveOpen) {
@@ -823,6 +846,9 @@ private fun TelegramSurface(
                     }
                 } else null,
                 chatListOverride = when {
+                    callsOpen && callsGateway != null -> { listModifier ->
+                        CallHistoryHost(callsGateway, onClose = { callsOpen = false }, modifier = listModifier)
+                    }
                     contactsOpen -> { listModifier ->
                         ContactsHost(
                             gateway = contactsGateway,
