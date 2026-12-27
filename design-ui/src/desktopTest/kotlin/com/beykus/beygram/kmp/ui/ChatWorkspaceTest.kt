@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
@@ -30,6 +31,7 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import org.jetbrains.skia.RuntimeEffect
 
@@ -562,15 +564,16 @@ class ChatWorkspaceTest {
         onNodeWithTag("chatListRow-42").performMouseInput { rightClick() }
         onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).assertIsEnabled().assertIsDisplayed()
         runOnIdle { assertTrue(moves.isEmpty() && opens.isEmpty()) }
-        val retained = assertNotNull(onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true)
-            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val retained = onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true)
+            .fetchSemanticsNode().config[SemanticsProperties.CustomActions]
+            .single { it.label == "В архив" }.action
         runOnIdle { actionScope = Any() }
         onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()
         // Reopening the same chat in a different owner/list scope must not
         // reactivate an action captured from its previous popup.
         onNodeWithTag("chatListRow-42").performSemanticsAction(SemanticsActions.OnLongClick) { it.invoke() }
         onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).assertIsEnabled()
-        runOnIdle { retained.invoke(); assertTrue(moves.isEmpty() && opens.isEmpty()) }
+        runOnIdle { assertFalse(retained.invoke()); assertTrue(moves.isEmpty() && opens.isEmpty()) }
         onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).performClick()
         runOnIdle { assertEquals(listOf(42L), moves); assertTrue(opens.isEmpty()) }
         onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()

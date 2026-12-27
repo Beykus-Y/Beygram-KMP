@@ -57,6 +57,8 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -639,17 +641,27 @@ fun DesktopIconButton(
     tooltip: String? = contentDescription,
     shape: Shape? = null,
 ) {
-    val rowActionClose = LocalChatRowActionClose.current
-    if (rowActionClose != null) {
+    val rowActionContext = LocalChatRowActionContext.current
+    if (rowActionContext != null) {
         val p = workspacePalette.current
-        // Only an actual row-action menu opts in; the real caller supplies the
-        // label and enabled guard. A disposed/dismissed wide menu cannot invoke it.
+        // Both actual menu clicks and the accessible direct action pass
+        // through the same enabled + scope/lifetime guard. A retained accessibility
+        // client callback has no dependence on an already detached click node.
+        val dispatch: () -> Boolean = {
+            if (!enabled || !rowActionContext.close()) false
+            else { onClick(); true }
+        }
         DropdownMenuItem(
             text = { Text(contentDescription) },
             leadingIcon = { DesktopGlyphIcon(glyph, if (enabled) tint ?: p.text else p.disabled, Modifier.size(glyphSize)) },
-            onClick = { if (rowActionClose()) onClick() },
+            onClick = { dispatch() },
             enabled = enabled,
-            modifier = modifier.heightIn(min = 48.dp).semantics { this.contentDescription = contentDescription },
+            modifier = modifier.heightIn(min = 48.dp).semantics {
+                this.contentDescription = contentDescription
+                if (enabled && rowActionContext.directAccessibleAction) {
+                    customActions = listOf(CustomAccessibilityAction(contentDescription, dispatch))
+                }
+            },
         )
         return
     }

@@ -757,11 +757,14 @@ private fun ChatList(
                         onDismissRequest = { if (wideMenu === openedMenu) wideMenu = null },
                         modifier = Modifier.testTag("wideListActions-${chat.id}"),
                     ) {
-                        CompositionLocalProvider(LocalChatRowActionClose provides {
-                            val canRun = lifetime.mounted && openedMenu != null && wideMenu === openedMenu
-                            if (canRun) wideMenu = null
-                            canRun
-                        }) { trailingAction(chat) }
+                        CompositionLocalProvider(LocalChatRowActionContext provides ChatRowActionContext(
+                            close = {
+                                val canRun = lifetime.mounted && openedMenu != null && wideMenu === openedMenu
+                                if (canRun) wideMenu = null
+                                canRun
+                            },
+                            directAccessibleAction = true,
+                        )) { trailingAction(chat) }
                     }
                 }
             }
