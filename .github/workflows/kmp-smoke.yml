@@ -87,6 +87,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ContactsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.FoldersAndSearchTdDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GhostModeFilePersistenceDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTextDraftTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DraftWorkspaceDesktopTest.xml
           if-no-files-found: warn
           retention-days: 5
       - name: Require isolated parity test success as well as the full suite
@@ -194,6 +196,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.FoldersAndSearchTdDesktopTest.xml
             ${{ runner.temp }}/contacts-isolated/ContactsAppTest.xml
             ${{ runner.temp }}/contacts-isolated/exit-code.txt
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTextDraftTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DraftWorkspaceDesktopTest.xml
           if-no-files-found: warn
           retention-days: 5
       - name: Require isolated parity test success as well as the full suite
