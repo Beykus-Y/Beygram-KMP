@@ -715,13 +715,92 @@ class TriggerWordsTdDesktopTest {
         assertEquals(TriggerMuteWindow(102,4_000),window.intersect(TriggerMuteWindow(102,4_000)))
     }
 
-    @Test fun authorizationLifecycleIsIndependentOfMediaGeneration() {
-        assertTrue(acceptUpdateSource(true,true,false),"Same current native client must process lifecycle after media reset")
-        assertTrue(acceptUpdateSource(true,true,true))
-        assertTrue(acceptUpdateSource(true,false,true))
-        assertFalse(acceptUpdateSource(true,false,false))
-        assertFalse(acceptUpdateSource(false,true,true),"Retired source cannot change auth")
-        assertFalse(acceptUpdateSource(false,true,false))
+    @Test fun authorizationLifecycleIsIndependentOfMediaGenerationUntilSerialRetirement() {
+        assertTrue(acceptUpdateSource(true,true,false,false),"Same current native client must process lifecycle after media reset")
+        assertTrue(acceptUpdateSource(true,true,true,false))
+        assertTrue(acceptUpdateSource(true,false,true,false))
+        assertFalse(acceptUpdateSource(true,false,false,false))
+        assertFalse(acceptUpdateSource(false,true,true,false),"Retired source cannot change auth")
+        assertFalse(acceptUpdateSource(false,true,false,false))
+        // Serial retirement may suspend in native Close while td still points
+        // to the old client and media generation has not changed.
+        for (authorization in listOf(false,true)) for (generation in listOf(false,true)) {
+            assertFalse(acceptUpdateSource(true,authorization,generation,true))
+        }
+    }
+
+    @Test fun serialAccountRetirementRevokesRealTriggerAlertBeforeNativeCloseCompletes() = runBlocking {
+        val root = Files.createTempDirectory("trigger-account-retirement")
+        val fixture = EngineTdFixture()
+        val manager = DesktopAccountManager(DesktopAccountRegistry(Files.createDirectory(root.resolve("tdlib"))),fixture)
+        try {
+            withTimeout(20_000) {
+                val first = assertIs<DesktopAccountState.Active>(manager.state.value)
+                loginEngineGatewayToReady(first.gateway)
+                val session = first.gateway.triggerWords
+                val initial = session.state.first { it.identity?.account == fixture.selfUserId && it.storageReady }
+                val owner = assertNotNull(initial.identity)
+                assertTrue(session.replaceRules(owner,initial.revision,listOf(TriggerRule("fixture",TriggerLiteralMode.Contains))))
+                fun incoming(id: Long,chat: Long) = JsonObject(
+                    tdMessageBase(id,chat,tdTextContent("Synthetic fixture"),false).toMutableMap().apply {
+                        put("date",JsonPrimitive(System.currentTimeMillis()/1000L))
+                    }
+                )
+                fun mutedChat(chat: Long) = JsonObject(fixture.chatJson(chat).toMutableMap().apply {
+                    put("notification_settings",buildJsonObject {
+                        put("@type","chatNotificationSettings")
+                        put("use_default_mute_for",false)
+                        put("mute_for",3600)
+                    })
+                })
+                fixture.deferredGetChatIds += 42L
+                fixture.emitNewMessage(incoming(100L,42L))
+                fixture.awaitDeferredGetChat(42L)
+                fixture.answerDeferredGetChat(42L,mutedChat(42L))
+                val alert = session.state.first { it.pending.isNotEmpty() }.pending.single()
+                assertEquals(TriggerMessageKey(42L,100L),alert.key)
+                assertTrue(first.gateway.triggerAlertStillAllowed(alert))
+
+                // An in-flight positive metadata response must not resurrect the
+                // old trigger queue while the native Close ticket is withheld.
+                fixture.deferredGetChatIds += 43L
+                fixture.emitNewMessage(incoming(101L,43L))
+                fixture.awaitDeferredGetChat(43L)
+                fixture.deferClose = true
+                val switching = async { manager.add(first.gateway) }
+                fixture.awaitRequest("close")
+                assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertNull(session.currentIdentity())
+                assertFalse(first.gateway.triggerAlertStillAllowed(alert))
+                assertTrue(session.takePending(owner).isEmpty())
+                fixture.answerDeferredGetChat(43L,mutedChat(43L))
+                fixture.emitNewMessage(incoming(102L,44L))
+                assertNull(session.matchRevision(owner,"fixture"))
+                while (fixture.deferredClose == null) delay(10)
+                fixture.deferClose = false
+                fixture.completeClose()
+                switching.await()
+                assertFalse(first.gateway.triggerAlertStillAllowed(alert))
+                assertTrue(session.takePending(owner).isEmpty())
+                assertTrue(session.state.value.recent.all { it.key == alert.key })
+                assertFalse(fixture.requests.any {
+                    it["@type"]?.jsonPrimitive?.content == "getChat" &&
+                        it["chat_id"]?.jsonPrimitive?.longOrNull == 44L
+                },"Retired collector cannot start metadata work for a queued message")
+
+                val second = assertIs<DesktopAccountState.Active>(manager.state.value)
+                fixture.selfUserId = 101L
+                loginEngineGatewayToReady(second.gateway)
+                val fresh = second.gateway.triggerWords.state.first { it.identity?.account == 101L && it.storageReady }
+                assertTrue(fresh.rules.isEmpty())
+                assertTrue(fresh.pending.isEmpty())
+                assertFalse(second.gateway.triggerAlertStillAllowed(alert))
+            }
+        } finally {
+            manager.shutdown()
+            fixture.finish()
+            root.toFile().deleteRecursively()
+        }
     }
 
     @Test fun initialIdentityCreatesScopeBeforeAnyIncomingMessage() = runBlocking {

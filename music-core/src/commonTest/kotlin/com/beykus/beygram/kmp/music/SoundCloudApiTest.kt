@@ -7,6 +7,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.errors.IOException
+import kotlinx.coroutines.*
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -147,7 +148,7 @@ class SoundCloudApiTest {
         }
     }
 
-    @Test fun resolveStreamPrefersAac160HlsAndValidatesSignedHost() = runTest {
+    @Test fun resolveStreamPrefersAac160HlsAndValidatesSignedHost() = runTest { withContext(Dispatchers.Default) {
         var transcodingPath = ""
         val engine = MockEngine { request ->
             when {
@@ -212,7 +213,7 @@ class SoundCloudApiTest {
         } finally {
             transport.close()
         }
-    }
+    } }
 
     @Test fun mixedPlaylistRowsPreserveAuthoredOrderWithoutDuplicateOrUnrequestedTracks() = runTest {
         val batches = mutableListOf<String>()
@@ -401,4 +402,179 @@ class SoundCloudApiTest {
             transport.close()
         }
     }
+    private fun resolutionTrack(id: String, rendition: String, policy: String = "ALLOW") =
+        """{"id":$id,"title":"Fixture","policy":"$policy","streamable":true,"media":{"transcodings":[
+            {"url":"https://api-v2.soundcloud.com/media/track/$rendition/progressive","preset":"mp3_1_0","snipped":false,"format":{"protocol":"progressive"}}
+        ]}}"""
+
+    @Test fun playbackRetriesWholeResolutionOnlyOnceOnTransientFailure() = runTest { withContext(Dispatchers.Default) {
+        val calls = mutableListOf<String>()
+        val counts = mutableMapOf<String,Int>()
+        val engine = MockEngine { request ->
+            if (request.url.host == "soundcloud.com") htmlResponse()
+            else {
+                val path = request.url.encodedPath
+                calls += path
+                val count = (counts[path] ?: 0)+1
+                counts[path] = count
+                when (path) {
+                    "/tracks/1" -> if (count == 1) jsonResponse("{}",HttpStatusCode.ServiceUnavailable)
+                        else jsonResponse(resolutionTrack("1","one"))
+                    "/media/track/one/progressive" -> jsonResponse("""{"url":"https://fixture.sndcdn.com/fresh-one.mp3"}""")
+                    "/tracks/2" -> jsonResponse(resolutionTrack("2",if (count == 1) "old-two" else "new-two"))
+                    "/media/track/old-two/progressive" -> throw IOException("Synthetic network failure")
+                    "/media/track/new-two/progressive" -> jsonResponse("""{"url":"https://fixture.sndcdn.com/fresh-two.mp3"}""")
+                    "/tracks/3" -> jsonResponse("{}",HttpStatusCode.ServiceUnavailable)
+                    "/tracks/4" -> if (count == 1) jsonResponse("{}",HttpStatusCode.fromValue(425))
+                        else jsonResponse(resolutionTrack("4","four"))
+                    "/media/track/four/progressive" -> jsonResponse("""{"url":"https://fixture.sndcdn.com/fresh-four.mp3"}""")
+                    else -> error("Unexpected synthetic request")
+                }
+            }
+        }
+        val net = MusicTransport(engine)
+        try {
+            val client = SoundCloudClient(net) { 1_000L }
+            assertEquals("https://fixture.sndcdn.com/fresh-one.mp3",
+                assertIs<Lookup.Found<PlaybackStream>>(client.resolveStream("1")).value.url)
+            assertEquals(listOf("/tracks/1","/tracks/1","/media/track/one/progressive"),calls.toList())
+            calls.clear()
+            assertEquals("https://fixture.sndcdn.com/fresh-two.mp3",
+                assertIs<Lookup.Found<PlaybackStream>>(client.resolveStream("2")).value.url)
+            assertEquals(listOf("/tracks/2","/media/track/old-two/progressive","/tracks/2","/media/track/new-two/progressive"),calls.toList())
+            calls.clear()
+            assertEquals(Lookup.Retry(503),client.resolveStream("3"))
+            assertEquals(listOf("/tracks/3","/tracks/3"),calls.toList(),"No third full resolver attempt")
+            calls.clear()
+            assertIs<Lookup.Found<PlaybackStream>>(client.resolveStream("4"))
+            assertEquals(listOf("/tracks/4","/tracks/4","/media/track/four/progressive"),calls.toList())
+        } finally { net.close() }
+    } }
+
+    @Test fun explicitTrackMissingRenditionMissingBlockAuthAndInvalidDoNotRetry() = runTest { withContext(Dispatchers.Default) {
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            if (request.url.host == "soundcloud.com") htmlResponse()
+            else {
+                val path = request.url.encodedPath
+                calls += path
+                when (path) {
+                    "/tracks/1" -> jsonResponse("{}",HttpStatusCode.NotFound)
+                    "/tracks/2" -> jsonResponse(resolutionTrack("2","missing"))
+                    "/media/track/missing/progressive" -> jsonResponse("{}",HttpStatusCode.NotFound)
+                    "/tracks/3" -> jsonResponse(resolutionTrack("3","blocked","BLOCK"))
+                    "/tracks/4" -> jsonResponse("{}",HttpStatusCode.Forbidden)
+                    "/tracks/5" -> jsonResponse(resolutionTrack("5","invalid"))
+                    "/media/track/invalid/progressive" -> jsonResponse("""{"url":"https://invalid.example/stream"}""")
+                    "/tracks/6" -> jsonResponse("{}",HttpStatusCode.Gone)
+                    "/tracks/7" -> jsonResponse(resolutionTrack("7","gone"))
+                    "/media/track/gone/progressive" -> jsonResponse("{}",HttpStatusCode.Gone)
+                    "/search/tracks" -> jsonResponse("{}",HttpStatusCode.Gone)
+                    else -> error("Unexpected synthetic request")
+                }
+            }
+        }
+        val net = MusicTransport(engine)
+        try {
+            val client = SoundCloudClient(net) { 1L }
+            assertEquals(Lookup.Missing,client.resolveStream("1"))
+            assertEquals(Lookup.Retry(404),client.resolveStream("2"),"Missing rendition is not absent track")
+            assertEquals(Lookup.Missing,client.resolveStream("3"))
+            assertEquals(Lookup.Unauthorized,client.resolveStream("4"))
+            assertIs<Lookup.Invalid>(client.resolveStream("5"))
+            assertEquals(Lookup.Missing,client.resolveStream("6"),"Track 410 is explicit absence")
+            assertEquals(Lookup.Retry(404),client.resolveStream("7"),"Gone selected rendition is not absent track")
+            assertEquals(Lookup.Invalid(410),client.searchTracks("fixture"),"Catalog classification is unchanged")
+            assertEquals(listOf("/tracks/1","/tracks/2","/media/track/missing/progressive","/tracks/3","/tracks/4",
+                "/tracks/5","/media/track/invalid/progressive","/tracks/6","/tracks/7","/media/track/gone/progressive",
+                "/search/tracks"),calls.toList())
+        } finally { net.close() }
+    } }
+
+    @Test fun rateLimitIsMonotonicAndSharedAcrossPlaybackTracksButNotCatalogOrYandex() = runTest { withContext(Dispatchers.Default) {
+        var clock = 0L
+        var wall = 784111775000L
+        var limited = true
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            if (request.url.host == "soundcloud.com") htmlResponse()
+            else {
+                val path = request.url.encodedPath
+                calls += path
+                when (path) {
+                    "/tracks/1" -> jsonResponse(resolutionTrack("1","rate"))
+                    "/media/track/rate/progressive" -> if (limited) respond(
+                        "{}",HttpStatusCode.TooManyRequests,headersOf(HttpHeaders.RetryAfter,"120"))
+                        else jsonResponse("""{"url":"https://fixture.sndcdn.com/fresh.mp3"}""")
+                    "/tracks/2" -> jsonResponse(resolutionTrack("2","two"))
+                    "/media/track/two/progressive" -> jsonResponse("""{"url":"https://fixture.sndcdn.com/two.mp3"}""")
+                    "/search/tracks" -> jsonResponse("""{"collection":[]}""")
+                    "/search" -> jsonResponse("""{"result":{"tracks":{"results":[]}}}""")
+                    else -> error("Unexpected synthetic request")
+                }
+            }
+        }
+        val net = MusicTransport(engine)
+        try {
+            val shared = SoundCloudPlaybackRateLimit { clock }
+            val client = SoundCloudClient(net,{ wall },shared)
+            val anotherClient = SoundCloudClient(net,{ wall },shared)
+            assertEquals(Lookup.Retry(429,"120"),client.resolveStream("1"))
+            assertEquals(listOf("/tracks/1","/media/track/rate/progressive"),calls.toList())
+            clock = 119_001; wall -= 86_400_000L // wall clock rollback does not prolong the monotonic cooldown
+            assertEquals(Lookup.Retry(429,"1"),anotherClient.resolveStream("2"))
+            assertEquals(2,calls.size)
+            assertIs<Lookup.Found<List<SoundCloudTrack>>>(client.searchTracks("fixture"))
+            assertIs<Lookup.Found<List<Track>>>(YandexMusic(net) { "fixture-token" }.search("fixture"))
+            assertEquals(listOf("/search/tracks","/search"),calls.takeLast(2))
+            clock = 120_000L; limited = false
+            assertIs<Lookup.Found<PlaybackStream>>(anotherClient.resolveStream("2"))
+            assertEquals(listOf("/tracks/2","/media/track/two/progressive"),calls.takeLast(2))
+        } finally { net.close() }
+    } }
+
+    @Test fun playbackClientIdFetch429DoesNotTryAlternateHostsOrRetry() = runTest { withContext(Dispatchers.Default) {
+        var requests = 0
+        val net = MusicTransport(MockEngine {
+            requests++
+            respond("{}",HttpStatusCode.TooManyRequests,headersOf(HttpHeaders.RetryAfter,"3"))
+        })
+        try {
+            val client = SoundCloudClient(net,{ 1L },{ 0L })
+            assertEquals(Lookup.Retry(429,"3"),client.resolveStream("1"))
+            assertEquals(Lookup.Retry(429,"3"),client.resolveStream("2"))
+            assertEquals(1,requests)
+        } finally { net.close() }
+    } }
+
+    @Test fun cancellationDuringNativeLookupDoesNotResolveAgain() = runTest { withContext(Dispatchers.Default) {
+        var trackCalls = 0
+        val entered = CompletableDeferred<Unit>()
+        val net = MusicTransport(MockEngine { request ->
+            if (request.url.host == "soundcloud.com") htmlResponse()
+            else {
+                trackCalls++
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        })
+        try {
+            val client = SoundCloudClient(net)
+            val operation = launch { client.resolveStream("1") }
+            entered.await()
+            operation.cancelAndJoin()
+            assertEquals(1,trackCalls)
+        } finally { net.close() }
+    } }
+
+    @Test fun retryAfterParsingIsBoundedAndSupportsHttpDate() {
+        assertEquals(120_000L,soundCloudRetryAfterMs("120",0))
+        assertEquals(2_000L,soundCloudRetryAfterMs("Sun, 06 Nov 1994 08:49:37 GMT",784111775000L))
+        assertEquals(0L,soundCloudRetryAfterMs("0",0))
+        assertEquals(86_400_000L,soundCloudRetryAfterMs("9999999999999999999999",0))
+        assertEquals(86_400_000L,soundCloudRetryAfterMs("Sun, 06 Nov 1994 08:49:37 GMT",Long.MIN_VALUE))
+        assertNull(soundCloudRetryAfterMs("-2",0))
+        assertNull(soundCloudRetryAfterMs("invalid",0))
+    }
+
 }

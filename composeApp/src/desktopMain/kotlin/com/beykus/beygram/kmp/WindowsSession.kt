@@ -27,13 +27,13 @@ internal object WindowsSession {
         require(home.isAbsolute)
         val legacy = home.resolve(".beygram-kmp/tdlib").normalize()
         if (!windows) return legacy
-        val oldData = populated(legacy)
+        val oldData = populated(legacy) || DesktopAccountRegistry.hasMetadata(legacy)
         if (roaming == null || !roaming.isAbsolute) {
             check(oldData) { "APPDATA is unavailable. No new Telegram session was created." }
             return legacy
         }
         val fresh = roaming.resolve("BeyGram-KMP/tdlib").normalize()
-        val newData = populated(fresh)
+        val newData = populated(fresh) || DesktopAccountRegistry.hasMetadata(fresh)
         if (fresh == legacy || (newData && oldData && Files.isSameFile(fresh, legacy))) return fresh
         check(!oldData || !newData) {
             "Both the legacy and the AppData TDLib folders contain data. Neither was modified. Close BeyGram and back up both before choosing a session."

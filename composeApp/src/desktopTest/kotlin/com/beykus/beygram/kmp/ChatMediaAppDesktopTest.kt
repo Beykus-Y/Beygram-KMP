@@ -26,6 +26,9 @@ class ChatMediaAppDesktopTest {
         onNodeWithText("Fixture Media").performClick()
         onNodeWithContentDescription("Фото").assertIsDisplayed()
         onNodeWithText("Недоступно здесь").assertIsDisplayed()
+        // The only download action belongs to the available voice; the protected
+        // document is a neutral status card, not a clickable download.
+        onAllNodesWithText("Скачать").assertCountEquals(1)
         runOnIdle { check(gateway.requests.containsAll(setOf(1,3))); check(2 !in gateway.requests && 4 !in gateway.requests && 5 !in gateway.requests) }
         onNodeWithContentDescription("Фото").performClick()
         onNodeWithTag("photoViewerImage").assertIsDisplayed()
@@ -37,6 +40,8 @@ class ChatMediaAppDesktopTest {
         capture("chat-media-progress")
         runOnIdle { gateway.completeVoice() }
         onNodeWithText("Загружено в кэш приложения").assertIsDisplayed()
+        onAllNodesWithText("Скачать").assertCountEquals(0)
+        capture("chat-media-cached")
         runOnIdle { check(4 in gateway.requests && 5 !in gateway.requests) }
     }
 }

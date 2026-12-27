@@ -110,6 +110,32 @@ class PaletteContrastTest {
         }
     }
 
+    @Test fun messageDecorationsAreSubtleWithoutWeakeningMediaTextOrControlRims() {
+        for ((geometry,p) in listOf(
+            classicGeometry to warmLight, classicGeometry to warmDark, classicGeometry to amoledDark,
+            material3Geometry to m3Light, material3Geometry to m3Dark, material3Geometry to amoledM3Dark,
+            glassGeometry to glassLight, glassGeometry to glassDark, glassGeometry to amoledGlassDark,
+        )) {
+            for (original in listOf(p.incomingBubble,p.outgoingBubble)) {
+                val fill = messageBubbleFill(original,geometry)
+                if (geometry.glass) {
+                    assertTrue(fill.alpha >= 0.91f && fill.alpha < 1f)
+                    assertTrue(messageBubbleRim(p).alpha < p.rim.alpha)
+                    // Control rim contrast is tested separately; this is a decorative
+                    // message outline, not the boundary of an interactive control.
+                    val rim = composite(messageBubbleRim(p),composite(fill,p.feed))
+                    assertTrue(ratio(rim,composite(fill,p.feed)) < 3.0)
+                } else assertEquals(original,fill)
+                val effective = composite(fill,p.feed)
+                assertTrue(ratio(p.text,effective) >= 4.5)
+                // Media status/duration uses this semantic ink on both message directions.
+                assertTrue(ratio(p.outgoingMuted,effective) >= 4.5)
+            }
+            assertTrue(ratio(p.text,p.panel.copy(alpha=1f)) >= 4.5)
+            assertTrue(ratio(p.muted,p.panel.copy(alpha=1f)) >= 4.5)
+        }
+    }
+
     @Test fun profileMediaTileHandlesIntMinValueMessageId() = runDesktopComposeUiTest(360, 760) {
         val items = listOf(
             UiSharedMediaItem(Int.MIN_VALUE.toLong(), "Edge", subtitle = "Фото"),

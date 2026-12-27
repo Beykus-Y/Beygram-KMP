@@ -32,7 +32,16 @@ fun main(args: Array<String>) {
 
 private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?) {
     var verifiedVersion: String? = null
-    val gateway = TdGateway(dir.toString())
+    // Smoke remains on the original disposable single-client path.
+    val smokeGateway = if (smoke) TdGateway(dir.toString()) else null
+    val accounts = if (smoke) null else try {
+        DesktopAccountManager(DesktopAccountRegistry(dir))
+    } catch (_: Exception) {
+        javax.swing.JOptionPane.showMessageDialog(null,
+            "Не удалось безопасно открыть список аккаунтов. Существующие данные не изменены.",
+            "BeyGram KMP", javax.swing.JOptionPane.ERROR_MESSAGE)
+        return
+    }
     val appearance = if (smoke) null else DesktopAppearance(dir.resolveSibling("appearance.txt"))
     try {
         application(exitProcessOnExit = false) {
@@ -42,23 +51,27 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
                 val documents = remember { DesktopDocuments { window } }
                 LaunchedEffect(lightChrome, window) { WindowsShell.decorate(window, lightChrome) }
                 CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides !smoke) {
-                    App(
-                        gateway = gateway,
-                        documentChooser = if (smoke) null else documents,
-                        appearanceStore = appearance,
-                        onLightChrome = { light, _ -> lightChrome = light },
-                        enableNotifications = !smoke,
-                        onOpenWindow = {
-                            window.isVisible = true
-                            window.toFront()
-                            window.requestFocus()
-                        },
-                        onExitApplication = ::exitApplication,
-                        onCheckUpdates = if (smoke) null else ({ WindowsShell.checkForUpdates(window, shellScope, ::exitApplication) }),
-                    )
+                    val accountContent: @Composable (TdGateway) -> Unit = { gateway ->
+                        App(
+                            gateway = gateway,
+                            documentChooser = if (smoke) null else documents,
+                            appearanceStore = appearance,
+                            onLightChrome = { light, _ -> lightChrome = light },
+                            enableNotifications = !smoke,
+                            onOpenWindow = {
+                                window.isVisible = true
+                                window.toFront()
+                                window.requestFocus()
+                            },
+                            onExitApplication = ::exitApplication,
+                            onCheckUpdates = if (smoke) null else ({ WindowsShell.checkForUpdates(window, shellScope, ::exitApplication) }),
+                        )
+                    }
+                    if (accounts != null) DesktopAccountWorkspace(accounts, lightChrome, accountContent)
+                    else accountContent(checkNotNull(smokeGateway))
                 }
                 if (smoke) LaunchedEffect(Unit) {
-                    val version = withTimeout(30_000) { gateway.start() }
+                    val version = withTimeout(30_000) { checkNotNull(smokeGateway).start() }
                     check(version == "1.8.71") { "Unexpected TDLib version" }
                     withTimeout(30_000) { while (!window.isShowing) delay(50) }
                     verifiedVersion = version
@@ -70,7 +83,9 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
     } finally {
         // Shutdown must never throw TimeoutCancellationException out of finally.
         runCatching {
-            runBlocking { withTimeout(15_000) { gateway.shutdown() } }
+            runBlocking { withTimeout(15_000) {
+                if (accounts != null) accounts.shutdown() else smokeGateway?.shutdown()
+            } }
         }
         // The desktop mihomo process must not outlive the window, even if TDLib shutdown times out.
         runCatching { com.beykus.beygram.kmp.proxy.mihomo.DesktopMihomoRuntime.shutdown() }

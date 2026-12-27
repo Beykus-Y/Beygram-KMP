@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.*
@@ -51,6 +52,33 @@ class DesktopAppearanceTest {
         onNodeWithText("AMOLED").assertIsSelected()
         onNodeWithText("Material 3").assertIsSelected()
         onNodeWithText("Готово").performClick()
+    }
+
+    @Test fun compactAmoledAppearanceIsOpaqueWithReachableFooterAndLastChoice() = runDesktopComposeUiTest(320,640) {
+        val store = AppearanceFixture().apply { record = "1:Amoled:LiquidGlass" }
+        val gateway = AppearanceGateway()
+        setContent { App(gateway,appearanceStore=store) }
+        onNodeWithContentDescription("Оформление").performClick()
+        onNodeWithTag("appearanceDone").assertIsDisplayed()
+        val surface = onNodeWithTag("appearanceDialogSurface")
+        surface.assertIsDisplayed()
+        val frame = surface.captureToImage()
+        // The narrow side gutter is inside the panel, away from text/row fill/rim.
+        // On this fixture at density 1 the opaque AMOLED surface is #0A0A0D.
+        val pixel = IntArray(1)
+        frame.readPixels(pixel,startX=5,startY=frame.height/2,width=1,height=1)
+        val rgb = pixel[0] and 0x00ffffff
+        assertEquals(0x000A0A0D,rgb,"Modal surface must mask the underlying workspace")
+        onNodeWithTag("appearanceStyleClassic").performScrollTo().performClick().assertIsSelected()
+        onNodeWithTag("appearanceStyleLiquidGlass").performScrollTo().performClick().assertIsSelected()
+        onNodeWithTag("appearanceDone").assertIsDisplayed()
+        val path = java.io.File("build/reports/chat-media-frames","appearance-compact-amoled.png")
+        path.parentFile.mkdirs()
+        org.jetbrains.skia.Image.makeFromBitmap(surface.captureToImage().asSkiaBitmap()).use { image ->
+            checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { path.writeBytes(it.bytes) }
+        }
+        onNodeWithTag("appearanceDone").performClick()
+        runOnIdle { assertEquals("1:Amoled:LiquidGlass",store.record) }
     }
 
     @Test fun appearanceRemainsReachableInNarrowRtlAtTwoHundredPercentFontScale() = runDesktopComposeUiTest(320,800) {
