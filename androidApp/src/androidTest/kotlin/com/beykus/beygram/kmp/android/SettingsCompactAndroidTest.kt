@@ -24,7 +24,7 @@ import java.io.File
 class SettingsCompactAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun compactSettingsRootOpensRealControlsAndNativeBackReturnsToRoot() = with(compose) {
+    @Test fun compactSettingsRootOpensRealControlsAndNativeBackReturnsToRoot(): Unit = with(compose) {
         val gateway = SettingsAndroidFixture()
         val instrument = InstrumentationRegistry.getInstrumentation()
         val appearance = object : AppearanceStore {

@@ -7,6 +7,8 @@ import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -99,6 +101,23 @@ internal class AttachmentDraft(
         // Removing the ambiguous row only clears the draft; never remove a possibly queued upload.
         entries = entries.filterNot { it.document === document }
         error = null
+    }
+
+    /** Reorder the same staged objects used by sendAll, never a visual-only list.
+     * canSend includes the live-window action gate; a retained callback cannot reorder in history.
+     * An ambiguous submission must be explicitly resolved/removed before reordering.
+     */
+    fun canMove(document: LocalDocument, offset: Int): Boolean {
+        if (!canSend || !current() || (offset != -1 && offset != 1)) return false
+        val index = entries.indexOfFirst { it.document === document }
+        return index >= 0 && index + offset in entries.indices
+    }
+
+    fun move(document: LocalDocument, offset: Int) {
+        if (!canMove(document, offset)) return
+        val index = entries.indexOfFirst { it.document === document }
+        // Keep the entire row/identity and its upload ownership, including identical filenames.
+        entries = entries.toMutableList().apply { add(index + offset, removeAt(index)) }
     }
 
     suspend fun pick(chooser: DocumentChooser) {
@@ -218,6 +237,22 @@ internal fun rememberAttachmentActions(
                                     if (row.submission == AttachmentSubmission.Uncertain) {
                                         Text("Проверьте чат", color = MaterialTheme.colors.error)
                                     }
+                                }
+                                if (state.entries.size > 1) {
+                                    IconButton(
+                                        enabled = state.canMove(document, -1),
+                                        modifier = Modifier.testTag("attachmentEarlier-$index").semantics {
+                                            contentDescription = "Переместить файл ${index + 1} раньше"
+                                        },
+                                        onClick = { state.move(document, -1) },
+                                    ) { Text("↑") }
+                                    IconButton(
+                                        enabled = state.canMove(document, 1),
+                                        modifier = Modifier.testTag("attachmentLater-$index").semantics {
+                                            contentDescription = "Переместить файл ${index + 1} позже"
+                                        },
+                                        onClick = { state.move(document, 1) },
+                                    ) { Text("↓") }
                                 }
                                 TextButton(
                                     enabled = !state.pending,

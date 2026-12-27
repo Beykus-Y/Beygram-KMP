@@ -6,3 +6,7 @@ adb shell am instrument -w -r -e class 'com.beykus.beygram.kmp.android.MobileApp
 grep -F 'OK (1 test)' music-test-result.txt
 adb exec-out run-as com.beykus.beygram.kmp.sandbox cat files/music-android.png > music-android.png
 test -s music-android.png
+for frame in music-home-android music-home-playing-android; do
+    adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "$frame.png"
+    test -s "$frame.png"
+done
