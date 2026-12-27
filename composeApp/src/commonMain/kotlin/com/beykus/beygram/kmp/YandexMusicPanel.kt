@@ -52,6 +52,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -770,14 +772,14 @@ internal fun YandexMusicPanel(
     fun playTrack(track: Track, queueSource: List<Track> = listOf(track),
                   authority: YandexLibraryAuthority? = null, stillWanted: () -> Boolean = { true },
                   occurrence: AlbumOccurrence? = null,
-                  report: (String) -> Unit) {
+                  report: (String) -> Unit): Boolean {
         val generation = controller.signInGeneration
         fun current() = scope.isActive && controller.signInGeneration == generation && controller.tokens != null && stillWanted() &&
             (authority == null || currentAuthority(authority)) &&
             (occurrence == null || (authority == occurrence.page.authority && openPage === occurrence.page &&
                 collectionTicket == occurrence.ticket && collectionTracks === occurrence.source &&
                 queueSource === occurrence.source && occurrence.matches(track)))
-        if (!current() || resolving != null) return
+        if (!current() || resolving != null) return false
         val capturedAlbumQueue = albumQueueBinding
         fun exactAlbumOccurrenceActive(): Boolean = occurrence != null &&
             albumQueueBinding === capturedAlbumQueue &&
@@ -846,6 +848,7 @@ internal fun YandexMusicPanel(
                 if (controller.signInGeneration == generation) resolving = null
             }
         }
+        return true
     }
 
     fun toggleLike(track: Track, authority: YandexLibraryAuthority? = libraryAuthority,
@@ -1101,10 +1104,10 @@ internal fun YandexMusicPanel(
         val activeAlbumIndex = albumPage?.let {
             albumQueueBinding?.activeIndex(session, AlbumOccurrence(it, displayedTicket, tracks, 0))
         }
-        fun playCollectionOccurrence(index: Int, track: Track) {
-            val authority = displayedAuthority ?: return
+        fun playCollectionOccurrence(index: Int, track: Track): Boolean {
+            val authority = displayedAuthority ?: return false
             val occurrence = albumPage?.let { AlbumOccurrence(it, displayedTicket, tracks, index) }
-            playTrack(track, tracks, authority, ::currentPage, occurrence) { collectionNote = it }
+            return playTrack(track, tracks, authority, ::currentPage, occurrence) { collectionNote = it }
         }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1935,7 +1938,7 @@ internal fun YandexTrackListCard(
     onLike: (Track) -> Unit,
     onOpenAlbum: ((Track) -> Unit)? = null,
     activeOccurrenceIndex: Int? = null,
-    onPlayOccurrence: ((Int, Track) -> Unit)? = null,
+    onPlayOccurrence: ((Int, Track) -> Boolean)? = null,
 ) {
     val p = workspaceColors()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1967,7 +1970,7 @@ internal fun YandexTrackListCard(
                             isActive = isActive,
                             isPlaying = isActive && activePlaying,
                             occurrenceIndex = index.takeIf { onPlayOccurrence != null },
-                            onPlay = { if (onPlayOccurrence != null) onPlayOccurrence(index, track) else onPlay(track) },
+                            onPlay = { if (onPlayOccurrence != null) onPlayOccurrence(index, track) else { onPlay(track); true } },
                             onLike = { onLike(track) },
                             onOpenAlbum = if (onOpenAlbum != null && track.albumId?.let(::validYandexAlbumId) == true)
                                 { { onOpenAlbum(track) } } else null,
@@ -1989,18 +1992,26 @@ private fun YandexTrackRow(
     liking: Boolean,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
-    onPlay: () -> Unit,
+    onPlay: () -> Boolean,
     onLike: () -> Unit,
     onOpenAlbum: (() -> Unit)? = null,
     occurrenceIndex: Int? = null,
 ) {
     val p = workspaceColors()
     val enabled = canPlay && (!busy || isActive) && !resolving
+    // Like the real chat-list menu action, both click surfaces and the direct
+    // accessibility action dispatch the same enabled + page/owner guarded
+    // callback. It remains safe when an accessibility client retains it after
+    // the Compose clickable node (and its feedback sound local) is detached.
+    val dispatchPlay: () -> Boolean = { enabled && onPlay() }
     Row(
         Modifier
             .fillMaxWidth()
             .then(if (isActive) Modifier.background(p.selection) else Modifier)
-            .then(if (enabled) Modifier.clickable(onClick = onPlay) else Modifier)
+            .then(if (enabled) Modifier.clickable(onClick = { dispatchPlay() }) else Modifier)
+            .then(if (enabled && occurrenceIndex != null) Modifier.semantics {
+                customActions = listOf(CustomAccessibilityAction(if (isPlaying) "Пауза" else "Слушать", dispatchPlay))
+            } else Modifier)
             .padding(horizontal = 12.dp, vertical = 9.dp)
             .testTag(if (occurrenceIndex != null) {
                 if (isActive) "yandexActiveAlbumTrack-$occurrenceIndex" else "yandexAlbumTrack-$occurrenceIndex"
@@ -2058,7 +2069,7 @@ private fun YandexTrackRow(
             )
         }
         if (canPlay) {
-            TextButton(enabled = enabled, onClick = onPlay) {
+            TextButton(enabled = enabled, onClick = { dispatchPlay() }) {
                 Text(
                     when {
                         resolving -> "…"

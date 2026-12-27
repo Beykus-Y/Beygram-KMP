@@ -510,8 +510,11 @@ class YandexMusicPanelTest {
             assertEquals("Other album first", player.currentTrack?.title)
             phase("capture-old-page")
             val stalePageClick = onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true)
-                .fetchSemanticsNode().config[SemanticsActions.OnClick].action
-            track(1)
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Слушать" }.action
+            // The identical real action is accepted while attached and then
+            // rejected after Back; it is not the detached framework click node.
+            runOnIdle { assertTrue(stalePageClick()) }
             waitUntil(timeoutMillis = 6_000) { firstLate.isCompleted }
             back()
             album("a")
@@ -522,7 +525,7 @@ class YandexMusicPanelTest {
             assertEquals(3, deck.loads.get())
             assertEquals("Other album first", player.currentTrack?.title)
             onNodeWithTag("yandexActiveAlbumTrack-0").assertDoesNotExist()
-            runOnIdle { stalePageClick?.invoke() }
+            runOnIdle { assertTrue(!stalePageClick()) }
             waitForIdle()
             assertEquals(1, paths.count { it == "/tracks/1/download-info" })
 
@@ -530,19 +533,20 @@ class YandexMusicPanelTest {
             // Wait for the first resolver's UI to retire before launching this request.
             waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithTag("yandexAlbumTrack-1").fetchSemanticsNodes().isNotEmpty() &&
-                    onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true).fetchSemanticsNode().config.contains(SemanticsActions.OnClick)
+                    onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true).fetchSemanticsNode().config.contains(SemanticsActions.CustomActions)
             }
             phase("capture-old-owner")
             val staleOwnerClick = onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true)
-                .fetchSemanticsNode().config[SemanticsActions.OnClick].action
-            track(1)
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Слушать" }.action
+            runOnIdle { assertTrue(staleOwnerClick()) }
             waitUntil(timeoutMillis = 6_000) { secondLate.isCompleted }
             phase("logout")
             onNodeWithText("Выйти").performScrollTo().performClick()
             waitUntil(timeoutMillis = 6_000) { onAllNodesWithTag("yandexSignInStart").fetchSemanticsNodes().isNotEmpty() }
             phase("release-old-owner")
             secondRelease.complete(Unit)
-            runOnIdle { staleOwnerClick?.invoke() }
+            runOnIdle { assertTrue(!staleOwnerClick()) }
             waitForIdle()
             assertEquals(2, paths.count { it == "/tracks/1/download-info" })
             assertEquals(3, deck.loads.get())
