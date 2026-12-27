@@ -142,7 +142,7 @@ class ChatSearchAppTest {
                     else -> "message $id"
                 }))
             }
-            chatHistories[42] = history.toMutableList()
+            chatHistories[42] = history.toMutableList().apply { this[89] = pinFixtureRow(90, 42, "Ordinary active pin") }
             chatSearchPages[Triple(42L, "old", 0L)] = EngineTdFixture.ChatSearchFixturePage(listOf(history[17]), 0)
             chatSearchPages[Triple(42L, "needle", 0L)] = EngineTdFixture.ChatSearchFixturePage(
                 listOf(history[19], tdMessageBase(77, 43, tdTextContent("foreign hit"))), 19, 2)
@@ -187,6 +187,8 @@ class ChatSearchAppTest {
             historyOpened = true
             onNodeWithText("recent 100").assertIsDisplayed()
             onNodeWithText("needle target").assertDoesNotExist()
+            waitUntil(conditionDescription = "native pinned preview visible in latest", timeoutMillis = 8_000) { exists("pinnedPreview") }
+            onNodeWithTag("pinnedPreview").assertIsDisplayed()
             waitUntil(conditionDescription = "native document owner verified before explicit picker", timeoutMillis = 8_000) {
                 gateway.verifiedDocumentOwner.value != null
             }
@@ -233,7 +235,9 @@ class ChatSearchAppTest {
             onNodeWithTag("composerField").assertTextContains("local historical draft")
             native.answerDeferredDraft()
             native.emitDraft(42, null, apply = false)
-            val nativeQueries = native.requestsOf("searchChatMessages")
+            onNodeWithTag("pinnedPreview").assertDoesNotExist()
+            onNodeWithTag("pinnedListOpen").assertDoesNotExist()
+            val nativeQueries = native.requestsOf("searchChatMessages").filterNot { it["filter"]?.jsonObject?.get("@type")?.jsonPrimitive?.content == "searchMessagesFilterPinned" }
             assertEquals(listOf("old", "needle", "needle"), nativeQueries.map { it["query"]?.jsonPrimitive?.content })
             assertTrue(nativeQueries.all { it["chat_id"]?.jsonPrimitive?.long == 42L })
             assertEquals(19L, nativeQueries.last().getValue("from_message_id").jsonPrimitive.long)
@@ -250,6 +254,8 @@ class ChatSearchAppTest {
             // A real update arrives while the old context is open: latest
             // history must remain suspended until the explicit return action.
             trace.phase("live update during history")
+            fun pinCalls() = native.requestsOf("searchChatMessages").count { it["filter"]?.jsonObject?.get("@type")?.jsonPrimitive?.content == "searchMessagesFilterPinned" }
+            val pinsBefore = pinCalls()
             val before = latestCalls()
             val incoming = tdMessageBase(101, 42, tdTextContent("recent live 101"))
             native.chatHistories.getValue(42).add(incoming)
@@ -262,6 +268,8 @@ class ChatSearchAppTest {
             onNodeWithText("needle target").assertIsDisplayed()
             onNodeWithText("recent live 101").assertDoesNotExist()
             assertEquals(before, latestCalls(), "historical window must not fetch latest on new-message update")
+            assertEquals(pinsBefore, pinCalls(), "historical window must not re-open the active pin session")
+            assertTrue(native.requestsOf("pinChatMessage").isEmpty() && native.requestsOf("unpinChatMessage").isEmpty())
             assertEquals(1, native.requestsOf("setChatDraftMessage").size)
             onNodeWithTag("composerField").assertTextContains("local historical draft")
             assertTrue(native.requestsOf("viewMessages").isEmpty())
@@ -288,6 +296,8 @@ class ChatSearchAppTest {
             onNodeWithText("needle target").assertDoesNotExist()
             waitUntil(conditionDescription = "live composer resumed", timeoutMillis = 8_000) { enabled("composerField") }
             onNodeWithTag("composerField").assertIsEnabled()
+            waitUntil(conditionDescription = "active pin preview restored only after return", timeoutMillis = 8_000) { exists("pinnedPreview") }
+            assertTrue(pinCalls() > pinsBefore)
             onNodeWithTag("composerField").assertTextContains("local historical draft")
             assertTrue(latestCalls() > before)
             onNodeWithText("synthetic-document.txt").assertIsDisplayed()

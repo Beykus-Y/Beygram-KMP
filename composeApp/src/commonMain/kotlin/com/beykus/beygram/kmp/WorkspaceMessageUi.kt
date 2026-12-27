@@ -26,6 +26,7 @@ internal fun workspaceMessageDecorator(
     safeCopy: (String) -> Boolean,
     onError: (String) -> Unit,
     refreshReactions: suspend (Long, Long) -> Unit,
+    managePin: ((UiMessage) -> (() -> Unit)?)? = null,
 ): (@Composable (UiMessage, @Composable () -> Unit) -> Unit)? {
     if (interactions == null || chat == null) return null
     return { msg, content ->
@@ -36,6 +37,7 @@ internal fun workspaceMessageDecorator(
             canEdit = msg.outgoing && !msg.deleted && msg.id > 0L && msg.text.isNotBlank(),
             canForward = !msg.deleted && msg.id > 0L,
             canDelete = !msg.deleted && msg.id > 0L,
+            onManagePin = managePin?.invoke(msg),
             onAction = { action ->
                 when (action) {
                     UiMessageAction.Reply -> scope.launch {

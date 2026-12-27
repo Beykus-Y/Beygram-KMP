@@ -702,6 +702,7 @@ private fun ThreadPane(
         // Slim 36dp flat player strip directly under the header.
         val player: (@Composable () -> Unit)? = chatTopPlayer ?: trackPlayer
         if (player != null) player()
+        hooks.pinnedMessagesSlot?.invoke()
 
         val scroll = rememberLazyListState()
         val grouped = remember(state.messages) {

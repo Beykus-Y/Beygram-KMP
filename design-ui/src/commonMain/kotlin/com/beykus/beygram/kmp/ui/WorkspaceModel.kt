@@ -123,6 +123,8 @@ data class ChatWorkspaceHooks(
     val folderRailBottomSlot: (@Composable () -> Unit)? = null,
     /** Slim 36dp player strip rendered directly under the chat header. */
     val chatTopPlayerSlot: (@Composable () -> Unit)? = null,
+    /** Actual native pinned-message preview, independent of the media player strip. */
+    val pinnedMessagesSlot: (@Composable () -> Unit)? = null,
     /** Desktop right inspector panel (chat profile), rendered beside the message feed. */
     val rightInspectorSlot: (@Composable () -> Unit)? = null,
     val onOpenSearch: (() -> Unit)? = null,
