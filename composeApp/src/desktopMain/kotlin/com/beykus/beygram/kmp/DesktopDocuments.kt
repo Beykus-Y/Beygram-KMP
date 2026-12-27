@@ -16,7 +16,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Native file dialog owned by the app window so it never opens behind the main frame. */
-internal class DesktopDocuments(private val owner: () -> Frame? = { null }) : DocumentChooser {
+internal class DesktopDocuments(private val outbox: DesktopAttachmentOutbox, private val owner: () -> Frame? = { null }) : DocumentChooser {
+    suspend fun restore(gateway: TdGateway) = outbox.restore(gateway)
     override suspend fun choose(): LocalDocument? = pick(multiple = false, photos = false).singleOrNull()
 
     override suspend fun chooseMany(): List<LocalDocument> = pick(multiple = true, photos = false)
@@ -45,7 +46,7 @@ internal class DesktopDocuments(private val owner: () -> Frame? = { null }) : Do
         }
         }
         // Decode the bounded thumbnail off the AWT/Compose event thread.
-        return withContext(Dispatchers.IO) { validateDesktopDocuments(selected, photos) }
+        return outbox.stage(selected, photos)
     }
 }
 

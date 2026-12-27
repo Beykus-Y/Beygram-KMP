@@ -348,7 +348,7 @@ class AttachmentDraftTest {
             calls += Triple(row.document.displayName, caption, reply)
             if (row.document === b) throw DocumentNotQueuedException()
         }
-        assertEquals(listOf(Triple("a","caption",19L),Triple("b","",19L)), calls)
+        assertEquals(listOf<Triple<String,String,Long?>>(Triple("a","caption",19L),Triple("b","",19L)), calls)
         assertEquals(listOf(b,c), draft.entries.map { it.document })
         assertEquals(1, consumes)
         assertEquals(0, completes)
@@ -356,7 +356,7 @@ class AttachmentDraftTest {
         draft.sendBatch("", 19L, { true }, { fail("Empty retry caption must not clear draft") }, { completes++ }) { row, caption, reply, guard ->
             assertTrue(guard()); calls += Triple(row.document.displayName, caption, reply)
         }
-        assertEquals(listOf(Triple("a","caption",19L),Triple("b","",19L),Triple("b","",19L),Triple("c","",19L)),calls)
+        assertEquals(listOf<Triple<String,String,Long?>>(Triple("a","caption",19L),Triple("b","",19L),Triple("b","",19L),Triple("c","",19L)),calls)
         assertEquals(1, completes)
         assertTrue(discarded.isEmpty())
     }

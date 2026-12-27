@@ -8,6 +8,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.Canvas
+import android.graphics.Color
+import java.io.OutputStream
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.asImageBitmap
 import com.beykus.beygram.kmp.LocalPhoto
 import com.beykus.beygram.kmp.validAttachmentPhoto
@@ -162,7 +169,8 @@ private suspend fun stageDocument(
                 }
             }
             if (total == 0L) throw DocumentSelectionException(DocumentError.Empty)
-            val photo = if (photos) validatedAndroidPhoto(target) ?: throw DocumentSelectionException(DocumentError.UnsupportedPhoto) else null
+            val remaining = MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length) - 512L
+            val photo = if (photos) prepareAndroidPhoto(target, folder, remaining) else null
             ownedDocument(folder,target, photo).also(staged)
         } catch (e: Exception) {
             folder.deleteRecursively()
@@ -219,18 +227,64 @@ internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway,
     for ((owner,chat,message,document) in pending) gateway.restoreDocument(owner,chat,message,document)
 }
 
-/** Private account-owned staged copy; decoder reports true format/dimensions. */
-private fun validatedAndroidPhoto(file: File): LocalPhoto? = runCatching {
-    val size = file.length()
-    val modified = file.lastModified()
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.path, bounds)
-    require(bounds.outMimeType in setOf("image/jpeg", "image/png"))
-    require(validAttachmentPhoto(bounds.outWidth, bounds.outHeight, size))
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 320) sample *= 2
-    val thumb = checkNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }))
-    LocalPhoto(bounds.outWidth, bounds.outHeight, thumb.asImageBitmap(), stillValid = {
-        withContext(Dispatchers.IO) { file.isFile && file.length() == size && file.lastModified() == modified }
-    })
-}.getOrNull()
+/** Source-confirmed Android OutgoingMediaImporter normalization: exact bounded
+ * target size, software decode, 20:1 padding, preserve alpha PNG otherwise JPEG88.
+ * Original selected bytes stay in content/ for the explicit File choice.
+ */
+private fun prepareAndroidPhoto(file: File, folder: File, available: Long): LocalPhoto {
+    val limit = available.coerceAtMost(10L * 1024 * 1024)
+    if (limit <= 0L) throw DocumentSelectionException(DocumentError.OutboxFull)
+    try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        require(bounds.outMimeType in setOf("image/jpeg", "image/png"))
+        require(bounds.outWidth in 1..16_384 && bounds.outHeight in 1..16_384 &&
+            bounds.outWidth.toLong() * bounds.outHeight <= 64_000_000L)
+        val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val scale = (maxOf(info.size.width, info.size.height) / 2560.0).coerceAtLeast(1.0)
+            decoder.setTargetSize((info.size.width / scale).roundToInt().coerceAtLeast(1),
+                (info.size.height / scale).roundToInt().coerceAtLeast(1))
+        }
+        try {
+            val alpha = decoded.hasAlpha() && bounds.outMimeType == "image/png"
+            val width = maxOf(decoded.width, ceil(decoded.height / 20.0).toInt())
+            val height = maxOf(decoded.height, ceil(decoded.width / 20.0).toInt())
+            val normalized = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(normalized).apply {
+                    drawColor(if (alpha) Color.TRANSPARENT else Color.WHITE)
+                    drawBitmap(decoded, (width - decoded.width) / 2f, (height - decoded.height) / 2f, null)
+                }
+                val output = File(folder, if (alpha) "photo.png" else "photo.jpg")
+                output.outputStream().use { fileOut ->
+                    val bounded = object : OutputStream() {
+                        var count = 0L
+                        override fun write(b: Int) { require(++count <= limit); fileOut.write(b) }
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            count += len
+                            require(count <= limit)
+                            fileOut.write(b, off, len)
+                        }
+                    }
+                    check(normalized.compress(if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, bounded))
+                }
+                val size = output.length()
+                val modified = output.lastModified()
+                require(validAttachmentPhoto(width, height, size))
+                val scale = (maxOf(width, height) / 320.0).coerceAtLeast(1.0)
+                val thumb = Bitmap.createScaledBitmap(normalized, (width / scale).roundToInt().coerceAtLeast(1),
+                    (height / scale).roundToInt().coerceAtLeast(1), true)
+                // createScaledBitmap may return the same Bitmap when input already
+                // fits 320 px; the preview must retain its own pixels after cleanup.
+                val preview = if (thumb === normalized) checkNotNull(thumb.copy(Bitmap.Config.ARGB_8888, false)) else thumb
+                return LocalPhoto(width, height, preview.asImageBitmap(), stillValid = {
+                    withContext(Dispatchers.IO) {
+                        directOwnedChild(folder, output) && output.isFile && output.length() == size && output.lastModified() == modified
+                    }
+                }, nativePath = output.absolutePath, sizeBytes = size)
+            } finally { normalized.recycle() }
+        } finally { decoded.recycle() }
+    } catch (e: DocumentSelectionException) { throw e }
+    catch (_: Exception) { throw DocumentSelectionException(DocumentError.UnsupportedPhoto) }
+}

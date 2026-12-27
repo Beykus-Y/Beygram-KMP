@@ -14,6 +14,7 @@ internal fun attachmentInputContent(document: LocalDocument, asPhoto: Boolean, c
         caption = formatted,
     )
     val photo = document.photo ?: throw DocumentNotQueuedException()
-    require(validAttachmentPhoto(photo.width, photo.height, document.sizeBytes ?: 0L))
-    return InputMessagePhoto(photo = InputPhoto(photo = file, width = photo.width, height = photo.height), caption = formatted)
+    require(validAttachmentPhoto(photo.width, photo.height, photo.sizeBytes ?: document.sizeBytes ?: 0L))
+    return InputMessagePhoto(photo = InputPhoto(photo = photo.nativePath?.let { InputFileLocal(path = it) } ?: file,
+        width = photo.width, height = photo.height), caption = formatted)
 }

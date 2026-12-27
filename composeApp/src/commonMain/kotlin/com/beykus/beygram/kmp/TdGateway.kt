@@ -107,6 +107,9 @@ class TdGateway internal constructor(
         persistGhost = false,
     )
 
+    /** Desktop host resolves its own private, per-account staged upload directory. */
+    internal val attachmentDatabaseDirectory: String get() = databaseDirectory
+
     private val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clientFlow = MutableStateFlow(TdClient.create(native, lifetime))
@@ -2085,7 +2088,7 @@ class TdGateway internal constructor(
         // existing dispatch lease. Never inspect a path received from chat/media text.
         if (asPhoto) {
             val photo = document.photo ?: throw DocumentNotQueuedException()
-            if (!validAttachmentPhoto(photo.width, photo.height, document.sizeBytes ?: 0L)) throw DocumentNotQueuedException()
+            if (!validAttachmentPhoto(photo.width, photo.height, photo.sizeBytes ?: document.sizeBytes ?: 0L)) throw DocumentNotQueuedException()
             val valid = try { photo.stillValid() } catch (e: CancellationException) { throw e }
             catch (_: Exception) { false }
             if (!valid || !mayDispatch()) throw DocumentNotQueuedException()

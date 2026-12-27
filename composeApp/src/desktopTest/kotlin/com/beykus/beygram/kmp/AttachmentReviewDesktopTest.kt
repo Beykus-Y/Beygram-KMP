@@ -43,7 +43,9 @@ class AttachmentReviewDesktopTest {
             val one = File(root, "first.png").also(::png)
             val two = File(root, "second.png").also(::png)
             val three = File(root, "third.png").also(::png)
-            val files = validateDesktopDocuments(listOf(one, two, three), photos = true)
+            val account = File(root, "account").apply { mkdir() }
+            val files = runBlocking { DesktopAttachmentOutbox(account.toPath()).stage(listOf(one, two, three), photos = true) }
+            assertTrue(files.all { File(it.path).canonicalPath.startsWith(account.canonicalPath + File.separator) })
             val calls = mutableListOf<Triple<String, Boolean, String>>()
             runDesktopComposeUiTest(1520, 850) {
                 val session = MusicSession(SilentDeck(), CoroutineScope(Dispatchers.Unconfined))
@@ -77,21 +79,26 @@ class AttachmentReviewDesktopTest {
                 }
                 onNodeWithContentDescription("Прикрепить файл").performClick()
                 onNodeWithTag("attachmentPickPhoto").performClick()
-                onNodeWithTag("attachmentPhoto-0").assertIsDisplayed()
-                onNodeWithTag("attachmentPhoto-1").assertIsDisplayed()
-                onNodeWithTag("attachmentPhoto-2").assertIsDisplayed()
+                onNodeWithTag("attachmentPhoto-0", useUnmergedTree = true).assertIsDisplayed()
+                onNodeWithTag("attachmentPhoto-1", useUnmergedTree = true).assertIsDisplayed()
+                onNodeWithTag("attachmentPhoto-2", useUnmergedTree = true).assertIsDisplayed()
                 runOnIdle { assertTrue(calls.isEmpty()) }
                 onNodeWithTag("attachmentRemove-2").performClick()
+                onNodeWithTag("attachmentActions-1").performClick()
                 onNodeWithTag("attachmentEarlier-1").performClick()
+                onNodeWithTag("attachmentActions-1").performClick()
                 onNodeWithTag("attachmentMode-1").performClick()
-                onNodeWithTag("attachmentPhoto-0").assertIsDisplayed()
-                onNodeWithTag("attachmentPhoto-1").assertDoesNotExist()
+                onNodeWithTag("attachmentPhoto-0", useUnmergedTree = true).assertIsDisplayed()
+                onNodeWithTag("attachmentPhoto-1", useUnmergedTree = true).assertDoesNotExist()
                 onNodeWithText("first.png").assertIsDisplayed()
                 val review = onNodeWithTag("attachmentReview").fetchSemanticsNode().boundsInRoot
                 val timeline = onNodeWithTag("chatTimeline").fetchSemanticsNode().boundsInRoot
                 val field = onNodeWithTag("composerField").fetchSemanticsNode().boundsInRoot
                 val player = onNodeWithTag("desktopPlayerSidePanel").fetchSemanticsNode().boundsInRoot
                 assertTrue(review.top >= timeline.bottom - 1f && review.bottom <= field.top + 1f)
+                // Original tray is 80dp high, not a row stack of controls.
+                val tile = onNodeWithTag("attachmentActions-0").fetchSemanticsNode().boundsInRoot
+                assertTrue(review.height <= tile.height + 16f, "Review must stay a single compact horizontal tray")
                 assertTrue(review.left >= timeline.left && review.right <= player.left + 1f)
                 val capture = File("build/reports/chat-media-frames/attachment-review-wide.png")
                 capture.parentFile.mkdirs()
@@ -119,12 +126,20 @@ class AttachmentReviewDesktopTest {
                 loginEngineGatewayToReady(gateway)
                 while (!gateway.notificationIdentityVerified.value) delay(10)
                 val file = File(root, "selected.png").also(::png)
+                val original = file.readBytes()
                 val invalid = File(root, "fake.png").apply { writeText("not an image") }
-                assertFailsWith<DocumentSelectionException> { validateDesktopDocuments(listOf(invalid), photos = true) }
-                val document = validateDesktopDocuments(listOf(file), photos = true).single()
+                val outbox = DesktopAttachmentOutbox(File(root, "account").apply { mkdir() }.toPath())
+                assertFailsWith<DocumentSelectionException> { outbox.stage(listOf(invalid), photos = true) }
+                val photoDocument = outbox.stage(listOf(file), photos = true).single()
+                val fileDocument = outbox.stage(listOf(file), photos = true).single()
+                val photoPath = checkNotNull(photoDocument.photo?.nativePath)
+                assertTrue(photoDocument.path != file.absolutePath && photoPath != photoDocument.path)
+                assertTrue(File(fileDocument.path).readBytes().contentEquals(original))
+                // Changing the selected user file can no longer alter either native upload input.
+                file.writeText("user edited original after staging")
                 val epoch = gateway.authEpoch.value
                 native.nextAttachmentSendResponse = JsonObject(tdPhotoMessageJson(71L, 42L) + ("is_outgoing" to JsonPrimitive(true)))
-                gateway.sendAttachment(42L, document, true, epoch, caption = "Photo caption", replyTo = 19L) { true }
+                gateway.sendAttachment(42L, photoDocument, true, epoch, caption = "Photo caption", replyTo = 19L) { true }
                 native.nextAttachmentSendResponse = tdMessageBase(72L, 42L, buildJsonObject {
                     put("@type", "messageDocument")
                     put("caption", tdFormattedText())
@@ -135,7 +150,7 @@ class AttachmentReviewDesktopTest {
                         put("document", tdFileJson(17))
                     })
                 }, outgoing = true)
-                gateway.sendAttachment(42L, document, false, epoch, replyTo = 19L) { true }
+                gateway.sendAttachment(42L, fileDocument, false, epoch, replyTo = 19L) { true }
                 val content = native.requestsOf("sendMessage").map { it.getValue("input_message_content").jsonObject }
                 assertEquals(listOf("inputMessagePhoto", "inputMessageDocument"), content.map { it["@type"]!!.jsonPrimitive.content })
                 assertEquals("Photo caption", content[0].getValue("caption").jsonObject.getValue("text").jsonPrimitive.content)
@@ -145,17 +160,96 @@ class AttachmentReviewDesktopTest {
                 assertEquals(80, photo.getValue("width").jsonPrimitive.int)
                 assertEquals(60, photo.getValue("height").jsonPrimitive.int)
                 assertEquals("inputFileLocal", photo.getValue("photo").jsonObject.getValue("@type").jsonPrimitive.content)
+                assertEquals(photoPath, photo.getValue("photo").jsonObject.getValue("path").jsonPrimitive.content)
                 val fileInput = content[1].getValue("document").jsonObject
                 assertTrue(fileInput.getValue("disable_content_type_detection").jsonPrimitive.boolean)
-                assertFailsWith<DocumentNotQueuedException> { gateway.sendAttachment(42L, document, true, epoch) { false } }
+                assertEquals(fileDocument.path, fileInput.getValue("document").jsonObject.getValue("path").jsonPrimitive.content)
+                assertFalse(File(photoPath).exists(), "Terminal accepted upload cleans only its private snapshot")
+                assertFalse(File(fileDocument.path).exists())
+                assertEquals("user edited original after staging", file.readText())
+                png(file)
+                val uncertain = outbox.stage(listOf(file), photos = true).single()
+                assertFailsWith<DocumentNotQueuedException> { gateway.sendAttachment(42L, uncertain, true, epoch) { false } }
                 // A valid but wrong-type native message may exist; it is uncertain, not acceptance.
                 native.nextAttachmentSendResponse = tdMessageBase(73L, 42L, tdTextContent("wrong"), outgoing = true)
-                assertFailsWith<IllegalStateException> { gateway.sendAttachment(42L, document, true, epoch, caption = "keep draft") { true } }
-                file.appendText("size changed since user selection")
-                assertFailsWith<DocumentNotQueuedException> { gateway.sendAttachment(42L, document, true, epoch) { true } }
+                assertFailsWith<IllegalStateException> { gateway.sendAttachment(42L, uncertain, true, epoch, caption = "keep draft") { true } }
+                assertTrue(File(uncertain.path).exists(), "Attempted ambiguous upload must never be dropped")
+                val stale = outbox.stage(listOf(file), photos = true).single()
+                File(checkNotNull(stale.photo?.nativePath)).appendText("corrupted private staged input")
+                assertFailsWith<DocumentNotQueuedException> { gateway.sendAttachment(42L, stale, true, epoch) { true } }
+                stale.discardUnsubmittedCopy()
                 assertEquals(3, native.requestsOf("sendMessage").size)
                 assertTrue(file.exists())
             } finally { gateway.shutdown(); native.finish(); root.deleteRecursively() }
         }
     }
+    @Test fun outboxNormalizesLargeAndPanoramicPhotoButRetainsExactFileAndUnknownLease() = runBlocking {
+        val root = Files.createTempDirectory("photo-normalization-fixture").toFile()
+        try {
+            val account = File(root, "account").apply { mkdir() }
+            val outbox = DesktopAttachmentOutbox(account.toPath())
+            val source = File(root, "panorama.png")
+            val wide = BufferedImage(3000, 80, BufferedImage.TYPE_INT_ARGB)
+            wide.createGraphics().let { g ->
+                try { g.color = Color(255, 0, 0, 150); g.fillRect(0, 0, 1500, 80) } finally { g.dispose() }
+            }
+            check(ImageIO.write(wide, "png", source))
+            val original = source.readBytes()
+            val document = outbox.stage(listOf(source), photos = true).single()
+            val photo = checkNotNull(document.photo)
+            assertEquals(2560, photo.width)
+            assertEquals(128, photo.height)
+            val photoPath = File(checkNotNull(photo.nativePath))
+            assertEquals("png", photoPath.extension)
+            assertTrue(ImageIO.read(photoPath).colorModel.hasAlpha())
+            assertTrue(File(document.path).readBytes().contentEquals(original))
+            assertTrue(validAttachmentPhoto(photo.width, photo.height, photo.sizeBytes!!))
+            source.writeText("original changed")
+            assertTrue(photo.stillValid())
+            document.markSubmission()
+            val folder = File(document.path).parentFile.parentFile
+            assertTrue(File(folder, "attempted").isFile)
+            // A second stage does not delete an ambiguous earlier submission.
+            png(source)
+            val newer = outbox.stage(listOf(source), photos = true).single()
+            newer.discardUnsubmittedCopy()
+            assertTrue(File(document.path).exists())
+            assertTrue(photoPath.exists())
+            assertTrue(source.exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun outboxRestoresOnlyExactOwnerReceiptAndNeverPrunesAttemptedOrForeignData() = runBlocking {
+        withTimeout(15_000) {
+            val root = Files.createTempDirectory("attachment-restore-fixture").toFile()
+            val native = EngineTdFixture().apply {
+                chatHistories[42L] = mutableListOf(tdMessageBase(77L, 42L, tdTextContent("terminal"), outgoing = true))
+            }
+            val gateway = TdGateway("fixture-outbox-restore", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                while (!gateway.notificationIdentityVerified.value) delay(10)
+                val account = File(root, "account").apply { mkdir() }
+                val outbox = DesktopAttachmentOutbox(account.toPath())
+                val source = File(root, "original.txt").apply { writeText("original user content") }
+                val confirmed = outbox.stage(listOf(source), photos = false).single()
+                confirmed.markSubmission()
+                confirmed.recordPending(99L, 42L, 77L)
+                val unknown = outbox.stage(listOf(source), photos = false).single()
+                unknown.markSubmission()
+                val wrongOwner = outbox.stage(listOf(source), photos = false).single()
+                wrongOwner.markSubmission()
+                wrongOwner.recordPending(100L, 42L, 77L)
+                val foreign = File(account, "kmp-outbox/foreign").apply { mkdir(); File(this, "user.txt").writeText("never remove") }
+                DesktopAttachmentOutbox(account.toPath()).restore(gateway)
+                while (File(confirmed.path).exists()) delay(10)
+                assertFalse(File(confirmed.path).exists())
+                assertTrue(File(unknown.path).exists())
+                assertTrue(File(wrongOwner.path).exists())
+                assertEquals("never remove", File(foreign, "user.txt").readText())
+                assertEquals("original user content", source.readText())
+            } finally { gateway.shutdown(); native.finish(); root.deleteRecursively() }
+        }
+    }
+
 }

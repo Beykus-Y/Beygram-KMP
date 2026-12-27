@@ -1,6 +1,8 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -13,9 +15,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.beykus.beygram.kmp.accounts.GuardSerialAccountWork
@@ -38,6 +46,8 @@ class LocalPhoto(
     val height: Int,
     val preview: ImageBitmap,
     internal val stillValid: suspend () -> Boolean = { true },
+    internal val nativePath: String? = null,
+    internal val sizeBytes: Long? = null,
 )
 
 /** A file the user explicitly selected, not a URI or path copied from a message or clipboard. */
@@ -187,7 +197,7 @@ internal class AttachmentDraft(
                 DocumentError.TooLarge -> "Эта сборка поддерживает файлы до 32 МБ."
                 DocumentError.OutboxFull -> "Очередь вложений переполнена. Дождитесь завершения загрузок."
                 DocumentError.TooMany -> "Можно выбрать до $MAX_PENDING_DOCUMENTS файлов."
-                DocumentError.UnsupportedPhoto -> "Фото должно быть JPEG или PNG до 10 МБ, 2560 px и 20:1. Выберите «Файл» для оригинала."
+                DocumentError.UnsupportedPhoto -> "Не удалось подготовить JPEG/PNG в допустимых размерах. Выберите «Файл» для оригинала."
             }
         } catch (_: Exception) {
             if (current()) error = "Не удалось прочитать выбранные файлы. Выберите их снова."
@@ -294,6 +304,7 @@ internal class AttachmentBinding(
     val requestLeave: ((() -> Unit) -> Unit),
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberAttachmentActions(
     chatId: Long,
@@ -311,6 +322,8 @@ internal fun rememberAttachmentActions(
     val state = remember { AttachmentDraft(canAct = { currentEnabled && actionGuard() }) { current() } }
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
+    var actionItem by remember { mutableStateOf<LocalDocument?>(null) }
+    LaunchedEffect(state.canSend) { if (!state.canSend) actionItem = null }
     var leave by remember { mutableStateOf<(() -> Unit)?>(null) }
     DisposableEffect(state) { onDispose { state.dispose() } }
     GuardSerialAccountWork(state) { state.pending || state.entries.isNotEmpty() }
@@ -346,17 +359,50 @@ internal fun rememberAttachmentActions(
                             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(state.entries) { index, row ->
                                     val document = row.document
-                                    Column(Modifier.width(112.dp).testTag("attachmentTile-$index")) {
-                                        Box(Modifier.size(100.dp, 80.dp).clip(RoundedCornerShape(12.dp))
-                                            .background(p.surface)) {
-                                            val photo = document.photo
-                                            if (row.asPhoto && photo != null) {
-                                                Image(photo.preview, contentDescription = "Фото: " + document.displayName,
-                                                    modifier = Modifier.fillMaxSize().testTag("attachmentPhoto-$index"),
-                                                    contentScale = ContentScale.Crop)
-                                            } else {
-                                                Column(Modifier.fillMaxSize().padding(8.dp)) {
-                                                    Text("Файл", color = p.primary, fontSize = 12.sp)
+                                    val actionsEnabled = state.canSend
+                                    Box(Modifier.size(100.dp, 80.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(p.surface).testTag("attachmentActions-$index")
+                                        .combinedClickable(enabled = actionsEnabled, role = Role.Button,
+                                            onClickLabel = "Действия с вложением",
+                                            onLongClickLabel = "Действия с вложением",
+                                            onClick = { actionItem = document },
+                                            onLongClick = { actionItem = document })
+                                        .pointerInput(actionsEnabled, document) {
+                                            if (!actionsEnabled) return@pointerInput
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                                        event.changes.forEach { it.consume() }
+                                                        actionItem = document
+                                                    }
+                                                }
+                                            }
+                                        }.semantics {
+                                            contentDescription = (if (row.asPhoto) "Фото: " else "Файл: ") + document.displayName
+                                            customActions = buildList {
+                                                if (state.canMove(document, -1)) add(CustomAccessibilityAction("Переместить файл раньше") {
+                                                    state.move(document, -1); true
+                                                })
+                                                if (state.canMove(document, 1)) add(CustomAccessibilityAction("Переместить файл позже") {
+                                                    state.move(document, 1); true
+                                                })
+                                                if (actionsEnabled && document.photo != null) add(CustomAccessibilityAction(
+                                                    if (row.asPhoto) "Как файл" else "Как фото") {
+                                                    state.setPhotoMode(document, !row.asPhoto); true
+                                                })
+                                            }
+                                        }) {
+                                        val photo = document.photo
+                                        if (row.asPhoto && photo != null) {
+                                            Image(photo.preview, contentDescription = null,
+                                                modifier = Modifier.fillMaxSize().testTag("attachmentPhoto-$index"),
+                                                contentScale = ContentScale.Crop)
+                                        } else {
+                                            Column(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Файл", color = p.primary, fontSize = 12.sp)
+                                                Column {
                                                     Text(document.displayName, color = p.onSurface, fontSize = 11.sp,
                                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                     document.sizeBytes?.takeIf { it > 0L }?.let {
@@ -365,37 +411,44 @@ internal fun rememberAttachmentActions(
                                                     }
                                                 }
                                             }
-                                            IconButton(onClick = { state.remove(document) }, enabled = !state.pending,
-                                                modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
-                                                    .testTag("attachmentRemove-$index").semantics {
-                                                        contentDescription = "Убрать файл"
-                                                    }) {
-                                                Box(Modifier.size(24.dp).background(p.background, RoundedCornerShape(12.dp)),
-                                                    contentAlignment = Alignment.Center) { Text("×", color = p.onSurface) }
-                                            }
                                         }
                                         if (row.submission == AttachmentSubmission.Uncertain) {
-                                            Text("Проверьте чат", color = MaterialTheme.colors.error, fontSize = 10.sp)
+                                            Text("Проверьте чат", color = MaterialTheme.colors.error, fontSize = 10.sp,
+                                                modifier = Modifier.align(Alignment.BottomStart).background(p.surface).padding(2.dp))
                                         }
-                                        if (document.photo != null) {
-                                            TextButton(enabled = state.canSend,
+                                        IconButton(onClick = { actionItem = null; state.remove(document) }, enabled = !state.pending,
+                                            modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
+                                                .testTag("attachmentRemove-$index").semantics {
+                                                    contentDescription = "Убрать файл"
+                                                }) {
+                                            Box(Modifier.size(24.dp).background(p.background, RoundedCornerShape(12.dp)),
+                                                contentAlignment = Alignment.Center) { Text("×", color = p.onSurface) }
+                                        }
+                                        DropdownMenu(expanded = actionItem === document && actionsEnabled, onDismissRequest = { actionItem = null }) {
+                                            if (document.photo != null) DropdownMenuItem(
                                                 modifier = Modifier.testTag("attachmentMode-$index"),
-                                                onClick = { state.setPhotoMode(document, !row.asPhoto) }) {
-                                                Text(if (row.asPhoto) "Как файл" else "Как фото", fontSize = 11.sp)
+                                                onClick = { actionItem = null; state.setPhotoMode(document, !row.asPhoto) },
+                                            ) { Text(if (row.asPhoto) "Как файл" else "Как фото") }
+                                            if (state.entries.size > 1) {
+                                                DropdownMenuItem(enabled = state.canMove(document, -1),
+                                                    modifier = Modifier.testTag("attachmentEarlier-$index"),
+                                                    onClick = { actionItem = null; state.move(document, -1) },
+                                                ) { Text("Переместить раньше") }
+                                                DropdownMenuItem(enabled = state.canMove(document, 1),
+                                                    modifier = Modifier.testTag("attachmentLater-$index"),
+                                                    onClick = { actionItem = null; state.move(document, 1) },
+                                                ) { Text("Переместить позже") }
                                             }
-                                        }
-                                        if (state.entries.size > 1) Row {
-                                            IconButton(enabled = state.canMove(document, -1), modifier = Modifier.size(48.dp)
-                                                .testTag("attachmentEarlier-$index").semantics {
-                                                    contentDescription = "Переместить файл ${index + 1} раньше"
-                                                }, onClick = { state.move(document, -1) }) { Text("←") }
-                                            IconButton(enabled = state.canMove(document, 1), modifier = Modifier.size(48.dp)
-                                                .testTag("attachmentLater-$index").semantics {
-                                                    contentDescription = "Переместить файл ${index + 1} позже"
-                                                }, onClick = { state.move(document, 1) }) { Text("→") }
                                         }
                                     }
                                 }
+                                if (state.canChoose) item {
+                                    Box(Modifier.size(52.dp, 80.dp).clip(RoundedCornerShape(12.dp)).background(p.surface)
+                                        .combinedClickable(role = Role.Button, onClick = { if (supportsPhotos) pick(true) else pick(false) })
+                                        .semantics { contentDescription = "Добавить вложение" },
+                                        contentAlignment = Alignment.Center) { Text("+", fontSize = 30.sp, color = p.primary) }
+                                }
+
                             }
                             IconButton(enabled = !state.pending,
                                 onClick = { requestLeave {} },
