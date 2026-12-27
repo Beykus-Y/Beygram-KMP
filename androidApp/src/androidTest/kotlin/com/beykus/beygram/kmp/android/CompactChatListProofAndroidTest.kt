@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.android
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,6 +30,7 @@ class CompactChatListProofAndroidTest {
     @Test fun originalLikeCompactListLightAndRealFolderSelection() = proof("Light")
     @Test fun originalLikeCompactListDarkAndRealFolderSelection() = proof("Dark")
 
+    @OptIn(ExperimentalTestApi::class)
     private fun proof(mode: String): Unit = with(compose) {
         val gateway = OriginalListFixture()
         val appearance = object : AppearanceStore {
@@ -40,8 +42,15 @@ class CompactChatListProofAndroidTest {
         waitUntil(timeoutMillis = 8_000) {
             exists("compactChatListTitle") && exists("compactFolderTab-main") && exists("chatListRow-1")
         }
+        // A semantics-ready route can precede the submitted display frame.
+        // Match the proven compact #61 capture: draw the actual Compose root
+        // and copy its rendered pixels, not a stale UiAutomation display frame.
+        waitForIdle()
+        onNodeWithTag("compactChatListTitle").assertIsDisplayed()
+        onNodeWithTag("compactFolderTab-main").assertIsDisplayed()
+        onNodeWithTag("chatListRow-1").assertIsDisplayed()
         val instrument = InstrumentationRegistry.getInstrumentation()
-        val bitmap = requireNotNull(instrument.uiAutomation.takeScreenshot())
+        val bitmap = onRoot(useUnmergedTree = true).captureToImage().asAndroidBitmap()
         try {
             File(instrument.targetContext.filesDir, "compact-chat-original-list-${mode.lowercase()}.png").outputStream().use {
                 check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
