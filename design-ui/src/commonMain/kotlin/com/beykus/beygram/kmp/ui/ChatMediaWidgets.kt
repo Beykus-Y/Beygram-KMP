@@ -403,11 +403,9 @@ private fun PhotoViewer(ref: UiMediaRef?, onClose: () -> Unit) {
                 val failure = state == UiMediaState.Failed || state == UiMediaState.Unavailable ||
                     state == UiMediaState.TooLarge || (state is UiMediaState.Cached && state.image == null)
                 when {
-                    image != null -> Image(
-                        image, "Фото",
-                        Modifier.fillMaxSize().testTag("photoViewerImage"),
-                        contentScale = ContentScale.Fit,
-                    )
+                    image != null -> key(ref, attempts, LocalChatMediaLoader.current, image) {
+                        ZoomablePhoto(image)
+                    }
                     failure -> Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.testTag("photoViewerError"),

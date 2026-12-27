@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.android
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -59,6 +60,25 @@ class ChatMediaAppAndroidTest {
         onNodeWithTag("photoViewerImage", useUnmergedTree = true)
             .assertIsDisplayed().assert(hasContentDescription("Фото"))
         runOnIdle { check(2 in gateway.requests) }
+        onNodeWithText("100%").assertIsDisplayed()
+        onNodeWithTag("photoZoomOut").assertIsNotEnabled()
+        onNodeWithTag("photoZoomViewport").performTouchInput { doubleClick() }
+        onNodeWithText("250%").assertIsDisplayed()
+        onNodeWithTag("photoZoomViewport").performTouchInput { doubleClick() }
+        onNodeWithText("100%").assertIsDisplayed()
+        onNodeWithTag("photoZoomIn").assertIsEnabled().performClick()
+        onNodeWithText("150%").assertIsDisplayed()
+        onNodeWithTag("photoZoomOut").assertIsEnabled().performClick()
+        onNodeWithText("100%").assertIsDisplayed()
+        onNodeWithTag("photoZoomViewport").performTouchInput {
+            pinch(start0 = center - Offset(width * 0.10f, 0f), end0 = center - Offset(width * 0.32f, 0f),
+                start1 = center + Offset(width * 0.10f, 0f), end1 = center + Offset(width * 0.32f, 0f))
+        }
+        // Unlike a button tap, the gesture crosses touch slop before reporting deltas.
+        // Assert a real increase, not a brittle exact factor.
+        onNodeWithTag("photoZoomOut").assertIsEnabled()
+        onNodeWithTag("photoZoomViewport").performTouchInput { doubleClick() }
+        onNodeWithText("100%").assertIsDisplayed()
         capture("chat-media-viewer")
         onNodeWithText("Закрыть фото").performClick()
         onNodeWithTag("chatTimeline").performScrollToKey(101L)

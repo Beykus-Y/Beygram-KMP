@@ -8,6 +8,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -21,6 +26,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderActions
@@ -28,6 +36,7 @@ import com.beykus.beygram.kmp.ui.voicerecorder.UiVoiceRecorderState
 import com.beykus.beygram.kmp.ui.voicerecorder.VoiceRecorderInlineDock
 import com.beykus.beygram.kmp.ui.voicerecorder.liveWaveformLevel
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -121,13 +130,18 @@ class ComposerAndMediaUiTest {
 
     @Test
     fun photoBubbleRendersThumbnailCaptionBelowAndOpensViewer() = runDesktopComposeUiTest(620, 520) {
-        val image = ImageBitmap(120, 80)
+        val image = ImageBitmap(120, 80).also {
+            val canvas = Canvas(it)
+            canvas.drawRect(Rect(0f, 0f, 120f, 80f), Paint().apply { color = Color.Blue })
+            canvas.drawRect(Rect(0f, 0f, 60f, 80f), Paint().apply { color = Color.Red })
+        }
         val thumbRef = UiMediaRef(42, 3, UiMediaKind.Thumbnail, 1_000, 120, 80, allowed = true)
         val fileRef = UiMediaRef(42, 2, UiMediaKind.Photo, 5_000, 120, 80, allowed = true)
         val loads = mutableListOf<Int>()
+        val fullState = MutableStateFlow<UiMediaState>(UiMediaState.Cached(image))
         val loader = UiMediaLoader { ref ->
             loads += ref.file
-            flowOf(UiMediaState.Cached(image))
+            if (ref == fileRef) fullState else flowOf(UiMediaState.Cached(image))
         }
         setContent {
             CompositionLocalProvider(LocalChatMediaLoader provides loader) {
@@ -166,7 +180,64 @@ class ComposerAndMediaUiTest {
             onAllNodesWithTag("photoViewerImage").fetchSemanticsNodes().isNotEmpty()
         }
         onNodeWithTag("photoViewerImage").assertIsDisplayed()
-        runOnIdle { assertTrue(2 in loads, "Opening the viewer loads the full photo") }
+        runOnIdle { assertEquals(1, loads.count { it == 2 }, "Opening the viewer loads only the full photo") }
+        onNodeWithTag("photoZoomLevel").assertIsDisplayed()
+        onNodeWithText("100%").assertIsDisplayed()
+        onNodeWithTag("photoZoomOut").assertIsNotEnabled()
+        onNodeWithTag("photoZoomIn").assertIsEnabled().performClick()
+        onNodeWithText("150%").assertIsDisplayed()
+        onNodeWithTag("photoZoomIn").performClick()
+        onNodeWithText("225%").assertIsDisplayed()
+
+        // Actual rendered pixels, not just a state label: drag the zoomed split-color
+        // synthetic photo right so a point on the blue half becomes red.
+        val viewport = onNodeWithTag("photoZoomViewport")
+        fun sampleColor(): Int {
+            val frame = viewport.captureToImage()
+            val pixels = IntArray(1)
+            frame.readPixels(pixels, startX = (frame.width * 0.55f).toInt(),
+                startY = frame.height / 2, width = 1, height = 1)
+            return pixels[0]
+        }
+        fun red(pixel: Int) = (pixel ushr 16) and 255
+        fun blue(pixel: Int) = pixel and 255
+        val before = sampleColor()
+        assertTrue(blue(before) > red(before), "Before dragging, the sampled point is blue")
+        viewport.performMouseInput {
+            moveTo(center)
+            press()
+            moveTo(center + Offset(width * 0.12f, 0f))
+            moveTo(center + Offset(width * 0.30f, 0f))
+            release()
+        }
+        waitForIdle()
+        val after = sampleColor()
+        assertTrue(red(after) > blue(after), "Mouse pan moves the actual rendered photo")
+        runOnIdle { assertEquals(1, loads.count { it == 2 }, "Zoom/pan must not fetch again") }
+
+        // Revocation through the current loader immediately removes the drawable and
+        // its transform. A later allowed state (even the same bitmap) starts at 1x.
+        runOnIdle { fullState.value = UiMediaState.Unavailable }
+        waitUntil(timeoutMillis = 3_000) {
+            onAllNodesWithTag("photoViewerError").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithTag("photoViewerImage").assertDoesNotExist()
+        onNodeWithTag("photoZoomLevel").assertDoesNotExist()
+        runOnIdle { fullState.value = UiMediaState.Cached(image) }
+        waitUntil(timeoutMillis = 3_000) {
+            onAllNodesWithTag("photoZoomLevel").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithText("100%").assertIsDisplayed()
+        onNodeWithTag("photoZoomOut").assertIsNotEnabled()
+        onNodeWithTag("photoZoomIn").performClick()
+        onNodeWithText("150%").assertIsDisplayed()
+        onNodeWithText("Закрыть фото").performClick()
+        onNodeWithTag("photoZoomLevel").assertDoesNotExist()
+        onNodeWithTag("photoPreviewImage").performClick()
+        waitUntil(timeoutMillis = 3_000) {
+            onAllNodesWithTag("photoZoomLevel").fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithText("100%").assertIsDisplayed()
     }
 
     @Test
