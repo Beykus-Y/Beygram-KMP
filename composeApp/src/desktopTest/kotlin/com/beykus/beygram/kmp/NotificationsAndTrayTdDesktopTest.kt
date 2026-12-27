@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -43,20 +42,24 @@ private class NotificationsTdFixture : TdLib {
         10L to ("Secret" to "Person"),
     )
     val holdUsers = mutableSetOf<Long>()
+    private val heldUserLock = Any()
     private val heldUserAnswers = MutableStateFlow<Map<Long, String>>(emptyMap())
 
+    suspend fun awaitHeldUser(userId: Long) {
+        withTimeout(5_000) { heldUserAnswers.first { userId in it } }
+    }
+
     suspend fun releaseUser(userId: Long) {
-        // Sender resolutions run independently: observing Alice (or Bob) is
-        // not evidence that the next held GetUser request has arrived. Wait
-        // for its exact response within the caller's existing test timeout.
-        while (true) {
-            val pending = heldUserAnswers.first { userId in it }
-            val answer = pending.getValue(userId)
-            if (heldUserAnswers.compareAndSet(pending, pending - userId)) {
-                check(events.trySend(answer).isSuccess) { "Held user response was not delivered" }
-                return
-            }
+        // Observing another sender is not proof this exact request arrived.
+        awaitHeldUser(userId)
+        val answer = synchronized(heldUserLock) {
+            val pending = heldUserAnswers.value
+            val held = checkNotNull(pending[userId]) { "Held user response was already released" }
+            check(holdUsers.remove(userId))
+            heldUserAnswers.value = pending - userId
+            held
         }
+        check(events.trySend(answer).isSuccess) { "Held user response was not delivered" }
     }
 
     fun emitAuth(type: String) {
@@ -234,13 +237,14 @@ private class NotificationsTdFixture : TdLib {
                 else -> put("@type", "ok")
             }
         }.toString()
-        if (requestedUserId != null && requestedUserId in holdUsers) {
-            heldUserAnswers.update { pending ->
-                check(requestedUserId !in pending) { "Duplicate held GetUser request" }
-                pending + (requestedUserId to answer)
-            }
-            return
-        }
+        if (requestedUserId != null && synchronized(heldUserLock) {
+                if (requestedUserId in holdUsers) {
+                    val pending = heldUserAnswers.value
+                    check(requestedUserId !in pending) { "Duplicate held GetUser request" }
+                    heldUserAnswers.value = pending + (requestedUserId to answer)
+                    true
+                } else false
+            }) return
         events.trySend(answer)
         if (kind == "getOption") emitAuth("authorizationStateReady")
         if (kind == "close") {
@@ -368,8 +372,14 @@ class NotificationsAndTrayTdDesktopTest {
                     )
                     fixture.emitNotificationGroup(groupId = 4, chatId = 45L, noticeId = 400, text = "Normal message", senderUserId = 10L)
 
+                    // GetUser runs on independent resolver coroutines. Wait for
+                    // both exact held native replies, not the unrelated Alice
+                    // publication, before releasing either of them.
+                    fixture.awaitHeldUser(7L)
+                    fixture.awaitHeldUser(10L)
                     val aliceResolved = gateway.notificationsState.first { state ->
-                        state.groups.firstOrNull { it.groupId == 2 }?.notices?.firstOrNull()?.sender == "Alice Adams"
+                        state.groups.map { it.groupId }.containsAll(listOf(1, 2, 3, 4)) &&
+                            state.groups.firstOrNull { it.groupId == 2 }?.notices?.firstOrNull()?.sender == "Alice Adams"
                     }
                     val bobNoticeBeforeRelease = aliceResolved.groups.first { it.groupId == 1 }.notices.single()
                     assertEquals("", bobNoticeBeforeRelease.sender, "Another user's name must not leak into Bob's notice")

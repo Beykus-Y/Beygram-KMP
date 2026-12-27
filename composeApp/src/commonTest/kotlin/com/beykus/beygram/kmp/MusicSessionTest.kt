@@ -305,4 +305,73 @@ class MusicSessionTest {
         assertNull(track.copy(visibility=CatalogVisibility.PRIVATE).publicLyricsIdentity())
         assertNotNull(track.copy(visibility=CatalogVisibility.PUBLIC).publicLyricsIdentity())
     }
+    @Test fun failedSoundCloudReconnectNeverReloadsStaleSignedMediaAndUserCanRetryFresh() = runTest {
+        val deck = ControllableDeck()
+        val session = MusicSession(deck,this,ioDispatcher=StandardTestDispatcher(testScheduler))
+        val row = SoundCloudTrack("101",title="Fixture",artist="Fixture",durationMs=180_000L,playable=true)
+        val stale = PlaybackStream("https://fixture.sndcdn.com/old.mp3",false,false)
+        val ids = mutableListOf<String>()
+        var succeeds = false
+        val queue = buildSoundCloudQueue(listOf(row),"101",0,stale) { id ->
+            ids += id
+            if (succeeds) PlaybackStream("https://fixture.sndcdn.com/new.mp3",false,false) else null
+        }
+        session.playQueue(queue,0)
+        advanceUntilIdle()
+        assertTrue(deck.playing)
+        assertEquals(1,deck.loads)
+        assertTrue(ids.isEmpty())
+        deck.position = 10_000L
+        deck.playing = false
+        deck.earlyEof = true
+        session.tick()
+        advanceUntilIdle()
+        assertEquals(listOf("101"),ids)
+        assertEquals(1,deck.loads,"Failed fresh resolution must not load expired media again")
+        assertFalse(deck.playing)
+        assertFalse(session.advancing)
+        assertTrue(session.error.isNotBlank())
+        assertEquals("101",session.currentTrack?.catalogTrackId)
+        succeeds = true
+        session.toggle()
+        advanceUntilIdle()
+        assertEquals(listOf("101","101"),ids)
+        assertEquals(2,deck.loads)
+        assertTrue(deck.playing)
+        assertEquals("",session.error)
+    }
+
+    @Test fun freshFailurePreservesOtherProviderResolutionRulesAndSpecificSoundCloudError() = runTest {
+        val stale = MusicMedia.Stream("https://fixture.sndcdn.com/old.mp3",false,trackId="1")
+        val track = QueueTrack("soundcloud:1:0","Fixture","Fixture",media=stale,durationMs=180_000L,
+            bgMixEligible=false,catalogProvider=Provider.SOUNDCLOUD,catalogTrackId="1",resolve={ null })
+        assertNull(track.resolveMedia(forceFresh=true))
+        assertSame(stale,track.resolveMedia())
+        assertSame(stale,track.copy(catalogProvider=Provider.YANDEX).resolveMedia(forceFresh=true))
+        val deck = ControllableDeck()
+        val session = MusicSession(deck,this,ioDispatcher=StandardTestDispatcher(testScheduler))
+        val exact = "SoundCloud ограничил частоту запросов. Попробуйте позже."
+        session.playQueue(listOf(track.copy(resolve={ throw SoundCloudResolveFailure(exact) })))
+        advanceUntilIdle()
+        deck.position=8_000L
+        deck.earlyEof=true
+        deck.playing=false
+        session.tick()
+        advanceUntilIdle()
+        assertEquals(1,deck.loads)
+        assertEquals(exact,session.error)
+        assertFalse(session.advancing)
+    }
+
+    @Test fun soundCloudResolverOwnerSurvivesPanelRemountWithoutSharingOtherSessions() = runTest {
+        val transport = MusicTransport(io.ktor.client.engine.mock.MockEngine { error("No request expected") })
+        try {
+            val first = MusicSession(null,this)
+            val second = MusicSession(null,this)
+            assertSame(first.soundCloudClient(transport),first.soundCloudClient(transport))
+            assertNotSame(first.soundCloudClient(transport),second.soundCloudClient(transport))
+            assertFalse(transport.isClosed)
+        } finally { transport.close() }
+    }
+
 }
