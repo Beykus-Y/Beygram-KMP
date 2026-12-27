@@ -102,3 +102,30 @@ grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
 grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+
+
+# Compare actual Android App composition with the original's synthetic list.
+# Collect frames even if the later geometry/selection assertion fails; no stale proof.
+test_class=com.beykus.beygram.kmp.android.CompactChatListProofAndroidTest
+for mode in Light Dark; do
+    test_method="originalLikeCompactList${mode}AndRealFolderSelection"
+    frame="compact-chat-original-list-${mode,,}"
+    adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png"
+    set +e
+    adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+    instrument_exit=$?
+    set -e
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"; then
+        rm -f "build/chat-media-proof/$frame.png"
+    fi
+    test "$instrument_exit" -eq 0
+    grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+    grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+    grep -Fxq 'OK (1 test)' "$test_log"
+    grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+    test -s "build/chat-media-proof/$frame.png"
+done
+if cmp -s build/chat-media-proof/compact-chat-original-list-light.png build/chat-media-proof/compact-chat-original-list-dark.png; then
+    echo "Original-style light/dark list proof is identical" >&2
+    exit 1
+fi

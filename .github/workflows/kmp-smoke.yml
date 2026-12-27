@@ -80,6 +80,7 @@ jobs:
           name: synthetic-regression-xml-windows
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
@@ -204,6 +205,7 @@ jobs:
           name: synthetic-regression-xml-linux
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml

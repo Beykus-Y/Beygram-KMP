@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.ui.folders
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -35,7 +39,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.ui.BeyGramStyle
+import com.beykus.beygram.kmp.ui.LocalCompactChatList
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
 import com.beykus.beygram.kmp.ui.workspaceBar
 import com.beykus.beygram.kmp.ui.workspacePalette
 import com.beykus.beygram.kmp.ui.workspaceStyle
@@ -83,6 +91,7 @@ fun FolderTabsBar(
     val p = workspacePalette.current
     val geometry = com.beykus.beygram.kmp.ui.workspaceGeometry()
     val isGlass = workspaceStyle.current == BeyGramStyle.LiquidGlass
+    val compact = LocalCompactChatList.current
     val listState = rememberLazyListState()
     val selectedIndex = tabs.indexOfFirst { it.id == selectedFolderId }.takeIf { it >= 0 } ?: 0
 
@@ -100,9 +109,9 @@ fun FolderTabsBar(
     }
 
     LazyRow(
-        modifier = modifier.fillMaxWidth().workspaceBar(),
+        modifier = if (compact) modifier.fillMaxWidth().testTag("compactFolderTabs") else modifier.fillMaxWidth().workspaceBar(),
         state = listState,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        contentPadding = if (compact) PaddingValues(horizontal = 20.dp, vertical = 4.dp) else PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -113,6 +122,11 @@ fun FolderTabsBar(
             val active = tab.id == selectedFolderId
             val displayTitle = if (tab.isMain && tab.title.isBlank()) labels.allChats else tab.title
             val unread = tab.unreadCount?.takeIf { it > 0 }
+            if (compact) {
+                val title = if (tab.isMain && labels === UiFolderTabLabels.Russian && displayTitle == labels.allChats) "Все чаты" else displayTitle
+                CompactFolderTab(title, tab.id, unread, active, labels, onSelectFolder, onLongPressFolder)
+                return@itemsIndexed
+            }
             val chipShape = RoundedCornerShape(if (geometry.classic) 6.dp else geometry.buttonRadius)
             val containerColor = when {
                 active && isGlass -> p.selection
@@ -192,5 +206,82 @@ fun FolderTabsBar(
                 )
             }
         }
+    }
+}
+
+
+/** 0.0.9.0 ServerFolderChip, Material3FolderChip and DesignPresets, mapped only to
+ * the three existing KMP styles. Count is the authoritative nullable server value. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CompactFolderTab(
+    title: String, id: Int?, unread: Int?, active: Boolean, labels: UiFolderTabLabels,
+    select: (Int?) -> Unit, longPress: ((Int?) -> Unit)?,
+) {
+    val p = workspacePalette.current
+    val g = com.beykus.beygram.kmp.ui.workspaceGeometry()
+    val classic = g.classic
+    val material = g.tonal
+    val shape = RoundedCornerShape(if (classic) 2.dp else if (material) 8.dp else 14.dp)
+    val fill = when {
+        classic -> p.soft
+        active -> p.selection
+        material -> Color.Transparent
+        else -> p.text.copy(alpha = .08f)
+    }
+    val ink = when {
+        active -> p.accentInk
+        material -> p.muted
+        else -> p.text
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.heightIn(min = 48.dp)
+                .clip(shape).combinedClickable(
+                    role = Role.Tab, onClick = { select(id) },
+                    onLongClick = longPress?.let { handler -> { handler(id) } },
+                )
+                .semantics {
+                    selected = active
+                    if (unread != null) stateDescription = labels.unread(unread)
+                }
+                .testTag("compactFolderTab-${id ?: "main"}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.heightIn(min = if (material) 32.dp else 48.dp)
+                    .clip(shape).background(fill)
+                    .then(if (material && !active) Modifier.border(1.dp, p.line, shape) else Modifier)
+                    .padding(start = if (material && active) 8.dp else 14.dp, end = if (material) 16.dp else 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (material && active) {
+                    DesktopGlyphIcon(DesktopGlyph.Check, ink, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    title, Modifier.widthIn(max = 144.dp),
+                    color = ink, fontSize = 14.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (unread != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        unread.toString(), color = if (active) p.accentInk else p.accent,
+                        fontSize = if (material) 14.sp else 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("compactFolderUnread-${id ?: "main"}"),
+                    )
+                }
+            }
+        }
+        // Only Material 2's selection is a literal rule, with an invariant
+        // height so selecting a folder never shifts the list.
+        if (classic) Box(
+            Modifier.padding(top = 2.dp).height(2.dp).width(if (active) 28.dp else 0.dp)
+                .background(if (active) p.accent else Color.Transparent)
+        )
     }
 }

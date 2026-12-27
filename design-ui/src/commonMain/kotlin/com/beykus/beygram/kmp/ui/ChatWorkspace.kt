@@ -67,7 +67,7 @@ data class ChatLabels(
         ) { "Unread: $it" }
 
         val Russian = ChatLabels(
-            "Чаты", "Назад", "Выберите чат", "Чатов пока нет", "Сообщений пока нет",
+            "Сообщения", "Назад", "Выберите чат", "Чатов пока нет", "Сообщений пока нет",
             "Сообщение...", "Отправить", "Воспроизвести", "Пауза", "Загрузка",
             "Не удалось отправить. Текст остался в поле.", "Отправляется…", "Не отправлено",
         ) { "Непрочитанных: $it" }
@@ -115,6 +115,7 @@ fun ChatWorkspace(
         // For genuinely narrow or accessibility-sized headers, give identity its
         // own row instead of stealing the space needed by the three 48dp actions.
         val stackedHeader = maxWidth < 300.dp || fontScale >= 1.6f
+        val shortCompact = maxHeight < 480.dp
         CompositionLocalProvider(workspacePalette provides p) {
         if (split && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize().background(p.feed))
@@ -191,6 +192,7 @@ fun ChatWorkspace(
                                 hooks = hooks,
                                 showFolderTabs = !showRail,
                                 compact = !split && !showRail,
+                                shortCompact = shortCompact,
                                 compactHeaderActions = localChrome.compactHeaderActions,
                             )
                         }
@@ -433,17 +435,19 @@ private fun ChatList(
     hooks: ChatWorkspaceHooks,
     showFolderTabs: Boolean,
     compact: Boolean,
+    shortCompact: Boolean,
     compactHeaderActions: (@Composable () -> Unit)?,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
     val listState = rememberLazyListState()
+    val leadingItems = if (compact && hooks.chatListLeadingSlot != null) 1 else 0
     val autoLoad = state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError
-    val nearEnd by remember(listState, state.chats.size, autoLoad) {
+    val nearEnd by remember(listState, state.chats.size, autoLoad, leadingItems) {
         derivedStateOf {
             if (!autoLoad || state.chats.isEmpty()) return@derivedStateOf false
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible >= state.chats.size - 3
+            lastVisible >= leadingItems + state.chats.size - 3
         }
     }
     LaunchedEffect(nearEnd, autoLoad, state.chats.size) {
@@ -452,17 +456,19 @@ private fun ChatList(
     Column(modifier.fillMaxHeight()) {
         if (compact) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp),
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(labels.chats, Modifier.weight(1f).testTag("compactChatListTitle"),
-                    color = p.text, fontSize = if (geometry.classic) 22.sp else 28.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = p.text, fontSize = if (geometry.classic) 22.sp else if (geometry.tonal) 24.sp else 26.sp,
+                    fontWeight = if (geometry.classic) FontWeight.Medium else if (geometry.tonal) FontWeight.Normal else FontWeight.SemiBold,
+                    letterSpacing = if (geometry.glass) (-0.2).sp else 0.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 compactHeaderActions?.invoke()
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                    .heightIn(min = 44.dp)
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(if (geometry.classic) 6.dp else 24.dp))
                     .background(p.searchField)
                     .clickable(enabled = hooks.onOpenSearch != null, role = Role.Button, onClickLabel = "Поиск") { hooks.onOpenSearch?.invoke() }
@@ -489,9 +495,9 @@ private fun ChatList(
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         }
-        if (showFolderTabs) hooks.folderTabsSlot?.invoke()
-        hooks.chatListLeadingSlot?.invoke()
-        if (state.chats.isEmpty()) {
+        if (showFolderTabs) CompositionLocalProvider(LocalCompactChatList provides compact) { hooks.folderTabsSlot?.invoke() }
+        if (!compact) hooks.chatListLeadingSlot?.invoke()
+        if (!compact && state.chats.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                 when {
                     state.chatsPaginationError -> TextButton(onClick = loadMore) {
@@ -507,7 +513,23 @@ private fun ChatList(
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(vertical = 4.dp),
         ) {
+            if (compact && hooks.chatListLeadingSlot != null) item(key = "compact-list-leading") {
+                hooks.chatListLeadingSlot?.invoke()
+            }
+            if (compact && state.chats.isEmpty()) item(key = "compact-list-empty") {
+                Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        state.chatsPaginationError -> TextButton(onClick = loadMore) { Text("Повторить", color = p.accent) }
+                        state.loading || state.loadingMoreChats -> Text(labels.loading, color = p.muted, fontSize = 12.sp)
+                        else -> Text(labels.noChats, color = p.muted, fontSize = 12.sp)
+                    }
+                }
+            }
             items(state.chats, key = { it.id }, contentType = { "chat" }) { chat ->
+                if (compact) {
+                    CompactChatListRow(chat, chat.id == state.selectedChatId, shortCompact, labels, open, hooks.chatRowTrailingSlot)
+                    return@items
+                }
                 val active = chat.id == state.selectedChatId
                 val interaction = remember(chat.id) { MutableInteractionSource() }
                 val hovered by interaction.collectIsHoveredAsState()
