@@ -85,6 +85,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
@@ -198,6 +200,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PinnedMessagesAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml

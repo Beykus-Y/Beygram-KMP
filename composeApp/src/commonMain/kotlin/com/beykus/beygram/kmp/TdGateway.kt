@@ -23,6 +23,7 @@ import com.beykus.beygram.kmp.search.ChatSearchWindow
 import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_LIMIT
 import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_OFFSET
 import com.beykus.beygram.kmp.search.TdChatSearchSession
+import com.beykus.beygram.kmp.pinned.*
 import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
 import com.beykus.beygram.kmp.search.GlobalSearchFilter
@@ -75,7 +76,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -146,6 +147,144 @@ class TdGateway internal constructor(
     private val textDrafts = TextDraftController(lifetime)
     /** A positive GetMe identity, never an inferred login state. */
     val verifiedDocumentOwner: StateFlow<Long?> = documentOwner.asStateFlow()
+    override val pinnedOwner: StateFlow<Long?> = verifiedDocumentOwner
+    override val pinnedOwnerRevision: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+    private class PinWatch(val chat: Long, val client: TdClient, val owner: Long, val epoch: Long, val probe: Long, val generation: Long) {
+        val version = MutableStateFlow(0L)
+    }
+    private data class PinAuthority(val source: TdClient, val owner: Long, val epoch: Long, val facts: PinReceiptFacts)
+    private data class HeldPinFacts(val source: TdClient, val epoch: Long, val facts: PinReceiptFacts)
+    private data class PinReceipt(val source: TdClient, val owner: Long?, val epoch: Long, val probe: Long, val generation: Long)
+    private class PinUpdateGate(val client: TdClient, val chat: Long?)
+    private data class PinUpdate(val gate: PinUpdateGate, val watches: List<PinWatch>)
+    // Writes to these registries, receipt facts, revisions, and native dispatch are linearized
+    // by identityLock. The old ledger survives a same-owner Ready hold and UI close/reopen.
+    private val pinAuthority = MutableStateFlow<PinAuthority?>(null)
+    private var heldPinFacts: HeldPinFacts? = null
+    private val pendingPinUpdates = MutableStateFlow<Set<PinUpdateGate>>(emptySet())
+    private val pinWatches = MutableStateFlow<Set<PinWatch>>(emptySet())
+    private fun pendingPinFor(client: TdClient, chat: Long): Boolean = pendingPinUpdates.value.any {
+        it.client === client && (it.chat == null || it.chat == chat)
+    }
+    private fun pinWatchCurrent(watch: PinWatch): Boolean = !shuttingDown && !retiringAccount && watch in pinWatches.value &&
+        watch.client === td && watch.owner == documentOwner.value && watch.epoch == _authEpoch.value &&
+        watch.probe == identityProbeVersion.value && currentMediaAccount(watch.generation) &&
+        _authorizationState.value is AuthorizationStateReady && watch.client.authorizationState.value is AuthorizationStateReady &&
+        pinAuthority.value?.let { it.source === watch.client && it.owner == watch.owner && it.epoch == watch.epoch && !it.facts.exhausted } == true
+    private fun pinStable(watch: PinWatch, version: Long): Boolean = pinWatchCurrent(watch) &&
+        !pendingPinFor(watch.client, watch.chat) && version % 2L == 0L && watch.version.value == version
+
+    /** Called under identityLock only when a positive current GetMe was verified. */
+    private fun activatePinAuthority(source: TdClient, owner: Long, epoch: Long) {
+        val prior = pinAuthority.value?.takeIf { it.source === source && it.owner == owner && it.epoch == epoch }
+        val held = heldPinFacts?.takeIf { it.source === source && it.epoch == epoch }
+        val facts = (prior?.facts ?: PinReceiptFacts()).mergeHeld(held?.facts ?: PinReceiptFacts())
+        pinAuthority.value = PinAuthority(source, owner, epoch, facts)
+        heldPinFacts = null
+    }
+
+    private data class PinAffectedScope(val chat: Long?)
+    private fun pinAffectedScope(update: Update): PinAffectedScope? {
+        val chat = when (update) {
+            is UpdateMessageIsPinned -> update.chatId
+            is UpdateMessageContent -> update.chatId
+            is UpdateMessageEdited -> update.chatId
+            is UpdateMessageEphemeralContent -> update.chatId
+            is UpdateDeleteMessages -> if (!update.fromCache) update.chatId else return null
+            is UpdateChatHasProtectedContent -> update.chatId
+            is UpdateChatMessageAutoDeleteTime -> update.chatId
+            is UpdateChatPermissions -> update.chatId
+            is UpdateNewChat -> update.chat.id
+            is UpdateNewMessage -> if (update.message.isPinned || isPrivacySensitivePinReceipt(update.message)) update.message.chatId else return null
+            is UpdateConnectionState -> if (update.state is ConnectionStateReady && connectionState.value != TdConnectionStatus.Ready) null else return null
+            else -> return null
+        }
+        return PinAffectedScope(chat)
+    }
+
+    /** The caller holds identityLock with the Trigger Words receipt transaction. */
+    private fun beginPinnedUpdateLocked(receipt: PinReceipt, update: Update, scope: PinAffectedScope): PinUpdate? {
+        val chat = scope.chat
+        if (receipt.source !== td || shuttingDown || retiringAccount) return null
+        val ownerNow = documentOwner.value
+        val epochNow = _authEpoch.value
+        // A delayed receipt from a different account generation must not register a gate,
+        // alter any view revision, or contribute facts, even if its owner was unknown.
+        val disposition = classifyPinReceipt(receipt.owner, receipt.epoch, receipt.generation, receipt.probe,
+            ownerNow, epochNow, mediaAccountRevision.value, identityProbeVersion.value)
+        if (disposition == PinReceiptDisposition.Drop) return null
+        val exact = disposition == PinReceiptDisposition.Exact
+        val authority = pinAuthority.value?.takeIf { it.source === receipt.source && it.owner == ownerNow && it.epoch == epochNow }
+        val facts = authority?.facts?.receive(update, conservative = !exact)
+        val live = pinWatches.value.filter { it.client === receipt.source && pinWatchCurrent(it) }
+        // Exhaustion affects every chat in the authority, not just the chat whose event filled the ledger.
+        val all = chat == null || facts?.exhausted == true
+        val gate = PinUpdateGate(receipt.source, if (all) null else chat)
+        pendingPinUpdates.value = pendingPinUpdates.value + gate
+        val watches = live.filter { all || it.chat == chat }
+        watches.forEach { it.version.update { value -> value + 1L } }
+        if (authority != null && facts != null) {
+            pinAuthority.value = authority.copy(facts = facts)
+        } else {
+            // No positive identity yet: accumulate only denials in the current account
+            // generation. A same-epoch GetMe may replay them conservatively.
+            val previous = heldPinFacts?.takeIf { it.source === receipt.source && it.epoch == epochNow }
+            heldPinFacts = HeldPinFacts(receipt.source, epochNow,
+                (previous?.facts ?: PinReceiptFacts()).receive(update, conservative = true))
+        }
+        return PinUpdate(gate, watches)
+    }
+
+    override suspend fun openPinnedMessages(chatId: Long, ownerRevision: Long): PinnedMessagesSession? {
+        while (true) {
+            if (retiringAccount || shuttingDown || documentOwner.value == null ||
+                ownerRevision != identityProbeVersion.value) return null
+            pendingPinUpdates.first { all -> all.none { it.client === td && (it.chat == null || it.chat == chatId) } }
+            var retry = false
+            val opened = identityLock.withLock {
+                val owner = documentOwner.value ?: return@withLock null
+                val client = td
+                val generation = mediaAccountRevision.value
+                val authority = pinAuthority.value ?: return@withLock null
+                if (chatId == 0L || owner <= 0L || shuttingDown || retiringAccount || ownerRevision != identityProbeVersion.value ||
+                    !currentMediaAccount(generation) || _authorizationState.value !is AuthorizationStateReady ||
+                    client.authorizationState.value !is AuthorizationStateReady || authority.source !== client ||
+                    authority.owner != owner || authority.epoch != _authEpoch.value || authority.facts.exhausted) return@withLock null
+                if (pendingPinFor(client, chatId)) { retry = true; return@withLock null }
+                val watch = PinWatch(chatId, client, owner, _authEpoch.value, ownerRevision, generation)
+                val active = pinWatches.value.filter(::pinWatchCurrent).toSet()
+                if (active.size >= 8) return@withLock null
+                pinWatches.value = active + watch
+                fun current() = pinWatchCurrent(watch)
+                fun stable(version: Long) = pinStable(watch, version)
+                suspend fun dispatch(request: TdFunction<out TdObject>, version: Long, mutation: Boolean): TdObject = coroutineScope {
+                    val pending = identityLock.withLock {
+                        if (!stable(version)) throw PinnedViewChanged()
+                        async(start = CoroutineStart.UNDISPATCHED) { client.send(request) }
+                    }
+                    pending.await().also {
+                        if (!current() || (!mutation && !stable(version))) throw PinnedViewChanged()
+                    }
+                }
+                TdPinnedMessagesSession(chatId, watch.version, ::current, ::stable, ::dispatch,
+                    commit = { version, render -> identityLock.withLock {
+                        if (!stable(version)) throw PinnedViewChanged()
+                        render()
+                    } },
+                    chatAllowed = { chat -> archiveLock.withLock {
+                        current() && pinAuthority.value?.facts?.allowsChat(chat.id) == true &&
+                            chat.id !in archiveProtectedChats && chat.id !in archiveAutoDeleteChats && chat.id !in revokedMediaChats.value
+                    } },
+                    rowAllowed = { message, floor -> current() && pinAuthority.value?.facts?.allowsRow(message) == true &&
+                        !isDeletedMessage(chatId, message.id) && messageRevisionOf(chatId, message.id) <= floor },
+                    mediaRevision = { mediaRevision.value },
+                    onMutation = { identityLock.withLock { if (current()) watch.version.update { it + 2L } } },
+                    onClose = { identityLock.withLock { pinWatches.value = pinWatches.value - watch } },
+                )
+            }
+            if (!retry) return opened
+        }
+    }
     // Music owns no anonymous session. A positive actual GetMe is required, not just Ready.
     private val verifiedMusicAuthority = MutableStateFlow<MusicAuthority?>(null)
     private data class MusicAuthority(val identity: TelegramMusicIdentity,val client: TdClient,val generation: Long) {
@@ -740,7 +879,13 @@ class TdGateway internal constructor(
         val triggerScope = receivedTrigger?.let { TriggerNativeScope(source,it.account,it.epoch,receivedGeneration) }
         val receivedTriggerPrivacy = (update as? UpdateNewMessage)?.message?.let { effectiveRevision(it.chatId,it.id) }
         fun sameMediaSource() = source === td && mediaAccountRevision.value == receivedGeneration && !shuttingDown
-        val receivedTriggerMetadata = if (observeTrigger) identityLock.withLock {
+        val pinReceipt = PinReceipt(source, documentOwner.value, _authEpoch.value, identityProbeVersion.value, receivedGeneration)
+        val pinScope = pinAffectedScope(update)
+        var pinnedUpdate: PinUpdate? = null
+        try {
+        val receivedTriggerMetadata = if (observeTrigger || pinScope != null) identityLock.withLock {
+            if (pinScope != null) pinnedUpdate = beginPinnedUpdateLocked(pinReceipt, update, pinScope)
+            if (!observeTrigger) return@withLock null
             // No network or disk call in this receipt transaction. Drop a retired
             // collector/probe rather than poisoning the current account's ledger.
             if (!sameMediaSource() || _authEpoch.value != triggerEpoch) null
@@ -923,6 +1068,14 @@ class TdGateway internal constructor(
         resetUnsupportedClient?.let { client ->
             lifetime.launch { resetUnsupportedAuthorization(client) }
         }
+        } finally {
+            pinnedUpdate?.let { changed -> withContext(NonCancellable) {
+                identityLock.withLock {
+                    pendingPinUpdates.value = pendingPinUpdates.value - changed.gate
+                    changed.watches.forEach { watch -> watch.version.update { it + 1L } }
+                }
+            } }
+        }
     }
 
     private suspend fun completeOwnedDocument(source: TdClient, key: UploadKey, boundOnly: Boolean = false) {
@@ -1028,6 +1181,7 @@ class TdGateway internal constructor(
             if (changed) _authEpoch.update { it + 1L }
             if (triggerWordsSupported) tdTriggerWords.activate(TriggerNativeScope(client,me.id,_authEpoch.value,mediaAccountRevision.value))
             identityVerified.value = true
+            activatePinAuthority(client, me.id, _authEpoch.value)
             documentOwner.value = me.id
             _notificationOwner.value = NotificationOwner(me.id,_authEpoch.value,probe)
             // Replay only the current complete folder snapshot for the same
