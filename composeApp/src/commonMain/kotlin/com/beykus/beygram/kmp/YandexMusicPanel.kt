@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.music.Lookup
+import com.beykus.beygram.kmp.music.PlaybackStream
 import com.beykus.beygram.kmp.music.MusicTransport
 import com.beykus.beygram.kmp.music.Track
 import com.beykus.beygram.kmp.music.YandexDeviceCode
@@ -94,6 +95,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.math.min
 import kotlin.random.Random
+
+private data class YandexLibraryAuthority(val generation: Int,val accountUid: String,val revision: Int)
 
 private sealed interface YandexCollectionPage {
     data object Liked : YandexCollectionPage
@@ -215,11 +218,7 @@ internal fun YandexMusicPanel(
     openUrlOverride: ((String) -> Boolean)? = null,
 ) {
     val runtimeTransport = LocalMusicRuntime.current?.transport
-    val ownedTransport = remember(transportOverride, runtimeTransport) {
-        if (transportOverride == null && runtimeTransport == null) newMusicHttpEngine()?.let(::MusicTransport) else null
-    }
-    val transport = transportOverride ?: runtimeTransport ?: ownedTransport
-    DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
+    val transport = transportOverride ?: runtimeTransport ?: session.yandexFallbackTransport()
     if (transport == null) {
         Text("Каталог пока недоступен на этой платформе.")
         return
@@ -250,19 +249,13 @@ internal fun YandexMusicPanel(
     val scope = rememberCoroutineScope()
     val platformTokenStore = rememberPlatformYandexTokensStore()
     val tokenStore = tokensStoreOverride ?: platformTokenStore
-    val controller = remember(transport, config, tokenStore, scope) {
-        YandexMusicController(
-            transport = transport,
-            config = config,
-            tokenStore = tokenStore,
-            scope = scope,
-            onLogout = { session.stop() },
-        )
+    val controller = remember(session,transport,config) {
+        session.yandexController(transport,config,tokenStore)
     }
     val tokens = controller.tokens
     val api = controller.api
     val radio = controller.radio
-    fun updateTokens(next: YandexTokens?, newSignIn: Boolean = false) {
+    suspend fun updateTokens(next: YandexTokens?, newSignIn: Boolean = false) {
         controller.updateTokens(next, newSignIn)
     }
     val platformOpenUrl = rememberExternalUrlOpener()
@@ -288,7 +281,7 @@ internal fun YandexMusicPanel(
         if (authBusy || pending != null) return
         authBusy = true
         authNote = ""
-        controller.launch("auth") {
+        controller.launch("auth",scope) {
             try {
                 when (val res = controller.requestDeviceCode(deviceId)) {
                     is Lookup.Found -> {
@@ -538,6 +531,8 @@ internal fun YandexMusicPanel(
     var likedIds by remember { mutableStateOf(emptySet<String>()) }
     var likedTracks by remember { mutableStateOf(emptyList<Track>()) }
     var playlists by remember { mutableStateOf(emptyList<YandexPlaylist>()) }
+    var libraryAuthority by remember { mutableStateOf<YandexLibraryAuthority?>(null) }
+    var collectionTicket by remember { mutableStateOf(0L) }
     var openPage by remember { mutableStateOf<YandexCollectionPage?>(null) }
     var collectionTracks by remember { mutableStateOf(emptyList<Track>()) }
     var collectionBusy by remember { mutableStateOf(false) }
@@ -565,26 +560,29 @@ internal fun YandexMusicPanel(
     var resolving by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("") }
 
-    fun resetAuthenticatedState() {
-        uid = null; accountName = ""; hasPlus = null
-        likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList()
+    fun closeCollection() {
+        collectionTicket++
+        controller.cancel("playlist")
         openPage = null; collectionTracks = emptyList(); collectionNote = ""; collectionBusy = false
-        waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
-        waveBusy = false; waveNote = ""; waveStarted = false; waveSettingsOpen = false
-        waveServerCatalog = null; waveServerChoice = emptyMap()
-        results = emptyList(); searchBusy = false; searchNote = ""; query = ""; note = ""
     }
 
     val signInGeneration = controller.signInGeneration
     LaunchedEffect(signInGeneration, libraryReload) {
         if (controller.tokens == null) return@LaunchedEffect
-        uid = null; likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList()
-        openPage = null; collectionTracks = emptyList(); collectionNote = ""
+        val generation = signInGeneration
+        val reload = libraryReload
+        fun currentLibrary() = controller.signInGeneration == generation && controller.tokens != null && libraryReload == reload
+        suspend fun <T> read(owner: String,block: suspend (YandexMusic) -> Lookup<T>): Lookup<T> =
+            controller.authorizedCatalogRead(generation,::currentLibrary,expectedUid=owner,block=block)
+        uid = null; likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList(); libraryAuthority = null
+        resolving = null; likingId = null
+        closeCollection()
         waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
         waveStarted = false; waveNote = ""
         libraryBusy = true; libraryNote = ""
         try {
-            val status = authorized { api.accountStatus() }
+            val status = controller.catalogAccountStatus(generation,::currentLibrary)
+            if (!currentLibrary()) return@LaunchedEffect
             if (status !is Lookup.Found) {
                 libraryNote = status.catalogDescription()
                 return@LaunchedEffect
@@ -594,12 +592,14 @@ internal fun YandexMusicPanel(
             accountName = account.displayName
             hasPlus = account.hasPlus
 
-            val idsRes = authorized { api.likedTrackIds(account.uid) }
+            val idsRes = read(account.uid) { it.likedTrackIds(account.uid) }
+            if (!currentLibrary()) return@LaunchedEffect
             if (idsRes is Lookup.Found) {
                 val ids = idsRes.value
                 likedIds = ids.toSet()
                 if (ids.isNotEmpty()) {
-                    val tracksRes = authorized { api.tracksByIds(ids.take(100)) }
+                    val tracksRes = read(account.uid) { it.tracksByIds(ids.take(100)) }
+                    if (!currentLibrary()) return@LaunchedEffect
                     if (tracksRes is Lookup.Found) {
                         val byId = tracksRes.value.associateBy { it.id.id }
                         likedTracks = ids.take(100).mapNotNull { byId[it] }
@@ -607,22 +607,27 @@ internal fun YandexMusicPanel(
                 }
             }
 
-            val ownRes = authorized { api.playlists(account.uid) }
-            val likedPlRes = authorized { api.likedPlaylists(account.uid) }
+            val ownRes = read(account.uid) { it.playlists(account.uid) }
+            if (!currentLibrary()) return@LaunchedEffect
+            val likedPlRes = read(account.uid) { it.likedPlaylists(account.uid) }
+            if (!currentLibrary()) return@LaunchedEffect
             val own = (ownRes as? Lookup.Found)?.value.orEmpty()
             val followed = (likedPlRes as? Lookup.Found)?.value.orEmpty()
-            playlists = (own + followed).distinctBy { "${it.ownerUid}:${it.kind}" }
+            // Never merge different owners with equal numeric kinds, nor conflate unresolved owners.
+            val seen = mutableSetOf<com.beykus.beygram.kmp.music.YandexPlaylistAddress>()
+            playlists = (own + followed).filter { row -> row.address?.let(seen::add) ?: true }
+            libraryAuthority = YandexLibraryAuthority(generation,account.uid,reload)
             if (idsRes !is Lookup.Found && ownRes !is Lookup.Found && likedPlRes !is Lookup.Found) {
                 libraryNote = idsRes.catalogDescription()
             }
         } catch (_: TimeoutCancellationException) {
-            libraryNote = "Библиотека не загрузилась вовремя. Попробуйте ещё раз."
+            if (currentLibrary()) libraryNote = "Библиотека не загрузилась вовремя. Попробуйте ещё раз."
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            libraryNote = "Не удалось загрузить библиотеку."
+            if (currentLibrary()) libraryNote = "Не удалось загрузить библиотеку."
         } finally {
-            libraryBusy = false
+            if (currentLibrary()) libraryBusy = false
         }
     }
 
@@ -690,94 +695,104 @@ internal fun YandexMusicPanel(
         ?.substringBefore(':')
     val activeYandexPlaying = session.status.playing || session.status.starting
 
-    fun playTrack(track: Track, queueSource: List<Track> = listOf(track), report: (String) -> Unit) {
-        if (activeYandexTrackId == track.id.id && session.error.isBlank()) {
-            session.toggle()
-            return
-        }
-        if (resolving != null) return
+    fun currentAuthority(authority: YandexLibraryAuthority?): Boolean =
+        authority != null && libraryAuthority == authority && controller.signInGeneration == authority.generation &&
+            uid == authority.accountUid && libraryReload == authority.revision && controller.tokens != null
+
+    fun playTrack(track: Track, queueSource: List<Track> = listOf(track),
+                  authority: YandexLibraryAuthority? = null, stillWanted: () -> Boolean = { true },
+                  report: (String) -> Unit) {
+        val generation = controller.signInGeneration
+        fun current() = controller.signInGeneration == generation && controller.tokens != null && stillWanted() &&
+            (authority == null || currentAuthority(authority))
+        if (!current() || resolving != null) return
+        val toggleActive = activeYandexTrackId == track.id.id && session.error.isBlank()
         resolving = track.id.id
         report("")
-        controller.launch("resolve") {
+        controller.launch("resolve",scope) {
             try {
-                val res = authorized { api.resolve(track.id) }
-                when (res) {
-                    is Lookup.Found -> {
-                        val stream = res.value
-                        val source = queueSource.ifEmpty { listOf(track) }
-                        val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                        val queue = source.mapIndexed { index, item ->
-                            val isCurrent = item.id == track.id && index == start
-                            QueueTrack(
-                                key = "yandex:${item.id.id}:$index",
-                                catalogProvider = item.id.provider,
-                                catalogVisibility = item.visibility,
-                                title = item.title,
-                                artist = item.artist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
-                                media = if (isCurrent) MusicMedia.Stream(stream.url, stream.isHls, trackId = item.id.id, previewOnly = stream.previewOnly) else null,
-                                artworkUrl = item.artworkUrl,
-                                durationMs = item.durationMs,
-                                bgMixEligible = false,
-                                previewOnly = isCurrent && stream.previewOnly,
-                                resolve = {
-                                    val next = authorized { api.resolve(item.id) }
-                                    if (next is Lookup.Found) MusicMedia.Stream(next.value.url, next.value.isHls, trackId = item.id.id, previewOnly = next.value.previewOnly) else null
-                                },
-                            )
-                        }
-                        session.playQueue(queue, start)
+                if (toggleActive) {
+                    if (authority == null) { if (current()) session.toggle() }
+                    else controller.authorizedCatalogRead(authority.generation,::current,authority.accountUid,
+                        onFound={ session.toggle() }) { Lookup.Found(Unit) }
+                    return@launch
+                }
+                fun playResolved(stream: PlaybackStream) {
+                    val source = queueSource.ifEmpty { listOf(track) }
+                    val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                    val queue = source.mapIndexed { index,item ->
+                        val isCurrent = item.id == track.id && index == start
+                        QueueTrack(
+                            key = "yandex:${item.id.id}:$index",
+                            catalogProvider = item.id.provider,
+                            catalogVisibility = item.visibility,
+                            title = item.title,
+                            artist = item.artist + if (isCurrent && stream.previewOnly) " · превью 30 с" else "",
+                            media = if (isCurrent) MusicMedia.Stream(stream.url,stream.isHls,trackId=item.id.id,previewOnly=stream.previewOnly) else null,
+                            artworkUrl = item.artworkUrl,
+                            durationMs = item.durationMs,
+                            bgMixEligible = false,
+                            previewOnly = isCurrent && stream.previewOnly,
+                            resolve = {
+                                // A queued item may play after returning to the library, but
+                                // can never resolve using a replacement account.
+                                val next = if (authority == null) {
+                                    if (controller.signInGeneration != generation) Lookup.Unauthorized
+                                    else authorized { api.resolve(item.id) }
+                                } else controller.authorizedCatalogRead(authority.generation,expectedUid=authority.accountUid) { it.resolve(item.id) }
+                                if (next is Lookup.Found && controller.signInGeneration == generation)
+                                    MusicMedia.Stream(next.value.url,next.value.isHls,trackId=item.id.id,previewOnly=next.value.previewOnly) else null
+                            },
+                        )
                     }
-                    is Lookup.Invalid, Lookup.Missing, is Lookup.Retry ->
-                        if (res !is Lookup.Unauthorized) report(res.catalogDescription())
-                    Lookup.Unauthorized -> report("Сессия истекла. Войдите снова.")
+                    session.playQueue(queue,start)
+                }
+                val res = if (authority == null) authorized { api.resolve(track.id) }
+                    else controller.authorizedCatalogRead(authority.generation,::current,authority.accountUid,onFound=::playResolved) { it.resolve(track.id) }
+                if (!current()) return@launch
+                when (res) {
+                    is Lookup.Found -> if (authority == null) playResolved(res.value)
+                    else -> report(res.catalogDescription())
                 }
             } catch (_: TimeoutCancellationException) {
-                report("Не удалось получить поток. Попробуйте ещё раз.")
+                if (current()) report("Не удалось получить поток. Попробуйте ещё раз.")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                report("Не удалось воспроизвести трек.")
+                if (current()) report("Не удалось воспроизвести трек.")
             } finally {
-                resolving = null
+                if (controller.signInGeneration == generation) resolving = null
             }
         }
     }
 
-    fun toggleLike(track: Track) {
-        val accountUid = uid ?: return
-        if (likingId != null) return
+    fun toggleLike(track: Track, authority: YandexLibraryAuthority? = libraryAuthority,
+                   stillWanted: () -> Boolean = { true }) {
+        if (authority == null || !currentAuthority(authority) || !stillWanted() || likingId != null) return
+        val accountUid = authority.accountUid
+        fun current() = currentAuthority(authority) && stillWanted()
         val wasLiked = track.id.id in likedIds
         likingId = track.id.id
-        likedIds = if (wasLiked) likedIds - track.id.id else likedIds + track.id.id
-        controller.launch("like") {
+        controller.launch("like",scope) {
             try {
-                val res = authorized { api.setLiked(accountUid, track.id.id, !wasLiked) }
-                when (res) {
-                    is Lookup.Found -> {
-                        if (!wasLiked) {
-                            likedTracks = (listOf(track) + likedTracks).distinctBy { it.id.id }
-                        } else {
-                            likedTracks = likedTracks.filterNot { it.id.id == track.id.id }
-                            if (openPage == YandexCollectionPage.Liked) {
-                                collectionTracks = collectionTracks.filterNot { it.id.id == track.id.id }
-                            }
-                        }
+                val res = controller.authorizedCatalogRead(authority.generation,::current,accountUid,onFound={
+                    likedIds = if (wasLiked) likedIds - track.id.id else likedIds + track.id.id
+                    if (!wasLiked) likedTracks = (listOf(track) + likedTracks).distinctBy { it.id.id }
+                    else {
+                        likedTracks = likedTracks.filterNot { it.id.id == track.id.id }
+                        if (openPage == YandexCollectionPage.Liked)
+                            collectionTracks = collectionTracks.filterNot { it.id.id == track.id.id }
                     }
-                    else -> {
-                        likedIds = if (wasLiked) likedIds + track.id.id else likedIds - track.id.id
-                        note = res.catalogDescription()
-                    }
-                }
+                }) { it.setLiked(accountUid,track.id.id,!wasLiked) }
+                if (current() && res !is Lookup.Found) note = res.catalogDescription()
             } catch (_: TimeoutCancellationException) {
-                likedIds = if (wasLiked) likedIds + track.id.id else likedIds - track.id.id
-                note = "Не удалось изменить «Мне нравится»: сервис не ответил вовремя."
+                if (current()) note = "Не удалось изменить «Мне нравится»: сервис не ответил вовремя."
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                likedIds = if (wasLiked) likedIds + track.id.id else likedIds - track.id.id
-                note = "Не удалось изменить «Мне нравится»."
+                if (current()) note = "Не удалось изменить «Мне нравится»."
             } finally {
-                likingId = null
+                if (controller.signInGeneration == authority.generation) likingId = null
             }
         }
     }
@@ -795,7 +810,7 @@ internal fun YandexMusicPanel(
         waveStarted = false
         val seeds = activeWaveSeeds()
         val history = if (clearQueue) emptyList() else waveQueue
-        controller.launch("wave") {
+        controller.launch("wave",scope) {
             try {
                 when (val res = authorized { radio.start(seeds = seeds, queue = history) }) {
                     is Lookup.Found -> {
@@ -830,7 +845,7 @@ internal fun YandexMusicPanel(
         if (waveBusy || resolving != null) return
         waveBusy = true
         waveNote = ""
-        controller.launch("wave") {
+        controller.launch("wave",scope) {
             try {
                 val sessionId = waveSessionId
                 suspend fun requestBatch(): Lookup<YandexWaveBatch> =
@@ -870,37 +885,53 @@ internal fun YandexMusicPanel(
         }
     }
 
-    fun openPlaylist(playlist: YandexPlaylist) {
-        val accountUid = uid ?: return
-        openPage = YandexCollectionPage.Playlist(playlist)
+    fun openPlaylist(playlist: YandexPlaylist,authority: YandexLibraryAuthority?) {
+        if (authority == null || !currentAuthority(authority) || playlist !in playlists) return
+        val page = YandexCollectionPage.Playlist(playlist)
+        val ticket = ++collectionTicket
+        controller.cancel("playlist")
+        openPage = page
         collectionTracks = emptyList()
         collectionNote = ""
+        val address = playlist.address
+        if (address == null) {
+            collectionBusy = false
+            collectionNote = "Не удалось определить владельца плейлиста. Обновите библиотеку."
+            return
+        }
         collectionBusy = true
-        // Opening another playlist cancels the previous request instead of racing it.
-        controller.launch("playlist") {
+        fun current() = libraryAuthority == authority && controller.signInGeneration == authority.generation &&
+            uid == authority.accountUid && libraryReload == authority.revision && controller.tokens != null && collectionTicket == ticket && openPage == page
+        // Opening another playlist cancels the previous request; owner and kind belong to the selected card,
+        // not to the authenticated viewer. The captured authorization also fences an old OAuth retry.
+        controller.launch("playlist",scope) {
             try {
-                when (val res = authorized { api.playlistTracks(accountUid, playlist.kind) }) {
+                val res = controller.authorizedCatalogRead(authority.generation,::current,expectedUid=authority.accountUid) {
+                    it.playlistTracks(address.ownerUid,address.kind)
+                }
+                if (!current()) return@launch
+                when (res) {
                     is Lookup.Found -> collectionTracks = res.value
                     is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> collectionNote = res.catalogDescription()
                     Lookup.Unauthorized -> collectionNote = "Сессия истекла. Войдите снова."
                 }
             } catch (_: TimeoutCancellationException) {
-                collectionNote = "Плейлист не загрузился вовремя. Попробуйте ещё раз."
+                if (current()) collectionNote = "Плейлист не загрузился вовремя. Попробуйте ещё раз."
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                collectionNote = "Не удалось загрузить плейлист."
+                if (current()) collectionNote = "Не удалось загрузить плейлист."
             } finally {
-                collectionBusy = false
+                if (current()) collectionBusy = false
             }
         }
     }
 
     fun logout() {
-        controller.logout()
+        // Sign-out belongs to the player owner and survives leaving this panel.
         pending = null
         authNote = ""
-        resetAuthenticatedState()
+        controller.requestLogout()
     }
 
     val waveActive = waveStarted && waveTracks.any {
@@ -912,6 +943,9 @@ internal fun YandexMusicPanel(
     // Collection page replaces the panel body (reference collection screen behaviour).
     val page = openPage
     if (page != null) {
+        val displayedAuthority = libraryAuthority
+        val displayedTicket = collectionTicket
+        fun currentPage() = currentAuthority(displayedAuthority) && openPage == page && collectionTicket == displayedTicket
         val title: String
         val subtitle: String
         val coverUrl: String?
@@ -936,7 +970,7 @@ internal fun YandexMusicPanel(
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
-                    onClick = { openPage = null },
+                    onClick = { closeCollection() },
                     modifier = Modifier.testTag("yandexCollectionBack"),
                 ) { Text("← К библиотеке", color = p.accentInk, fontWeight = FontWeight.SemiBold) }
                 Spacer(Modifier.weight(1f))
@@ -954,7 +988,7 @@ internal fun YandexMusicPanel(
                         if (tracks.isNotEmpty() && session.streamSupported) {
                             Spacer(Modifier.height(4.dp))
                             Button(
-                                onClick = { playTrack(tracks.first(), tracks) { collectionNote = it } },
+                                onClick = { displayedAuthority?.let { playTrack(tracks.first(),tracks,it,::currentPage) { collectionNote = it } } },
                                 enabled = resolving == null && session.error.isBlank(),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
@@ -987,8 +1021,8 @@ internal fun YandexMusicPanel(
                     likingId = likingId,
                     activeTrackId = activeYandexTrackId,
                     activePlaying = activeYandexPlaying,
-                    onPlay = { track -> playTrack(track, tracks) { collectionNote = it } },
-                    onLike = { track -> toggleLike(track) },
+                    onPlay = { track -> displayedAuthority?.let { playTrack(track,tracks,it,::currentPage) { collectionNote = it } } },
+                    onLike = { track -> displayedAuthority?.let { toggleLike(track,it,::currentPage) } },
                 )
             }
             if (!session.streamSupported) {
@@ -1112,15 +1146,22 @@ internal fun YandexMusicPanel(
                 }
                 if (!libraryBusy && libraryNote.isBlank() || likedIds.isNotEmpty() || likedTracks.isNotEmpty() || playlists.isNotEmpty()) {
                     // Liked card
+                    val displayedAuthority = libraryAuthority
+                    val displayedTicket = collectionTicket
+                    val displayedTracks = likedTracks
+                    fun currentCard() = currentAuthority(displayedAuthority) && openPage == null && collectionTicket == displayedTicket
                     ProviderWorkspaceCard(
                         color = p.soft,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(workspaceGeometry().cardRadius))
                             .clickable(enabled = likedIds.isNotEmpty() || likedTracks.isNotEmpty()) {
-                                openPage = YandexCollectionPage.Liked
-                                collectionTracks = likedTracks
-                                collectionNote = ""
+                                if (currentCard()) {
+                                    closeCollection()
+                                    openPage = YandexCollectionPage.Liked
+                                    collectionTracks = displayedTracks
+                                    collectionNote = ""
+                                }
                             }
                             .testTag("yandexLikedCard"),
                     ) {
@@ -1149,7 +1190,7 @@ internal fun YandexMusicPanel(
                             if (likedTracks.isNotEmpty() && session.streamSupported) {
                                 TextButton(
                                     enabled = resolving == null && !session.busy,
-                                    onClick = { playTrack(likedTracks.first(), likedTracks) { libraryNote = it } },
+                                    onClick = { displayedAuthority?.let { playTrack(displayedTracks.first(),displayedTracks,it,::currentCard) { libraryNote = it } } },
                                 ) { Text(if (resolving == likedTracks.first().id.id) "…" else "▶", color = p.accentInk, fontWeight = FontWeight.Bold) }
                             }
                             Text("›", color = p.muted, fontSize = 22.sp, modifier = Modifier.padding(start = 4.dp))
@@ -1169,9 +1210,10 @@ internal fun YandexMusicPanel(
                         Modifier.fillMaxWidth().padding(horizontal = 2.dp).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        playlists.forEach { playlist ->
-                            key("${playlist.ownerUid}:${playlist.kind}") {
-                                YandexPlaylistCard(playlist) { openPlaylist(playlist) }
+                        val displayedAuthority = libraryAuthority
+                        playlists.forEachIndexed { index,playlist ->
+                            key(playlist.address ?: "unknown:$index:${playlist.kind}") {
+                                YandexPlaylistCard(playlist) { openPlaylist(playlist,displayedAuthority) }
                             }
                         }
                     }

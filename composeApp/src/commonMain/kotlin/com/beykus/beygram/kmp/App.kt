@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.drafts.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -217,6 +218,28 @@ private fun TelegramSurface(
     var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
     var jumpToMessageId by remember { mutableStateOf<Long?>(null) }
     var draftOverride by remember(selected?.id) { mutableStateOf<Pair<Long, String>?>(null) }
+    val draftGateway = remember(gateway) { gateway as? ChatDraftGateway }
+    val draftReady = draftGateway?.draftIdentityVerified?.collectAsState()?.value == true
+    val draftProbe = draftGateway?.draftOwnerRevision?.collectAsState()?.value ?: -1L
+    var draftSession by remember(gateway, selected?.id, draftProbe) { mutableStateOf<TextDraftSession?>(null) }
+    val draftView = draftSession?.state?.collectAsState()?.value
+    LaunchedEffect(draftGateway, login, selected?.id, draftReady, draftProbe) {
+        val chatId = selected?.id ?: return@LaunchedEffect
+        if (login != LoginStep.Ready || !draftReady) return@LaunchedEffect
+        val session = draftGateway?.openTextDraft(chatId, draftProbe) ?: return@LaunchedEffect
+        draftSession = session
+        try { awaitCancellation() } finally {
+            session.close()
+            if (draftSession === session) draftSession = null
+        }
+    }
+    LaunchedEffect(draftReady) {
+        if (draftGateway != null && !draftReady) {
+            editTarget = null
+            replyTarget = null
+            draftOverride = null
+        }
+    }
     var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
 
@@ -753,6 +776,33 @@ private fun TelegramSurface(
                 onClearComposerVoiceError = voiceBinding?.actions?.onClearError,
                 draftOverride = draftOverride,
                 onConsumeDraftOverride = { draftOverride = null },
+                draftManaged = draftGateway != null && (editTarget == null || !draftReady),
+                textDraft = if (editTarget == null && draftReady && chat != null) {
+                    val session = draftSession
+                    val view = draftView
+                    val draftReply = replyTarget?.first
+                    if (session != null && view != null && session.isCurrent()) UiTextDraftBinding(
+                        chatId = chat.id, text = view.text, revision = view.revision,
+                        statusText = when (view.status) {
+                            TextDraftStatus.Loading -> "Проверяем черновик Telegram…"
+                            TextDraftStatus.Unsupported -> "Этот тип черновика Telegram не изменяется"
+                            TextDraftStatus.Failed -> "Не удалось синхронизировать черновик"
+                            else -> null
+                        },
+                        isCurrent = session::isCurrent,
+                        isUnchanged = { session.isCurrent() && session.state.value.revision == view.revision },
+                        edit = session::edit,
+                        submit = { revision, text ->
+                            check(selected?.id == chat.id && replyTarget?.first == draftReply && editTarget == null)
+                            session.submit(revision, text, draftReply)
+                            if (selected?.id == chat.id) {
+                                if (replyTarget?.first == draftReply) replyTarget = null
+                                reload++
+                            }
+                        },
+                        retry = if (view.status == TextDraftStatus.Failed) session::retry else null,
+                    ) else null
+                } else null,
             )
 
             ChatVoiceScope(
@@ -791,7 +841,7 @@ private fun TelegramSurface(
                                     reactions = reactionsByMessage[row.id].orEmpty(),
                                 )
                             },
-                            sendEnabled = !loading,
+                            sendEnabled = !loading && (draftGateway == null || (draftReady && draftSession?.isCurrent() == true)),
                             scrollToMessageId = jumpToMessageId,
                             loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },

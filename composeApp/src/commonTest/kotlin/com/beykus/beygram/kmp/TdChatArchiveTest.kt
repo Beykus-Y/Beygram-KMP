@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp
 
 import com.beykus.beygram.kmp.folders.*
+import com.beykus.beygram.kmp.drafts.TextDraftStatus
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import io.xbot.tdlib.api.Chat
 import io.xbot.tdlib.api.GetChat
@@ -44,6 +45,91 @@ class TdChatArchiveTest {
         assertSame(before.folders.getValue(20), after.folders.getValue(20))
         projection.clear()
         assertTrue(projection.update(emptyMap(), emptyList()).archive.isEmpty())
+    }
+
+    @Test fun draftReceiptUpdatesCompleteArchiveAndFolderPositionsWithoutWritingDraft() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(20_000) {
+            val native = EngineTdFixture().apply {
+                chatIds += listOf(42L, 44L)
+                archiveFolderPositions[42L] = mapOf(10 to 900L)
+                archiveFolderPositions[44L] = mapOf(10 to 800L)
+            }
+            val gateway = TdGateway("fixture-archive-draft-positions", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                awaitArchiveCondition { gateway.archiveIdentityVerified.value && gateway.draftIdentityVerified.value }
+                gateway.loadMoreMainChats(50).getOrThrow()
+                assertEquals(listOf(42L, 44L), gateway.activeChats.value.map { it.id })
+                native.emitArchiveFixtureFolder(10)
+                awaitArchiveCondition { gateway.chatFolders.value.folders.any { it.id == 10 } }
+                gateway.selectChatList(ChatListFilterTarget.Folder(10)).getOrThrow()
+                assertEquals(listOf(42L, 44L), gateway.activeChats.value.map { it.id })
+                val draft = assertNotNull(gateway.openTextDraft(42L, gateway.draftOwnerRevision.value))
+                try {
+                    awaitArchiveCondition { draft.state.value.status == TextDraftStatus.Synced }
+                    val archive = assertNotNull(gateway.openArchiveSession(gateway.archiveOwnerRevision.value))
+                    fun chatReads() = native.requestsOf("getChat").count { it["chat_id"]?.jsonPrimitive?.long == 42L }
+                    val beforeMoveReads = chatReads()
+                    val move = async { archive.setArchived(42L, true) }
+                    awaitArchiveCondition { 42L in gateway.archivePendingMoves.value && native.requestsOf("addChatToList").size == 1 }
+                    // Native updateChatDraftMessage supplies the full replacement positions.
+                    // Deliberately no separate updateChatPosition/GetChat reconciliation.
+                    native.archivedChatIds.value = listOf(42L)
+                    native.archiveFolderPositions[42L] = mapOf(10 to 700L)
+                    native.emitDraft(42L, tdPlainDraftFixture("Fixture remote draft"))
+                    move.await().getOrThrow()
+                    awaitArchiveCondition {
+                        draft.state.value.text == "Fixture remote draft" &&
+                            gateway.archivedChats.value.map { it.id } == listOf(42L) &&
+                            gateway.activeChats.value.map { it.id } == listOf(44L, 42L)
+                    }
+                    assertEquals(ChatListFilterTarget.Folder(10), gateway.activeChatList.value)
+                    assertTrue(gateway.archivePendingMoves.value.isEmpty())
+                    assertEquals(beforeMoveReads, chatReads(),
+                        "The complete draft position receipt, not a later reconciliation read, confirmed the move")
+                    // The same complete position event removes Archive and restores Main.
+                    native.archivedChatIds.value = emptyList()
+                    native.emitDraft(42L, null)
+                    awaitArchiveCondition { draft.state.value.text.isEmpty() && gateway.archivedChats.value.isEmpty() }
+                    gateway.selectChatList(ChatListFilterTarget.Main).getOrThrow()
+                    assertEquals(listOf(42L, 44L), gateway.activeChats.value.map { it.id })
+                    // A stale event received during identity hold cannot expose the
+                    // draft or apply its misleading archive position after GetMe.
+                    native.deferNextGetMe = true
+                    native.emitAuth("authorizationStateReady")
+                    awaitArchiveCondition { !gateway.archiveIdentityVerified.value &&
+                        !gateway.draftIdentityVerified.value && native.deferredGetMe != null }
+                    native.emitUpdate(buildJsonObject {
+                        put("@type", "updateChatDraftMessage")
+                        put("chat_id", 42L)
+                        put("draft_message", tdPlainDraftFixture("Held stale draft"))
+                        put("positions", buildJsonArray {
+                            add(buildJsonObject {
+                                put("@type", "chatPosition")
+                                put("list", buildJsonObject { put("@type", "chatListArchive") })
+                                put("order", 9_000L); put("is_pinned", false)
+                            })
+                        })
+                    })
+                    native.emitConnectionState("connectionStateConnecting")
+                    awaitArchiveCondition { gateway.connectionState.value == TdConnectionStatus.Connecting }
+                    assertTrue(gateway.archivedChats.value.isEmpty())
+                    native.answerDeferredGetMe()
+                    awaitArchiveCondition { gateway.archiveIdentityVerified.value && gateway.draftIdentityVerified.value }
+                    assertFalse(draft.isCurrent())
+                    val fresh = assertNotNull(gateway.openTextDraft(42L, gateway.draftOwnerRevision.value))
+                    try {
+                        awaitArchiveCondition { fresh.state.value.status == TextDraftStatus.Synced }
+                        assertTrue(fresh.state.value.text.isEmpty())
+                        assertTrue(gateway.archivedChats.value.isEmpty())
+                    } finally { fresh.close() }
+                    assertEquals(1, native.requestsOf("addChatToList").size)
+                    assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+                    assertTrue(native.requestsOf("sendMessage").isEmpty())
+                    assertTrue(native.requestsOf("viewMessages").isEmpty())
+                } finally { draft.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
     }
 
     @Test fun initialReadyDoesNotGrantArchiveBeforePositiveOwnerProbe() = runTest {

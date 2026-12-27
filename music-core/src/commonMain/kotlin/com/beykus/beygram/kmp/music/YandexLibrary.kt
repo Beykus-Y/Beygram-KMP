@@ -44,7 +44,17 @@ data class YandexPlaylist(
     val artworkUrl: String? = null,
     val isOwn: Boolean = false,
     val uuid: String? = null,
-)
+) {
+    /** A kind is only unique within one owner's collection. Never substitute the viewer for an unknown owner. */
+    val address: YandexPlaylistAddress? get() = ownerUid?.let { YandexPlaylistAddress(it,kind) }?.takeIf { it.valid }
+}
+
+data class YandexPlaylistAddress(val ownerUid: String,val kind: String) {
+    val valid get() = safePlaylistSegment(ownerUid) && safePlaylistSegment(kind)
+}
+
+private fun safePlaylistSegment(value: String): Boolean = value.length in 1..128 && value != "." && value != ".." && !value.equals("null",ignoreCase=true) &&
+    value.all { it in '0'..'9' || it in 'a'..'z' || it in 'A'..'Z' || it in "-_.~" }
 
 private fun idText(o: JsonObject, key: String): String? {
     val element = o[key] ?: return null
@@ -53,11 +63,29 @@ private fun idText(o: JsonObject, key: String): String? {
     return primitive.content.takeIf { it.isNotBlank() && it != "null" }
 }
 
-private fun parseYandexPlaylist(o: JsonObject, uid: String): YandexPlaylist? {
-    val kind = idText(o, "kind") ?: return null
+private fun playlistId(o: JsonObject,key: String): String? {
+    val value = o[key] as? JsonPrimitive ?: return null
+    if (value is JsonNull || (!value.isString && value.content.toLongOrNull() == null)) return null
+    return value.content.takeIf(::safePlaylistSegment)
+}
+
+private fun parseYandexPlaylist(o: JsonObject, uid: String, liked: Boolean): YandexPlaylist? {
+    val kind = playlistId(o,"kind") ?: return null
     val title = o.textOrNull("title") ?: return null
     val owner = o.objOrNull("owner")
-    val ownerUid = owner?.let { idText(it, "uid") } ?: idText(o, "uid")
+    val nestedUid = owner?.let { playlistId(it,"uid") }
+    val flatUid = playlistId(o,"uid")
+    val hadOwnerId = o.containsKey("owner") || o.containsKey("uid")
+    val explicit = nestedUid ?: flatUid
+    val ownerUid = when {
+        (o.containsKey("owner") && nestedUid == null) || (o.containsKey("uid") && flatUid == null) -> null
+        nestedUid != null && flatUid != null && nestedUid != flatUid -> null
+        explicit != null -> explicit.takeIf(::safePlaylistSegment)
+        // /users/{uid}/playlists/list is the authenticated owner's own-list read.
+        // The follows endpoint is not: an omitted or conflicting owner is unusable there.
+        !liked && !hadOwnerId -> uid.takeIf(::safePlaylistSegment)
+        else -> null
+    }
     return YandexPlaylist(
         kind = kind,
         title = title,
@@ -215,7 +243,7 @@ internal suspend fun yandexPlaylists(
         array.mapNotNull { entry ->
             val item = entry as? JsonObject ?: return@mapNotNull null
             val target = if (liked) item.objOrNull("playlist") ?: item else item
-            parseYandexPlaylist(target, uid)
+            parseYandexPlaylist(target, uid, liked)
         }
     }
 }
@@ -226,11 +254,20 @@ internal suspend fun yandexPlaylistTracks(
     uid: String,
     kind: String,
 ): Lookup<List<Track>> {
-    if (uid.isBlank() || kind.isBlank()) return Lookup.Invalid(null)
+    if (!YandexPlaylistAddress(uid,kind).valid) return Lookup.Invalid(null)
     val auth = token() ?: return Lookup.Unauthorized
     return net.read("$YANDEX_API_BASE/users/${encodePath(uid)}/playlists/${encodePath(kind)}", emptyMap(), auth, YANDEX_API_HEADERS).parseJson { json ->
         val root = json as? JsonObject ?: throw IllegalArgumentException("Expected object")
         val result = root.resultObject()
+        // Some responses omit the header. If they do name a different playlist,
+        // refuse the rows instead of displaying another collection under this title.
+        val reportedKind = playlistId(result,"kind")
+        val ownerObject = result.objOrNull("owner")
+        val nestedOwner = ownerObject?.let { playlistId(it,"uid") }
+        val flatOwner = playlistId(result,"uid")
+        require(!result.containsKey("kind") || reportedKind == kind) { "Unexpected playlist kind" }
+        require((!result.containsKey("owner") || nestedOwner == uid) &&
+            (!result.containsKey("uid") || flatOwner == uid)) { "Unexpected playlist owner" }
         val items = result.arrayOrNull("tracks") ?: JsonArray(emptyList())
         items.mapNotNull { entry ->
             val item = entry as? JsonObject ?: return@mapNotNull null

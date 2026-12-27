@@ -22,6 +22,7 @@ import io.xbot.tdlib.api.GetChats
 import io.xbot.tdlib.api.LoadChats
 import io.xbot.tdlib.api.Message
 import io.xbot.tdlib.api.Update
+import io.xbot.tdlib.api.UpdateChatDraftMessage
 import io.xbot.tdlib.api.UpdateChatFolders
 import io.xbot.tdlib.api.UpdateChatLastMessage
 import io.xbot.tdlib.api.UpdateChatPhoto
@@ -143,6 +144,10 @@ internal class TdChatFoldersController(
             is UpdateUnreadChatCount -> onUnreadChatCount(update, access)
             is UpdateChatPosition -> onChatPosition(update.chatId, update.position, access)
             is UpdateChatLastMessage -> onChatLastMessage(update, access)
+            // TDLib 1.8.71 can deliver a full replacement position set in
+            // this update instead of UpdateChatPosition. Draft content and
+            // writes stay exclusively in the draft controller.
+            is UpdateChatDraftMessage -> onCompletePositions(update.chatId, update.positions, access)
             is UpdateChatTitle -> onChatTitle(update.chatId, update.title, access)
             is UpdateChatReadInbox -> onChatReadInbox(update.chatId, update.unreadCount, access)
             is UpdateChatPhoto -> loadChatInBackground(update.chatId, access, forceRefresh = true)
@@ -637,40 +642,53 @@ internal class TdChatFoldersController(
     }
 
     private suspend fun onChatLastMessage(update: UpdateChatLastMessage, access: ArchiveAccess) {
-        var changed = false
-        var loadMissing = false
         val body = update.lastMessage?.let { message ->
             try { message.previewText() } catch (_: Exception) { message.chatBody() }
         }.orEmpty()
         val preview = update.lastMessage?.toPreviewFields()
+        onCompletePositions(update.chatId, update.positions, access) { existing ->
+            existing.copy(
+                lastMessage = body,
+                lastMessageTime = preview?.time ?: existing.lastMessageTime,
+                lastMessageOutgoing = preview?.outgoing ?: existing.lastMessageOutgoing,
+                lastMessageRead = preview?.read ?: existing.lastMessageRead,
+            )
+        }
+    }
+
+    /** Complete positions fence older hydration and resolve an uncertain move
+     * only under the exact receipt owner/probe. Neither the draft payload nor a
+     * native mutation is needed to update list membership here.
+     */
+    private suspend fun onCompletePositions(
+        chatId: Long,
+        positions: List<ChatPosition>,
+        access: ArchiveAccess,
+        updatePreview: (FolderChatItem) -> FolderChatItem = { it },
+    ) {
+        var changed = false
+        var loadMissing = false
         cacheLock.withLock {
             if (!access.current()) return@withLock
-            val existing = chatCache[update.chatId]
-            // This update supplies the complete position set, including absence
-            // from Archive. Fence stale first and later hydration unconditionally.
-            chatVersions[update.chatId] = (chatVersions[update.chatId] ?: 0L) + 1
+            val existing = chatCache[chatId]
+            chatVersions[chatId] = (chatVersions[chatId] ?: 0L) + 1
             if (existing == null) {
-                loadMissing = update.positions.any { it.order > 0L && it.isListPosition() }
+                loadMissing = positions.any { it.order > 0L && it.isListPosition() }
             } else {
-                val updated = existing.copy(
-                    lastMessage = body,
-                    lastMessageTime = preview?.time ?: existing.lastMessageTime,
-                    lastMessageOutgoing = preview?.outgoing ?: existing.lastMessageOutgoing,
-                    lastMessageRead = preview?.read ?: existing.lastMessageRead,
-                ).withPositions(update.positions)
+                val updated = updatePreview(existing).withPositions(positions)
                 if (updated != existing) {
-                    chatCache[update.chatId] = updated
-                    pendingChangedIds += update.chatId
+                    chatCache[chatId] = updated
+                    pendingChangedIds += chatId
                     changed = true
                 }
                 confirmMoveLocked(updated)
                 // Complete native positions, unlike a single position, resolve
                 // the held request to authoritative membership in either direction.
-                resolveHeldMoveLocked(update.chatId)
+                resolveHeldMoveLocked(chatId)
             }
         }
         if (changed) publisher.request()
-        if (loadMissing) loadChatInBackground(update.chatId, access)
+        if (loadMissing) loadChatInBackground(chatId, access)
     }
 
     private suspend fun onChatTitle(chatId: Long, title: String, access: ArchiveAccess) {

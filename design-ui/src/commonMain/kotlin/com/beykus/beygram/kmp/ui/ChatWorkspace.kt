@@ -265,20 +265,27 @@ private fun ChatThreadSlot(
     modifier: Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val draft = drafts[id].orEmpty()
-    val enabled = state.sendEnabled && pending[id] != true
+    val controlled = hooks.textDraft?.takeIf { it.chatId == id }
+    val draft = if (hooks.draftManaged) controlled?.text.orEmpty() else drafts[id].orEmpty()
+    val enabled = state.sendEnabled && pending[id] != true &&
+        (!hooks.draftManaged || controlled?.isCurrent() == true)
     fun submit() {
-        if (!canSubmit(draft, enabled) || pending[id] == true) return
+        if (!canSubmit(draft, enabled) || pending[id] == true ||
+            (hooks.draftManaged && controlled?.isCurrent() != true)) return
         pending[id] = true
         failed.remove(id)
         scope.launch {
             try {
-                actions.sendMessage(id, draft)
-                if (drafts[id] == draft) drafts.remove(id)
+                if (hooks.draftManaged && controlled?.isCurrent() != true) return@launch
+                if (controlled != null) controlled.submit(controlled.revision, draft)
+                else {
+                    actions.sendMessage(id, draft)
+                    if (drafts[id] == draft) drafts.remove(id)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (drafts[id] == draft) failed[id] = true
+                if (if (controlled != null) controlled.isUnchanged() else drafts[id] == draft) failed[id] = true
             } finally {
                 pending.remove(id)
             }
@@ -293,7 +300,12 @@ private fun ChatThreadSlot(
         enabled = enabled,
         failed = failed[id] == true,
         hooks = hooks,
-        edit = { drafts[id] = it; failed.remove(id) },
+        edit = {
+            if (hooks.draftManaged) {
+                if (controlled?.isCurrent() == true) controlled.edit(it)
+            } else drafts[id] = it
+            failed.remove(id)
+        },
         goBack = actions.closeChat,
         attach = actions.attachDocument,
         loadOlder = actions.loadOlder,
@@ -698,6 +710,16 @@ private fun ThreadPane(
             }
         }
         hooks.composerTopSlot?.invoke()
+        hooks.textDraft?.let { binding ->
+            binding.statusText?.let { status ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(status, modifier = Modifier.weight(1f).testTag("draftSyncStatus"), color = p.muted, fontSize = 11.sp)
+                    binding.retry?.let { retry ->
+                        TextButton(onClick = retry, modifier = Modifier.testTag("draftRetry")) { Text("Повторить") }
+                    }
+                }
+            }
+        }
         MessageComposer(
             draft = draft,
             onDraftChange = edit,
