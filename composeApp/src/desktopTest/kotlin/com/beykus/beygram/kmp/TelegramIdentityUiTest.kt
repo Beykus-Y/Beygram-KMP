@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
@@ -62,6 +63,27 @@ class TelegramIdentityUiTest {
         }
     }
 
+    @Test fun embeddedConfigureCompletesAfterNativePhoneStateChanges() {
+        org.junit.Assume.assumeTrue(System.getenv("KMP_IDENTITY_PROOF") == "embedded")
+        runDesktopComposeUiTest(780, 560) {
+            val finishConfiguration = CompletableDeferred<Unit>()
+            val fixture = IdentityFixture(reject = false, finishConfiguration = finishConfiguration)
+            setContent { App(fixture) }
+            onNodeWithText("Номер телефона с кодом страны").assertIsDisplayed()
+            onNodeWithTag("loginHashField").assertDoesNotExist()
+            // TDLib has already advanced but configure() still owns completion
+            // of setup and storage of the accepted app identity for QR reopen.
+            runOnIdle {
+                assertEquals(false, fixture.configurationCompleted.value)
+                assertEquals(1, fixture.configurations.size)
+                finishConfiguration.complete(Unit)
+            }
+            waitUntil(timeoutMillis = 5_000) { fixture.configurationCompleted.value }
+            onNodeWithText("Номер телефона с кодом страны").assertIsDisplayed()
+            runOnIdle { assertEquals(1, fixture.configurations.size) }
+        }
+    }
+
     @Test fun aRejectedEmbeddedPairFallsBackWithoutEchoOrRetry() {
         org.junit.Assume.assumeTrue(System.getenv("KMP_IDENTITY_PROOF") == "embedded")
         runDesktopComposeUiTest(780, 560) {
@@ -76,15 +98,21 @@ class TelegramIdentityUiTest {
     }
 }
 
-private class IdentityFixture(private val reject: Boolean) : Telegram {
+private class IdentityFixture(
+    private val reject: Boolean,
+    private val finishConfiguration: CompletableDeferred<Unit>? = null,
+) : Telegram {
     override val login = MutableStateFlow(LoginStep.AppKeys)
     override val changedChats = MutableSharedFlow<Long>()
     val configurations = mutableListOf<Pair<Int, String>>()
+    val configurationCompleted = MutableStateFlow(false)
     override suspend fun start() = "1.8.71"
     override suspend fun configure(apiId: Int, apiHash: String) {
         configurations += apiId to apiHash
         check(!reject) { "Fixture error must not be shown: $apiHash" }
         login.value = LoginStep.Phone
+        finishConfiguration?.await()
+        configurationCompleted.value = true
     }
     override suspend fun authenticate(step: LoginStep, value: String) = error("No real login in this fixture")
     override suspend fun chats() = emptyList<ChatRow>()
