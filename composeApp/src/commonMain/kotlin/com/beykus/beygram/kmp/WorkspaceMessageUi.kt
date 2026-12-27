@@ -18,7 +18,9 @@ import kotlinx.coroutines.launch
 
 /** Auto-filled edit text is private to this operation, never the ordinary
  * chat draft. Object identity retires even same-message reopen callbacks. */
-internal class WorkspaceEditSession(val messageId: Long, val preview: UiReplyPreview, initialText: String) {
+internal class WorkspaceEditSession(
+    val messageId: Long, val preview: UiReplyPreview, initialText: String, val previewVersion: Long = 0L,
+) {
     var text by mutableStateOf(initialText)
 }
 
@@ -29,9 +31,10 @@ internal fun buildWorkspaceMessageEditBinding(
     currentWindow: () -> Boolean,
     currentSession: () -> WorkspaceEditSession?,
     onAccepted: () -> Unit,
+    previewStillVisible: (WorkspaceEditSession) -> Boolean = { true },
 ): UiMessageEditBinding? {
     if (chatId == null || interactions == null || active == null) return null
-    fun current(): Boolean = currentWindow() && currentSession() === active
+    fun current(): Boolean = currentWindow() && currentSession() === active && previewStillVisible(active)
     val text = active.text
     return UiMessageEditBinding(
         chatId = chatId,
@@ -58,6 +61,8 @@ internal fun workspaceMessageDecorator(
     scope: CoroutineScope,
     activeReactions: (Long) -> List<UiReaction>,
     currentRow: (Long) -> TextRow?,
+    previewVersion: () -> Long,
+    concealedSince: (Long, Long) -> Boolean,
     setReply: (Pair<Long, UiReplyPreview>) -> Unit,
     setEdit: (Pair<Long, UiReplyPreview>, Pair<Long, String>) -> Unit,
     forward: (Long) -> Unit,
@@ -79,28 +84,36 @@ internal fun workspaceMessageDecorator(
             onAction = { action ->
                 when (action) {
                     UiMessageAction.Reply -> scope.launch {
+                        val requestedAt = previewVersion()
                         val preview = runCatching { interactions.replyPreview(chat.id, msg.id) }.getOrNull()
                         val current = currentRow(msg.id)?.takeUnless { it.deleted } ?: return@launch
                         setReply(msg.id to UiReplyPreview(
                             title = preview?.senderName?.ifBlank { chat.title } ?: chat.title,
-                            text = if (current.hasConcealedText) current.body
-                                else preview?.text?.ifBlank { current.body } ?: current.body,
+                            text = when {
+                                current.hasConcealedText -> current.body
+                                concealedSince(msg.id, requestedAt) -> CONCEALED_MESSAGE_TEXT
+                                else -> preview?.text?.ifBlank { current.body } ?: current.body
+                            },
                             isEdit = false,
                         ))
                     }
                     UiMessageAction.Copy -> scope.launch {
+                        val requestedAt = previewVersion()
                         val fresh = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
                         val current = currentRow(msg.id) ?: return@launch
                         // A stale captured menu must not reintroduce a pre-edit
                         // raw body after its current projection became concealed.
-                        val copied = if (current.hasConcealedText) current.body
-                            else fresh?.ifBlank { current.body } ?: current.body
+                        val copied = when {
+                            current.hasConcealedText -> current.body
+                            concealedSince(msg.id, requestedAt) -> CONCEALED_MESSAGE_TEXT
+                            else -> fresh?.ifBlank { current.body } ?: current.body
+                        }
                         if (copied.isNotBlank() && !safeCopy(copied)) onError(CLIPBOARD_BUSY_MESSAGE)
                     }
                     UiMessageAction.Edit -> {
                         val current = currentRow(msg.id)
                         if (current != null && current.outgoing && !current.deleted && !current.hasConcealedText &&
-                            current.id > 0L && current.body.isNotBlank()) setEdit(
+                            current.id > 0L && current.body.isNotBlank() && !concealedSince(msg.id, previewVersion())) setEdit(
                             msg.id to UiReplyPreview("Редактирование", current.body, isEdit = true),
                             chat.id to current.body,
                         )

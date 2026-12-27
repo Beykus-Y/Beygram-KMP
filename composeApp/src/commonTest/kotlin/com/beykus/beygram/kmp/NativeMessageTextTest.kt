@@ -212,6 +212,24 @@ class NativeMessageTextTest {
                 assertFailsWith<IllegalStateException> { heldBinding.submit("ordinary retained") }
                 assertTrue(native.requestsOf("editMessageText").isEmpty())
 
+                // The early receipt can precede the timeline/editor cancellation.
+                // Keep the edit session itself active and prove its live preview
+                // gate still rejects the old native response before dispatch.
+                val awaiting = WorkspaceEditSession(103, UiReplyPreview("Редактирование", "ordinary retained", true), "ordinary retained")
+                val receipts = MutableStateFlow(emptyPreviewConcealment)
+                val guarded = assertNotNull(buildWorkspaceMessageEditBinding(42, interactions, awaiting,
+                    { true }, { awaiting }, {}, previewStillVisible = {
+                        !receipts.value.masks(42, it.messageId, it.previewVersion)
+                    }))
+                native.deferNextGetMessage = true
+                val pendingReceiptEdit = async { runCatching { guarded.submit("ordinary retained") } }
+                withTimeout(3_000) { while (native.deferredGetMessage == null) delay(10) }
+                receipts.value = receipts.value.record(42, 103, true)
+                native.answerDeferredGetMessage()
+                assertTrue(pendingReceiptEdit.await().isFailure)
+                assertFalse(guarded.isCurrent())
+                assertTrue(native.requestsOf("editMessageText").isEmpty())
+
                 val replies = assertNotNull(gateway.openTimelineReplies(42, gateway.replyProbe.value))
                 try {
                     assertEquals(ReplyPreviewFetch.Omit, replies.preview(105, 100))

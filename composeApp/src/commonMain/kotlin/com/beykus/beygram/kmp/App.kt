@@ -208,7 +208,8 @@ private fun TelegramSurface(
     val foldersGateway = remember(gateway) { gateway as? ChatFoldersGateway }
     val activeChatListState = foldersGateway?.activeChatList?.collectAsState()
     val activeFolderChatsState = foldersGateway?.activeChats?.collectAsState()
-    val previewConcealment = (gateway as? PreviewConcealmentSource)?.previewConcealment?.collectAsState()?.value ?: emptyPreviewConcealment
+    val previewFlow = (gateway as? PreviewConcealmentSource)?.previewConcealment
+    val previewConcealment = previewFlow?.collectAsState()?.value ?: emptyPreviewConcealment
     val chatFoldersState = foldersGateway?.chatFolders?.collectAsState()
     val mainLoadStateState = foldersGateway?.mainLoadState?.collectAsState()
     val folderLoadStatesState = foldersGateway?.folderLoadStates?.collectAsState()
@@ -262,6 +263,21 @@ private fun TelegramSurface(
 
     var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
     var editTarget by remember(selected?.id) { mutableStateOf<WorkspaceEditSession?>(null) }
+    fun editStillVisible(active: WorkspaceEditSession): Boolean = selected?.id?.let { chatId ->
+        !(previewFlow?.value ?: emptyPreviewConcealment).masks(chatId, active.messageId, active.previewVersion)
+    } == true
+    // The preview receipt arrives before the potentially suspending timeline
+    // handler. Never render its old auto-filled editor in that interval.
+    val visibleEdit = editTarget?.takeUnless { active -> selected?.id?.let {
+        previewConcealment.masks(it, active.messageId, active.previewVersion)
+    } == true }
+    LaunchedEffect(editTarget, selected?.id, previewConcealment) {
+        val active = editTarget ?: return@LaunchedEffect
+        if (!editStillVisible(active) && editTarget === active) {
+            editTarget = null
+            error = "Состояние сообщения изменилось. Редактирование отменено."
+        }
+    }
     var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
     var jumpToMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
     val draftGateway = remember(gateway) { gateway as? ChatDraftGateway }
@@ -952,11 +968,17 @@ private fun TelegramSurface(
                     scope = scope,
                     activeReactions = { id -> reactionsByMessage[id].orEmpty() },
                     currentRow = { id -> messages.firstOrNull { it.id == id }.takeIf { selected?.id == chat?.id } },
+                    previewVersion = { previewFlow?.value?.version ?: 0L },
+                    concealedSince = { id, version -> chat?.id?.let {
+                        (previewFlow?.value ?: emptyPreviewConcealment).masks(it, id, version)
+                    } == true },
                     setReply = { target -> editTarget = null; replyTarget = target },
                     setEdit = { target, replacement ->
-                        if (currentComposerWindow() && selected?.id == replacement.first) {
+                        val previews = previewFlow?.value ?: emptyPreviewConcealment
+                        if (currentComposerWindow() && selected?.id == replacement.first &&
+                            !previews.masks(replacement.first, target.first, previews.version)) {
                             replyTarget = null
-                            editTarget = WorkspaceEditSession(target.first, target.second, replacement.second)
+                            editTarget = WorkspaceEditSession(target.first, target.second, replacement.second, previews.version)
                             error = ""
                         }
                     },
@@ -976,7 +998,11 @@ private fun TelegramSurface(
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
                 messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
-                    val activeBar = if (liveComposerAction()) editTarget?.preview ?: replyTarget?.second else null
+                    val replyBar = replyTarget?.let { target ->
+                        if (chat?.id?.let { previewConcealment.masks(it, target.first, previewConcealment.version) } == true)
+                            target.second.copy(text = CONCEALED_MESSAGE_TEXT) else target.second
+                    }
+                    val activeBar = if (liveComposerAction()) visibleEdit?.preview ?: replyBar else null
                     MessageReplyEditBar(
                         preview = activeBar,
                         onCancel = {
@@ -1012,17 +1038,18 @@ private fun TelegramSurface(
                 messageEdit = buildWorkspaceMessageEditBinding(
                     chatId = chat?.id,
                     interactions = interactions,
-                    active = editTarget,
+                    active = visibleEdit,
                     currentWindow = { currentComposerWindow() &&
                         (draftGateway == null || (draftGateway.draftIdentityVerified.value &&
                             draftGateway.draftOwnerRevision.value == draftProbe)) },
                     currentSession = { editTarget },
                     onAccepted = { editTarget = null; reload++ },
+                    previewStillVisible = ::editStillVisible,
                 ),
                 draftManaged = draftGateway != null,
                 textDraft = buildWorkspaceDraftBinding(
                     chatId = chat?.id,
-                    editActive = editTarget != null,
+                    editActive = visibleEdit != null,
                     draftReady = draftReady,
                     session = draftSession,
                     view = draftView,

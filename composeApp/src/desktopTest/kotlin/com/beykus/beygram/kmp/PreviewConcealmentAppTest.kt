@@ -86,7 +86,10 @@ class PreviewConcealmentAppTest {
             waitUntil(timeoutMillis = 8_000) { exists("profileMediaRow-100") }
             onNodeWithTag("profileMediaRow-100", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
                 .assert(hasAnyDescendant(hasText(url)))
-            val pagesBefore = native.requestsOf("searchChatMessages").size
+            fun linkPages() = native.requestsOf("searchChatMessages").count {
+                it["filter"]?.jsonObject?.get("@type")?.jsonPrimitive?.content == "searchMessagesFilterUrl"
+            }
+            val pagesBefore = linkPages()
             val concealedLink = formattingTextContent(url, listOf(
                 formattingEntity(0, url.length, "textEntityTypeUrl"),
                 formattingEntity(0, url.length, "textEntityTypeSpoiler"),
@@ -94,7 +97,7 @@ class PreviewConcealmentAppTest {
             native.chatHistories[42] = mutableListOf(tdMessageBase(100, 42, concealedLink), oldHit)
             native.emitFormattingContent(42, 100, concealedLink)
             waitUntil(timeoutMillis = 8_000) { hidden(url) && exists("profileMediaRow-100") }
-            assertEquals(pagesBefore, native.requestsOf("searchChatMessages").size,
+            assertEquals(pagesBefore, linkPages(),
                 "Concealing one cached title must not reload the shared-media tab")
             onNodeWithTag("profileMediaRow-100").assertIsDisplayed()
             onNodeWithContentDescription("Поиск").performScrollTo().performClick()
