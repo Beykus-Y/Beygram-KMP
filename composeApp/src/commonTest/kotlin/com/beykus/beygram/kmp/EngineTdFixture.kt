@@ -440,6 +440,17 @@ internal class EngineTdFixture(
         put("type", buildJsonObject { put("@type", "userTypeRegular") })
     }
 
+    // Realistic full user receipt based on the same JSON as a successful
+    // GetUser. Keep the fixture cache unchanged so the next native read can
+    // deliberately return stale positive metadata.
+    fun emitReactionUserDenied(id: Long, firstName: String) {
+        val user = JsonObject(contactUserJson(id, Triple(firstName, "", "")) + mapOf(
+            "have_access" to JsonPrimitive(false),
+            "type" to buildJsonObject { put("@type", "userTypeDeleted") },
+        ))
+        emitUpdate(buildJsonObject { put("@type", "updateUser"); put("user", user) })
+    }
+
     fun emitDraft(chatId: Long, draft: JsonObject?, apply: Boolean = true) {
         if (apply) draftMessages.update { if (draft == null) it - chatId else it + (chatId to draft) }
         emitUpdate(buildJsonObject {

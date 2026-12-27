@@ -73,7 +73,7 @@ class ReactionParticipantsNativeTest {
                 assertEquals(ParticipantReaction.Custom(555), all.rows.single().reaction)
                 val req = native.requestsOf("getMessageAddedReactions")
                 assertEquals(3, req.size)
-                assertEquals(listOf("", "next", ""), req.map { it["offset"]!!.jsonPrimitive.content })
+                assertEquals(listOf("", "next", ""), req.map { it["offset"]?.jsonPrimitive?.content.orEmpty() })
                 assertTrue(req.all { it["chat_id"]!!.jsonPrimitive.long == 42L &&
                     it["message_id"]!!.jsonPrimitive.long == 20L && it["limit"]!!.jsonPrimitive.int == 40 })
                 session.close()
@@ -82,7 +82,7 @@ class ReactionParticipantsNativeTest {
                 native.chatHistories[42] = mutableListOf(reactionTarget(42, 20, canList = false))
                 val denied = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
                 val deniedVersion = denied.version.value
-                assertTrue(runCatching { denied.page(null, "", deniedVersion) }.isFailure)
+                assertFailsWith<ReactionParticipantsChanged> { denied.page(null, "", deniedVersion) }
                 assertFalse(denied.isCurrent(deniedVersion))
                 denied.close()
                 native.chatHistories[42] = mutableListOf(JsonObject(reactionTarget(42, 20) + ("auto_delete_in" to JsonPrimitive(1.0))))
@@ -113,9 +113,16 @@ class ReactionParticipantsNativeTest {
         withContext(Dispatchers.Default) { withTimeout(25_000) {
             val native = EngineTdFixture().apply { installReactionParticipants() }
             val gateway = TdGateway("fixture-reaction-sender-dependencies", native, GhostModeController())
+            var failure: Throwable? = null
+            var stage = "login"
+            fun checkpoint(value: String) { stage = value; println("REACTION_DEPENDENCY_STEP $value") }
+            suspend fun <T> await(label: String, block: suspend () -> T): T {
+                checkpoint(label)
+                return withTimeout(5_000) { block() }
+            }
             try {
                 loginEngineGatewayToReady(gateway)
-                gateway.reactionParticipantsOwner.first { it != null }
+                await("initial-owner") { gateway.reactionParticipantsOwner.first { it != null } }
                 val probe = gateway.reactionParticipantsProbe.value
                 suspend fun open() = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
                 fun pages(first: List<JsonObject>, second: List<JsonObject> = emptyList()) {
@@ -125,6 +132,7 @@ class ReactionParticipantsNativeTest {
                         EngineTdFixture.ReactionPageKey(42, 20, "", "next") to
                             EngineTdFixture.ReactionFixturePage(second))
                 }
+                checkpoint("first-page-and-missing-senders")
                 val sender44 = addedParticipant(44, chat = true)
                 pages(listOf(sender44, addedParticipant(501), addedParticipant(999), addedParticipant(49, chat = true)),
                     listOf(sender44, addedParticipant(502)))
@@ -136,14 +144,16 @@ class ReactionParticipantsNativeTest {
                 assertTrue(first.isCurrent(initial))
                 // No update: exact shared fresh denial on a repeated sender must
                 // invalidate the previous page, not append a duplicate placeholder.
+                checkpoint("fresh-repeated-chat-denial")
                 native.chatProtected += 44L
-                assertTrue(runCatching { first.page(null, "next", initial) }.isFailure)
+                assertFailsWith<ReactionParticipantsChanged> { first.page(null, "next", initial) }
                 assertFalse(first.isCurrent(initial))
                 assertFalse(first.isCurrent(first.version.value))
                 first.close()
 
                 // The native API may now return stale positive metadata. An
                 // already recorded chat denial must prevent the title RPC itself.
+                checkpoint("cross-session-stale-chat")
                 native.chatProtected -= 44L
                 val stale = open()
                 val previous = native.requestsOf("getChat").count { it["chat_id"]?.jsonPrimitive?.long == 44L }
@@ -151,27 +161,31 @@ class ReactionParticipantsNativeTest {
                 assertEquals(previous, native.requestsOf("getChat").count { it["chat_id"]?.jsonPrimitive?.long == 44L })
                 stale.close()
 
+                checkpoint("ttl-sender")
                 native.chatTitles[45] = "TTL sender"
                 pages(listOf(addedParticipant(45, chat = true)))
                 val ttl = open()
                 val ttlVersion = ttl.version.value
                 assertEquals("TTL sender", assertNotNull(ttl.page(null, "", ttlVersion)).rows.single().name)
+                checkpoint("unrelated-ttl")
                 native.emitChatAutoDelete(46, 60)
                 native.emitConnectionState("connectionStateConnecting")
-                gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                await("unrelated-ttl-connection") { gateway.connectionState.first { it == TdConnectionStatus.Connecting } }
                 assertTrue(ttl.isCurrent(ttlVersion))
+                checkpoint("dependent-ttl")
                 native.emitChatAutoDelete(45, 60)
-                ttl.version.first { it != ttlVersion }
+                await("dependent-ttl-retired") { ttl.version.first { it != ttlVersion } }
                 assertFalse(ttl.isCurrent(ttl.version.value))
                 ttl.close()
 
                 native.emitConnectionState("connectionStateReady")
-                gateway.connectionState.first { it == TdConnectionStatus.Ready }
+                await("ready-after-ttl") { gateway.connectionState.first { it == TdConnectionStatus.Ready } }
                 // A privacy event received before an otherwise stale GetChat.
+                checkpoint("preexisting-chat-denial")
                 native.chatTitles[47] = "Must not surface"
                 native.emitChatHasProtectedContent(47, true)
                 native.emitConnectionState("connectionStateConnecting")
-                gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                await("preexisting-chat-receipt") { gateway.connectionState.first { it == TdConnectionStatus.Connecting } }
                 native.chatProtected -= 47L
                 pages(listOf(addedParticipant(47, chat = true)))
                 val preDenied = open()
@@ -180,17 +194,19 @@ class ReactionParticipantsNativeTest {
                 assertTrue(native.requestsOf("getChat").drop(preCalls).none { it["chat_id"]?.jsonPrimitive?.long == 47L })
                 preDenied.close()
 
+                checkpoint("fresh-user-404")
                 pages(listOf(addedParticipant(501)), listOf(addedParticipant(501), addedParticipant(502)))
                 val user = open()
                 val userVersion = user.version.value
                 assertEquals("Fixture Alice", assertNotNull(user.page(null, "", userVersion)).rows.single().name)
                 native.contactUsers.remove(501)
-                assertTrue(runCatching { user.page(null, "next", userVersion) }.isFailure)
+                assertFailsWith<ReactionParticipantsChanged> { user.page(null, "next", userVersion) }
                 assertFalse(user.isCurrent(user.version.value))
                 user.close()
 
                 // Both the fresh 404 from an earlier session and the first
                 // unseen 404 stay denied even if the native cache later lies.
+                checkpoint("cross-session-stale-users")
                 native.contactUsers[501] = Triple("Stale Alice", "", "")
                 native.contactUsers[999] = Triple("Stale missing", "", "")
                 pages(listOf(addedParticipant(501), addedParticipant(999), addedParticipant(502)))
@@ -201,32 +217,20 @@ class ReactionParticipantsNativeTest {
                 assertEquals(listOf(502L), native.requestsOf("getUser").drop(crossBefore).map { it["user_id"]!!.jsonPrimitive.long })
                 crossSession.close()
 
+                checkpoint("unrelated-user-update")
                 pages(listOf(addedParticipant(502)))
                 val userUpdate = open()
                 val userUpdateVersion = userUpdate.version.value
                 assertEquals("Fixture Bob", assertNotNull(userUpdate.page(null, "", userUpdateVersion)).rows.single().name)
                 val unrelatedRevision = gateway.reactionPresentationRevision.value
-                native.emitUpdate(buildJsonObject {
-                    put("@type", "updateUser")
-                    put("user", buildJsonObject {
-                        put("@type", "user"); put("id", 504L); put("first_name", "Other user")
-                        put("have_access", false)
-                        put("type", buildJsonObject { put("@type", "userTypeDeleted") })
-                    })
-                })
-                gateway.reactionPresentationRevision.first { it != unrelatedRevision }
+                native.emitReactionUserDenied(504L, "Other user")
+                await("unrelated-user-receipt") { gateway.reactionPresentationRevision.first { it != unrelatedRevision } }
                 assertTrue(userUpdate.isCurrent(userUpdateVersion))
-                native.emitUpdate(buildJsonObject {
-                    put("@type", "updateUser")
-                    put("user", buildJsonObject {
-                        put("@type", "user"); put("id", 502L); put("first_name", "Fixture Bob")
-                        put("have_access", false)
-                        put("type", buildJsonObject { put("@type", "userTypeDeleted") })
-                    })
-                })
-                userUpdate.version.first { it != userUpdateVersion }
+                native.emitReactionUserDenied(502L, "Fixture Bob")
+                await("dependent-user-retired") { userUpdate.version.first { it != userUpdateVersion } }
                 assertFalse(userUpdate.isCurrent(userUpdate.version.value))
                 userUpdate.close()
+                checkpoint("preexisting-user-denial")
                 native.contactUsers[504] = Triple("Stale pre-denied", "", "")
                 pages(listOf(addedParticipant(502), addedParticipant(504)))
                 val afterUpdate = open()
@@ -235,14 +239,35 @@ class ReactionParticipantsNativeTest {
                     assertNotNull(afterUpdate.page(null, "", afterUpdate.version.value)).rows.map { it.name })
                 assertEquals(afterBefore, native.requestsOf("getUser").size)
                 afterUpdate.close()
+                checkpoint("account-change")
                 native.selfUserId = 100L
+                native.deferNextGetMe = true
                 native.emitAuth("authorizationStateReady")
-                gateway.reactionParticipantsOwner.first { it == 100L }
+                await("account-hold") { gateway.reactionParticipantsOwner.first { it == null } }
+                await("account-held-getme") { while (native.deferredGetMe == null) delay(10) }
+                native.answerDeferredGetMe()
+                await("new-account-owner") { gateway.reactionParticipantsOwner.first { it == 100L } }
+                checkpoint("new-account-fresh-user")
                 pages(listOf(addedParticipant(501)))
                 val otherOwner = assertNotNull(gateway.openReactionParticipants(42, 20, gateway.reactionParticipantsProbe.value))
                 assertEquals("Stale Alice", assertNotNull(otherOwner.page(null, "", otherOwner.version.value)).rows.single().name)
                 otherOwner.close()
-            } finally { gateway.shutdown(); native.finish() }
+            } catch (error: Throwable) {
+                val diagnostic = IllegalStateException("Reaction dependency failed at $stage", error)
+                failure = diagnostic
+                throw diagnostic
+            } finally {
+                // A failed assertion/timeout must not be hidden by cancelled
+                // native teardown. Keep the original result, still close the
+                // real wrapper and fixture, and report any cleanup failure.
+                try {
+                    withContext(NonCancellable) {
+                        withTimeout(5_000) { gateway.shutdown() }
+                    }
+                } catch (cleanup: Throwable) {
+                    if (failure != null) failure?.addSuppressed(cleanup) else throw cleanup
+                } finally { native.finish() }
+            }
         } }
     }
 
