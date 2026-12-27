@@ -14,8 +14,19 @@ import com.beykus.beygram.kmp.drafts.TextDraftView
 import com.beykus.beygram.kmp.search.ChatSearchGateway
 import com.beykus.beygram.kmp.search.ChatSearchSession
 import com.beykus.beygram.kmp.search.ChatSearchWindow
+import com.beykus.beygram.kmp.search.GlobalSearchSessionState
 import com.beykus.beygram.kmp.ui.UiTextDraftBinding
 import kotlinx.coroutines.*
+
+/** A prepared global hit stays bound to its exact source search and owner.
+ * Nothing is installed until the target chat's own timeline is mounted. */
+internal class GlobalHistoricalJump(
+    val previous: ChatRow?, val previousArchive: Boolean, val target: ChatRow, val window: ChatSearchWindow,
+    val nativeSession: ChatSearchSession, val search: GlobalSearchSessionState,
+    val ownerCurrent: () -> Boolean, val sourceCurrent: () -> Boolean,
+) {
+    val sameChat: Boolean get() = previous?.id == target.id
+}
 
 /** One selected-chat route. Snapshot fields retain the same lifetime as the
  * selected-chat timeline; native authority remains with the exact session. */
@@ -47,9 +58,12 @@ internal class HistoricalChatRoute {
         onInstalled: () -> Unit,
     ): Boolean {
         val revision = searchSession.ownerRevision
-        fun authorized(): Boolean = ownerCurrent() && searchSession.chatId == chatId &&
+        suspend fun authorized(): Boolean = ownerCurrent() && searchSession.chatId == chatId &&
             searchSession.isCurrent() && window.chatId == chatId &&
             gateway.chatSearchIdentityVerified.value &&
+            gateway.chatSearchOwnerRevision.value == revision && searchSession.isWindowCurrent(window) &&
+            // isWindowCurrent may suspend; repeat the local and native identity gates.
+            ownerCurrent() && searchSession.isCurrent() && gateway.chatSearchIdentityVerified.value &&
             gateway.chatSearchOwnerRevision.value == revision
         if (!authorized() || draftResumePending() || voiceBusy()) return false
         val draft = draftProvider()
@@ -62,9 +76,10 @@ internal class HistoricalChatRoute {
             // The exact native identity lock also admits draft fetch/write/send.
             if (draft != null && !draft.setHistoricalHold(true)) return false
             currentCoroutineContext().ensureActive()
-            if (transition != opening || !authorized() ||
-                (draft != null && draftProvider() !== draft) || voiceBusy() ||
-                !replaceWindow()) return false
+            if (transition != opening || !authorized() || transition != opening ||
+                (draft != null && draftProvider() !== draft) || voiceBusy()) return false
+            currentCoroutineContext().ensureActive()
+            if (!replaceWindow()) return false
             session = searchSession
             anchorId = window.targetId
             ownerRevision = revision

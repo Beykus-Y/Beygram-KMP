@@ -100,6 +100,7 @@ jobs:
           path: |
             composeApp/build/reports/chat-media-frames/own-profile-native.png
             composeApp/build/reports/chat-media-frames/own-profile-name-editor.png
+            composeApp/build/reports/chat-media-frames/global-message-*.png
           if-no-files-found: warn
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -120,6 +121,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml
@@ -265,6 +268,7 @@ jobs:
           path: |
             composeApp/build/reports/chat-media-frames/own-profile-native.png
             composeApp/build/reports/chat-media-frames/own-profile-name-editor.png
+            composeApp/build/reports/chat-media-frames/global-message-*.png
           if-no-files-found: warn
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -285,6 +289,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.CompactSettingsUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatSearchTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdPinnedMessagesTest.xml

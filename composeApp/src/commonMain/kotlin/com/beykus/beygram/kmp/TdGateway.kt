@@ -77,6 +77,11 @@ private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
 private fun Message.canEnterMusicLibrary(): Boolean = canEnterGhostArchive() &&
     autoDeleteIn == 0.0 && selfDestructIn == 0.0 && schedulingState == null && sendingState == null
 
+// A global search result is outside an already selected conversation. Its
+// focused read-only route admits ordinary saved messages only, and never media grants.
+private fun Message.canEnterGlobalSearchContext(): Boolean = canEnterGhostArchive() &&
+    autoDeleteIn == 0.0 && selfDestructIn == 0.0 && schedulingState == null && sendingState == null
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class TdGateway internal constructor(
     private val databaseDirectory: String,
@@ -699,14 +704,20 @@ class TdGateway internal constructor(
         scope = lifetime,
         accessProvider = { captureFolderAccess(td, identityProbeVersion.value) },
     )
-    private fun searchController(generation: Long) = TdGlobalSearchController(
-        tdProvider = { td },
-        onChatLoaded = { chat -> if (currentMediaAccount(generation)) rememberChat(chat) },
+    private fun searchController(
+        generation: Long, capturedClient: TdClient? = null,
+        current: () -> Boolean = { currentMediaAccount(generation) },
+    ) = TdGlobalSearchController(
+        tdProvider = { capturedClient ?: td },
+        onChatLoaded = { chat -> if (current()) rememberChat(chat) },
         issueAvatar = { chat ->
-            if (currentMediaAccount(generation)) issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
+            if (current()) issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
             else null
         },
-        loadChat = { client, id -> privacyObservedChat(client, id, generation) },
+        loadChat = { client, id ->
+            if (!current()) throw ChatSearchOwnerChanged()
+            privacyObservedChat(client, id, generation)
+        },
     )
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
         databaseDirectory = databaseDirectory,
@@ -2270,12 +2281,15 @@ class TdGateway internal constructor(
         val generation: Long,
         val current: () -> Boolean,
         val dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
+        val globalReadOnly: Boolean = false,
     )
 
     private suspend fun historicalMediaChat(chat: Long, access: HistoricalReadAccess): Chat {
         val nativeChat = access.dispatch(GetChat(chatId = chat)) as Chat
         identityLock.withLock {
             if (nativeChat.id != chat || !access.current()) throw ChatSearchOwnerChanged()
+            if (access.globalReadOnly && (!nativeChat.canEnterGhostArchive() || chat in revokedMediaChats.value))
+                throw ChatSearchOwnerChanged()
             rememberChat(nativeChat)
         }
         return nativeChat
@@ -2316,7 +2330,19 @@ class TdGateway internal constructor(
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
-        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe) }.asReversed()
+        val globalReadOnly = historical?.globalReadOnly == true
+        val currentRows = messages.filter { !globalReadOnly || it.canEnterGlobalSearchContext() }
+            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, includeMedia = !globalReadOnly) }.asReversed()
+        if (globalReadOnly) {
+            // Search navigation has no authority to remember Ghost snapshots
+            // or lease media. Keep the native cursor even for filtered rows.
+            val safe = archiveLock.withLock {
+                current() && archiveRevision == memoryRequestedAt && chat !in archiveProtectedChats &&
+                    chat !in archiveAutoDeleteChats && chat !in revokedMediaChats.value
+            }
+            if (!safe || !current()) throw ChatSearchOwnerChanged()
+            return HistoryPage(currentRows, messages.map { it.id }, totalRawCount)
+        }
         val snapshots = currentRows.map { it.toGhostSnapshot() }
         val visibleRows = archiveLock.withLock {
             if (!current()) return@withLock emptyList()
@@ -2372,17 +2398,25 @@ class TdGateway internal constructor(
         fun current() = historical?.current?.invoke() ?: currentMediaAccount(generation)
         if (!current()) return null
         val requestedAt = mediaRevision.value
+        val globalReadOnly = historical?.globalReadOnly == true
+        val archiveAt = if (globalReadOnly) archiveLock.withLock { archiveRevision } else -1L
         val request = GetMessage(chatId = chat,messageId = id)
         val message = try { if (historical == null) td.send(request) else historical.dispatch(request) as Message }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
         if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
+        if (globalReadOnly && !message.canEnterGlobalSearchContext()) return null
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return null
-        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe)
+        if (globalReadOnly && !archiveLock.withLock {
+                archiveRevision == archiveAt && chat !in archiveProtectedChats && chat !in archiveAutoDeleteChats && chat !in revokedMediaChats.value
+            }) return null
+        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe,
+            includeMedia = !globalReadOnly)
     }
 
-    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?): TextRow? {
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?,
+        includeMedia: Boolean = true): TextRow? {
         if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
@@ -2395,7 +2429,7 @@ class TdGateway internal constructor(
         }
         val allowed = allowedChats.value[chat] == true && chat !in revokedMediaChats.value
         val revision = effectiveRevision(chat, message.id)
-        val media = message.mediaSummary(allowed && !isDeletedMessage(chat, message.id) && revision <= requestedAt)?.let { summary ->
+        val media = if (!includeMedia) null else message.mediaSummary(allowed && !isDeletedMessage(chat, message.id) && revision <= requestedAt)?.let { summary ->
             fun scoped(ref: ChatMediaRef?) = issued(ref?.copy(messageId = message.id, revision = revision,
                 musicProbe = musicProbe?.takeIf { ref.kind == ChatMediaKind.Audio && it == identityProbeVersion.value && currentMediaAccount(generation) }), generation)
             summary.copy(file = scoped(summary.file), thumbnail = scoped(summary.thumbnail))
@@ -2403,7 +2437,7 @@ class TdGateway internal constructor(
         if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
             messageRevisionOf(chat, message.id) != contentRevision) return null
         return TextRow(message.id, message.chatBody(), message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
-            replyTargetId = message.localReplyTarget())
+            replyTargetId = message.localReplyTarget().takeIf { includeMedia })
     }
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)
@@ -2596,9 +2630,19 @@ class TdGateway internal constructor(
     override suspend fun loadMoreMainChats(limit: Int) = foldersController.loadMoreMainChats(limit)
     override suspend fun chatsInList(target: ChatListFilterTarget, limit: Int) = foldersController.chatsInList(target, limit)
 
-    override suspend fun openChatSearch(chatId: Long): ChatSearchSession? = identityLock.withLock {
+    override suspend fun openChatSearch(chatId: Long): ChatSearchSession? =
+        openChatSearchSession(chatId, null)
+
+    override suspend fun openGlobalMessageSearch(chatId: Long, ownerRevision: Long): ChatSearchSession? =
+        openChatSearchSession(chatId, ownerRevision)
+
+    private suspend fun openChatSearchSession(chatId: Long, globalOwnerRevision: Long?): ChatSearchSession? = identityLock.withLock {
+        val globalOwner = documentOwner.value.takeIf { globalOwnerRevision != null }
+        val globalReadOnly = globalOwnerRevision != null
         if (chatId == 0L || shuttingDown || !identityVerified.value || mediaResetting.value ||
-            _authorizationState.value !is AuthorizationStateReady) return@withLock null
+            _authorizationState.value !is AuthorizationStateReady || (globalReadOnly &&
+            ((globalOwner ?: 0L) <= 0L || globalOwnerRevision != identityProbeVersion.value || retiringAccount)))
+            return@withLock null
         val ownerClient = td
         val ownerEpoch = _authEpoch.value
         val ownerProbe = identityProbeVersion.value
@@ -2606,7 +2650,9 @@ class TdGateway internal constructor(
         val privacyReceipt = PinReceipt(ownerClient, documentOwner.value, ownerEpoch, ownerProbe, generation)
         fun current(): Boolean = !shuttingDown && ownerClient === td &&
             ownerEpoch == _authEpoch.value && ownerProbe == identityProbeVersion.value &&
-            currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady
+            currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady &&
+            (!globalReadOnly || (documentOwner.value == globalOwner && !retiringAccount &&
+                ownerClient.authorizationState.value is AuthorizationStateReady))
         suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = supervisorScope {
             val pending = identityLock.withLock {
                 if (!current()) throw ChatSearchOwnerChanged()
@@ -2616,14 +2662,18 @@ class TdGateway internal constructor(
                 if (!current()) throw ChatSearchOwnerChanged()
             }
         }
-        val historical = HistoricalReadAccess(generation, ::current, ::dispatch)
+        val historical = HistoricalReadAccess(generation, ::current, ::dispatch, globalReadOnly)
+        // The global handoff uses exactly one prepared window. Keep its
+        // privacy receipt until the selected route installs that same object.
+        var globalWindowProof: Pair<ChatSearchWindow, Long>? = null
         TdChatSearchSession(chatId, ownerProbe, ::current, ::dispatch,
             historicalOlder = { before -> historyPage(chatId, before, historical) },
             historicalRow = { id -> timelineRowInternal(chatId, id, historical) },
             visibilityVersion = { mediaRevision.value },
             stillVisible = { msg, requestedAt -> !isDeletedMessage(chatId, msg.id) && messageRevisionOf(chatId, msg.id) <= requestedAt },
-            contextWindow = { targetId ->
+            contextWindow = window@{ targetId ->
                 val requestedAt = mediaRevision.value
+                val archiveAt = archiveLock.withLock { archiveRevision }
                 // Verify the exact selected message still exists. Do not silently jump
                 // to a nearby row when a search result was deleted or became unavailable.
                 val page = dispatch(GetChatHistory(chatId = chatId, fromMessageId = targetId,
@@ -2631,10 +2681,14 @@ class TdGateway internal constructor(
                 val target = try { dispatch(GetMessage(chatId = chatId, messageId = targetId)) as Message }
                 catch (e: TdException) { if (e.code == 404) null else throw e }
                 if (target == null || target.id != targetId || target.chatId != chatId ||
-                    isDeletedMessage(chatId, targetId)) null
+                    isDeletedMessage(chatId, targetId) || (globalReadOnly && !target.canEnterGlobalSearchContext())) null
                 else {
                     val nativeChat = dispatch(GetChat(chatId = chatId)) as Chat
                     if (nativeChat.id != chatId || !current()) throw ChatSearchOwnerChanged()
+                    if (globalReadOnly && (!nativeChat.canEnterGhostArchive() || !archiveLock.withLock {
+                            archiveRevision == archiveAt && chatId !in archiveProtectedChats &&
+                                chatId !in archiveAutoDeleteChats && chatId !in revokedMediaChats.value
+                        })) return@window null
                     // Use the existing chat media permission path; protected/secret
                     // chat policy is not relaxed to display a search context.
                     identityLock.withLock {
@@ -2645,10 +2699,25 @@ class TdGateway internal constructor(
                     val nativeMessages = (listOf(target) + page.messages.filterNotNull())
                         .filter { it.chatId == chatId && it.id > 0 }.distinctBy { it.id }.sortedBy { it.id }
                     // Historical search is read-only and does not issue a music-playback grant.
-                    val rows = nativeMessages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation, musicProbe = null) }
+                    val rows = nativeMessages.filter { !globalReadOnly || it.canEnterGlobalSearchContext() }
+                        .mapNotNull { toTextRow(it, requestedAt, readThrough, generation, musicProbe = null,
+                            includeMedia = !globalReadOnly) }
                     if (!current()) throw ChatSearchOwnerChanged()
                     if (rows.none { it.id == targetId }) null
-                    else ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size))
+                    else ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size)).also {
+                        if (globalReadOnly) globalWindowProof = it to archiveAt
+                    }
+                }
+            },
+            windowCurrent = { window ->
+                if (!globalReadOnly) true else {
+                    val proof = globalWindowProof
+                    proof != null && proof.first === window && archiveLock.withLock {
+                        current() && archiveRevision == proof.second && chatId !in archiveProtectedChats &&
+                            chatId !in archiveAutoDeleteChats && chatId !in revokedMediaChats.value
+                    } && current() && window.page.rows.all {
+                        !isDeletedMessage(chatId, it.id) && messageRevisionOf(chatId, it.id) == it.contentRevision
+                    }
                 }
             },
         )
@@ -2663,7 +2732,20 @@ class TdGateway internal constructor(
         offset: String,
         filter: GlobalSearchFilter,
         limit: Int,
-    ): Result<GlobalMessageSearchPage> = searchController(mediaAccountRevision.value).searchGlobalMessages(query, offset, filter, limit)
+    ): Result<GlobalMessageSearchPage> {
+        val client = td
+        val generation = mediaAccountRevision.value
+        val epoch = _authEpoch.value
+        val probe = identityProbeVersion.value
+        val owner = documentOwner.value
+        fun current(): Boolean = client === td && currentMediaAccount(generation) &&
+            _authEpoch.value == epoch && identityProbeVersion.value == probe &&
+            documentOwner.value == owner && _authorizationState.value is AuthorizationStateReady &&
+            !shuttingDown && !retiringAccount
+        if (!current()) return Result.failure(ChatSearchOwnerChanged())
+        val page = searchController(generation, client, ::current).searchGlobalMessages(query, offset, filter, limit)
+        return if (current()) page else Result.failure(ChatSearchOwnerChanged())
+    }
 
     override suspend fun richMediaHistory(chatId: Long, limit: Int): List<RichMediaMessage> =
         stickerAndVideoNoteController.richMediaHistory(chatId, limit)

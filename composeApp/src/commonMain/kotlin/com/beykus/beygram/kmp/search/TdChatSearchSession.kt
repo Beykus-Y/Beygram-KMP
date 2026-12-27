@@ -33,6 +33,7 @@ internal class TdChatSearchSession(
     private val visibilityVersion: () -> Long,
     private val stillVisible: (Message, Long) -> Boolean,
     private val contextWindow: suspend (Long) -> ChatSearchWindow?,
+    private val windowCurrent: suspend (ChatSearchWindow) -> Boolean = { true },
 ) : ChatSearchSession {
     override fun isCurrent(): Boolean = current()
     private fun assertCurrent() { if (!current()) throw ChatSearchOwnerChanged() }
@@ -63,6 +64,9 @@ internal class TdChatSearchSession(
         assertCurrent()
         return ChatSearchPage(hits, found.nextFromMessageId, found.totalCount)
     }
+
+    override suspend fun isWindowCurrent(window: ChatSearchWindow): Boolean =
+        super<ChatSearchSession>.isWindowCurrent(window) && windowCurrent(window) && isCurrent()
 
     override suspend fun window(messageId: Long): ChatSearchWindow? {
         assertCurrent()

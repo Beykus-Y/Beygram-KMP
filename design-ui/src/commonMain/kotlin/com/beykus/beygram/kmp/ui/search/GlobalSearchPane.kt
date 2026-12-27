@@ -615,6 +615,7 @@ private fun SearchMessageRow(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clickable(role = Role.Button, onClick = onClick)
+            .testTag("globalMessageResult-${message.chatId}-${message.messageId}")
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {

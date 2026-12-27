@@ -27,6 +27,7 @@ internal class AndroidAccountsNativeFixture(
     private val namesByOwner = ConcurrentHashMap<Long,Pair<String,String>>()
     private val drafts = ConcurrentHashMap<String,JSONObject>()
     @Volatile var currentClientId = 0
+    @Volatile var globalHistoryFixture = false
     @Volatile var deferClose = false
     @Volatile var pendingClose: Pending? = null
     @Volatile var deferDraft = false
@@ -57,7 +58,8 @@ internal class AndroidAccountsNativeFixture(
     private fun missing() = td("error","code" to 404,"message" to "Offline fixture unavailable")
     private fun owner(client: Int) = pathByClient[client]?.let { ownersByPath[it] } ?: 0L
     private fun chat(client: Int,id: Long): JSONObject {
-        val result = td("chat","id" to id,"title" to if (owner(client) == 900001L) "Primary fixture" else "Secondary fixture",
+        val result = td("chat","id" to id,"title" to if (globalHistoryFixture && id == 43L) "Global target fixture"
+            else if (owner(client) == 900001L) "Primary fixture" else "Secondary fixture",
             "type" to td("chatTypePrivate","user_id" to id),
             "positions" to JSONArray().put(td("chatPosition","list" to td("chatListMain"),"order" to 100L,"is_pinned" to false)),
             "permissions" to td("chatPermissions"),"notification_settings" to td("chatNotificationSettings"),
@@ -65,6 +67,16 @@ internal class AndroidAccountsNativeFixture(
         pathByClient[client]?.let { drafts[it] }?.let { result.put("draft_message",it) }
         return result
     }
+
+    private fun globalMessage(chat: Long, id: Long): JSONObject = td("message",
+        "id" to id, "chat_id" to chat, "can_be_saved" to true, "date" to 1700000000,
+        "sender_id" to td("messageSenderUser", "user_id" to 9L),
+        "content" to td("messageText", "text" to td("formattedText", "text" to when (id) {
+            20L -> "Android global target"
+            19L -> "Android global neighbor"
+            100L -> "Android latest target"
+            else -> "Android context fixture"
+        })))
 
     private fun applyDraft(client: Int,request: JSONObject) {
         val path = requireNotNull(pathByClient[client])
@@ -142,7 +154,26 @@ internal class AndroidAccountsNativeFixture(
                 answer(td("chats","total_count" to if (archive) 0 else 1,"chat_ids" to if (archive) JSONArray() else JSONArray().put(42L)))
             }
             "getChat" -> answer(chat(clientId,json.getLong("chat_id")))
-            "getChatHistory" -> answer(td("messages","total_count" to 0,"messages" to JSONArray()))
+            "getChatHistory" -> {
+                val rows = JSONArray()
+                if (globalHistoryFixture && json.getLong("chat_id") == 43L) {
+                    if (json.optLong("from_message_id") == 0L) rows.put(globalMessage(43L, 100L))
+                    else if (json.optInt("offset") == -15 && json.optLong("from_message_id") == 20L) {
+                        rows.put(globalMessage(43L, 21L)).put(globalMessage(43L, 20L)).put(globalMessage(43L, 19L))
+                    }
+                }
+                answer(td("messages", "total_count" to rows.length(), "messages" to rows))
+            }
+            "getMessage" -> if (globalHistoryFixture && json.optLong("chat_id") == 43L &&
+                json.optLong("message_id") in listOf(19L, 20L, 21L, 100L))
+                answer(globalMessage(43L, json.getLong("message_id"))) else if (globalHistoryFixture) answer(missing()) else answer(ok())
+            "searchMessages" -> if (globalHistoryFixture) {
+                val rows = JSONArray()
+                if (json.optString("query") == "global needle") rows.put(globalMessage(43L, 20L))
+                answer(td("foundMessages", "total_count" to rows.length(), "next_offset" to "", "messages" to rows))
+            } else answer(ok())
+            "searchChats", "searchChatsOnServer", "searchPublicChats" -> if (globalHistoryFixture)
+                answer(td("chats", "total_count" to 0, "chat_ids" to JSONArray())) else answer(ok())
             "setChatDraftMessage" -> if (deferDraft) {
                 deferDraft = false
                 check(pendingDraft == null)

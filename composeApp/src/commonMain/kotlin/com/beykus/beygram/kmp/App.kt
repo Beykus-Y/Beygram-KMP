@@ -275,7 +275,31 @@ private fun TelegramSurface(
     }
 
     var searchOpen by remember(gateway) { mutableStateOf(false) }
-    val searchSession = remember(gateway) { GlobalSearchSessionState() }
+    // Search result rows belong to a single native probe, not just a query.
+    val searchSession = remember(gateway, searchOwnerRevision) { GlobalSearchSessionState() }
+    val currentGlobalSearch by rememberUpdatedState(searchSession)
+    val searchViewToken = remember(searchOpen, searchSession) { Any() }
+    val liveSearchViewToken by rememberUpdatedState(searchViewToken)
+    var globalOpening by remember(gateway) { mutableStateOf<Any?>(null) }
+    var globalJump by remember(gateway) { mutableStateOf<GlobalHistoricalJump?>(null) }
+    var globalReturn by remember(gateway) { mutableStateOf<GlobalHistoricalJump?>(null) }
+    fun cancelGlobalJump(jump: GlobalHistoricalJump) {
+        if (globalJump !== jump) return
+        globalJump = null
+        if (selected?.id == jump.target.id) {
+            if (!jump.ownerCurrent()) { selected = null; messages = emptyList(); searchOpen = false }
+            else if (!jump.sameChat) { archiveOpen = jump.previousArchive; selected = jump.previous; messages = emptyList() }
+        }
+    }
+    LaunchedEffect(searchSession, searchIdentityVerified, searchOpen, searchSession.messageRequestVersion) {
+        // Retire retained callbacks on close or a same-owner Ready hold.
+        globalOpening = null
+        globalJump?.let { if (!it.sourceCurrent()) cancelGlobalJump(it) }
+        if (!searchIdentityVerified) searchOpen = false
+    }
+    LaunchedEffect(selected?.id, searchSession) {
+        globalReturn?.let { if (selected?.id != it.target.id || !it.ownerCurrent()) globalReturn = null }
+    }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
     var profileRouteToken by remember(gateway) { mutableStateOf(Any()) }
     var profileRouteOwnerRevision by remember(gateway) { mutableLongStateOf(-1L) }
@@ -317,7 +341,8 @@ private fun TelegramSurface(
     var draftSession by remember(gateway, selected?.id, draftProbe) { mutableStateOf<TextDraftSession?>(null) }
     var draftResumePending by remember(gateway, selected?.id, draftProbe) { mutableStateOf(false) }
     fun compactProfileVisible() = compactLayout && profileChatId != null
-    fun liveComposerAction() = historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity && !historyRoute.preparing && !draftResumePending && !compactProfileVisible()
+    fun liveComposerAction() = globalJump == null && historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity &&
+        !historyRoute.preparing && !draftResumePending && !compactProfileVisible()
     val draftView = draftSession?.state?.collectAsState()?.value
     LaunchedEffect(draftGateway, login, selected?.id, draftReady, draftProbe) {
         val chatId = selected?.id ?: return@LaunchedEffect
@@ -490,13 +515,13 @@ private fun TelegramSurface(
                 try {
                     // Keep the native chat open, but actually cancel the latest
                     // history collector while a distant search context is displayed.
-                    snapshotFlow { historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity }.collectLatest { live ->
+                    snapshotFlow { globalJump == null && historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity }.collectLatest { live ->
                         if (!live) {
                             if (historyRoute.anchorId != null) loading = false
                         } else {
                             val windowRevision = historyScrollRevision
                             gateway.observeHistory(current.id).collect {
-                                if (selected?.id == current.id && historyRoute.anchorId == null &&
+                                if (selected?.id == current.id && globalJump == null && historyRoute.anchorId == null &&
                                     !historyRoute.holdLatestForIdentity && historyScrollRevision == windowRevision) {
                                     timeline.refresh(it); messages = timeline.rows; readThrough = timeline.outboxReadThrough
                                     canPage = gateway.supportsOlderHistory && historyRoute.canPage() && timeline.olderAnchor() != null
@@ -516,8 +541,9 @@ private fun TelegramSurface(
     val interactions = remember(tdGateway) { tdGateway?.messageInteractions() }
     val richGateway = gateway as? StickerAndVideoNoteGateway
 
-    LaunchedEffect(tdGateway, selected?.id, messages) {
-        if (tdGateway == null || login != LoginStep.Ready || selected == null) return@LaunchedEffect
+    LaunchedEffect(tdGateway, selected?.id, messages, globalJump, historyRoute.anchorId) {
+        if (tdGateway == null || login != LoginStep.Ready || selected == null || globalJump != null ||
+            (globalReturn?.nativeSession === historyRoute.session && historyRoute.anchorId != null)) return@LaunchedEffect
         val refs = messages.takeLast(24).flatMap { row ->
             val m = row.media ?: return@flatMap emptyList()
             listOfNotNull(
@@ -530,21 +556,25 @@ private fun TelegramSurface(
         if (refs.isNotEmpty()) tdGateway.prefetchMedia(refs)
     }
 
-    LaunchedEffect(richGateway, selected?.id, messages, historyRoute.anchorId) {
+    LaunchedEffect(richGateway, selected?.id, messages, historyRoute.anchorId, globalJump) {
         // This legacy rich-media request fetches the latest page by chat.
         // Do not fetch or overlay that unrelated page on a historical window.
-        if (historyRoute.anchorId != null) { richMediaById = emptyMap(); return@LaunchedEffect }
+        if (historyRoute.anchorId != null || globalJump != null) { richMediaById = emptyMap(); return@LaunchedEffect }
         val chatId = selected?.id ?: return@LaunchedEffect
         if (richGateway == null || login != LoginStep.Ready) return@LaunchedEffect
         val loaded = runCatching { richGateway.richMediaHistory(chatId, maxOf(50, messages.size)) }.getOrNull()
-        if (loaded != null && selected?.id == chatId && historyRoute.anchorId == null) {
+        if (loaded != null && selected?.id == chatId && globalJump == null && historyRoute.anchorId == null) {
             richMediaById = loaded.associateBy { it.id }
         }
     }
 
-    LaunchedEffect(interactions, selected?.id, messages) {
+    LaunchedEffect(interactions, selected?.id, messages, globalJump, historyRoute.anchorId) {
         val chatId = selected?.id ?: return@LaunchedEffect
-        if (interactions == null || login != LoginStep.Ready) return@LaunchedEffect
+        if (interactions == null || login != LoginStep.Ready || globalJump != null ||
+            (globalReturn?.nativeSession === historyRoute.session && historyRoute.anchorId != null)) {
+            reactionsByMessage = emptyMap()
+            return@LaunchedEffect
+        }
         val recentIds = messages.takeLast(30).map { it.id }.filter { it > 0L }
         val loaded = buildMap<Long, List<UiReaction>> {
             for (msgId in recentIds) {
@@ -561,7 +591,9 @@ private fun TelegramSurface(
         val chat = selected?.takeUnless { archiveOpen && !archiveVerified }
         val composerWindowRevision = historyScrollRevision
         fun currentComposerWindow() = chat != null && selected?.id == chat.id && visibleTimeline === timeline && liveComposerAction() && historyScrollRevision == composerWindowRevision
-        val shownMessages = if (historyRoute.anchorId != null &&
+        val globalContextOnly = globalJump != null ||
+            (historyRoute.anchorId != null && globalReturn?.nativeSession === historyRoute.session)
+        val shownMessages = if (globalJump != null || historyRoute.anchorId != null &&
             historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else messages
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
         // A new native list or authorization probe gets a fresh automatic paging guard.
@@ -615,6 +647,8 @@ private fun TelegramSurface(
 
         Column(Modifier.fillMaxSize()) {
             if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Обновить") }
+            if (searchOpen && error.isNotEmpty()) Text(error, Modifier.testTag("globalMessageNavigationError"))
+            if (globalOpening != null || globalJump != null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("globalMessageOpening"))
 
             val openProfileId = profileChatId?.takeUnless { archiveOpen && !archiveVerified }
             val desktopChrome = LocalDesktopChrome.current
@@ -697,10 +731,21 @@ private fun TelegramSurface(
                 profileChatId = null
             }
 
-            fun closeSelectedChat() = leaveAttachmentReview {
-                error = ""
-                selected = null
-                messages = emptyList()
+            fun closeSelectedChat() {
+                globalJump?.let { cancelGlobalJump(it); return }
+                if (historyRoute.anchorId != null && globalReturn?.nativeSession === historyRoute.session) {
+                    returnToLatest()
+                    return
+                }
+                leaveAttachmentReview {
+                    val backToSearch = globalReturn?.let { it.target.id == selected?.id &&
+                        it.search === currentGlobalSearch && it.ownerCurrent() } == true
+                    globalReturn = null
+                    error = ""
+                    selected = null
+                    messages = emptyList()
+                    if (backToSearch) searchOpen = true
+                }
             }
             // Native Android Back follows the visible compact route; the
             // search window must resume through its existing draft hold gate.
@@ -709,6 +754,7 @@ private fun TelegramSurface(
                     (openProfileId != null || chat != null || callsOpen || contactsOpen || searchOpen || archiveOpen),
             ) {
                 when {
+                    globalJump != null -> globalJump?.let(::cancelGlobalJump)
                     openProfileId != null -> profileChatId = null
                     historyRoute.anchorId != null -> returnToLatest()
                     attachment?.handleBack() == true -> Unit
@@ -729,6 +775,126 @@ private fun TelegramSurface(
                 onSent = { reload++ },
             )
             val compactVoiceBusy by rememberUpdatedState(voiceBinding?.state?.let { it.active || it.sending } == true)
+
+            // Shared scoped/global #48 installation. For a different chat
+            // the normal draft editor is intentionally not opened while
+            // pending/anchored; its local/remote draft is untouched until Latest.
+            suspend fun installHistoricalWindow(
+                window: com.beykus.beygram.kmp.search.ChatSearchWindow,
+                nativeSession: com.beykus.beygram.kmp.search.ChatSearchSession,
+                routeCurrent: () -> Boolean,
+                draftRequired: Boolean,
+                onInstalled: () -> Unit = {},
+            ): Boolean {
+                val target = chat ?: return false
+                val search = chatSearchGateway ?: return false
+                return historyRoute.openWindow(
+                    chatId = target.id, window = window, searchSession = nativeSession, gateway = search,
+                    ownerCurrent = { routeCurrent() && selected?.id == target.id && visibleTimeline === timeline &&
+                        (!archiveOpen || archiveOwnerCurrent()) },
+                    draftResumePending = { draftResumePending },
+                    voiceBusy = { compactVoiceBusy },
+                    draftRequired = draftRequired, draftProvider = { draftSession },
+                    stillSelected = { selected?.id == target.id },
+                    replaceWindow = { timeline.replaceWindow(window.page, window.targetId) },
+                    onInstalled = {
+                        historyScrollRevision++
+                        jumpToMessageId = window.targetId
+                        messages = timeline.rows
+                        readThrough = timeline.outboxReadThrough
+                        paging = false
+                        pageError = false
+                        canPage = gateway.supportsOlderHistory && nativeSession.supportsHistoricalPaging && timeline.olderAnchor() != null
+                        loading = false
+                        chatSearchOpen = false
+                        searchOpen = false
+                        onInstalled()
+                    },
+                )
+            }
+
+            fun openGlobalHit(chatId: Long, messageId: Long) {
+                val candidate = searchSession.selectMessage(chatId, messageId) ?: return
+                val search = chatSearchGateway ?: return
+                val sourceEpoch = gateway.authEpoch?.value
+                val sourceProbe = searchOwnerRevision
+                val sourceRoute = searchViewToken
+                val previous = selected
+                val previousArchive = archiveOpen
+                fun ownerCurrent() = gateway.authEpoch?.value == sourceEpoch &&
+                    search.chatSearchIdentityVerified.value && search.chatSearchOwnerRevision.value == sourceProbe &&
+                    ((gateway.login as? StateFlow<LoginStep>)?.value ?: login) == LoginStep.Ready
+                fun sourceCurrent() = ownerCurrent() && searchOpen && currentGlobalSearch === searchSession &&
+                    liveSearchViewToken === sourceRoute && searchSession.isCurrent(candidate)
+                fun start() {
+                    if (globalOpening != null || globalJump != null || !sourceCurrent() ||
+                        selected?.id != previous?.id || compactVoiceBusy) return
+                    val token = Any()
+                    globalOpening = token
+                    error = ""
+                    scope.launch {
+                        try {
+                            val nativeSession = search.openGlobalMessageSearch(chatId, sourceProbe)
+                            val window = nativeSession?.window(messageId)
+                            currentCoroutineContext().ensureActive()
+                            if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id ||
+                                compactVoiceBusy) return@launch
+                            if (nativeSession == null || window == null || window.chatId != chatId ||
+                                window.targetId != messageId || !nativeSession.isWindowCurrent(window)) {
+                                if (globalOpening === token && sourceCurrent()) error = "Сообщение недоступно или уже удалено"
+                                return@launch
+                            }
+                            if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id ||
+                                compactVoiceBusy) return@launch
+                            val target = previous?.takeIf { it.id == chatId }
+                                ?: ChatRow(candidate.chat.id, candidate.chat.title)
+                            val jump = GlobalHistoricalJump(previous, previousArchive, target, window, nativeSession, searchSession,
+                                ::ownerCurrent, ::sourceCurrent)
+                            workspaceFocus.clearFocus(force = true)
+                            globalJump = jump
+                            globalReturn = null
+                            if (!jump.sameChat) {
+                                archiveOpen = false
+                                profileChatId = null
+                                contactsOpen = false
+                                callsOpen = false
+                                messages = emptyList()
+                                selected = target
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) {
+                            if (globalOpening === token && sourceCurrent()) error = "Не удалось загрузить сообщение"
+                        } finally { if (globalOpening === token) globalOpening = null }
+                    }
+                }
+                if (previous?.id == chatId) start() else leaveAttachmentReview(::start)
+            }
+
+            LaunchedEffect(globalJump, selected?.id) {
+                val jump = globalJump ?: return@LaunchedEffect
+                if (selected?.id != jump.target.id) {
+                    cancelGlobalJump(jump)
+                    return@LaunchedEffect
+                }
+                var installed = false
+                try {
+                    installed = installHistoricalWindow(jump.window, jump.nativeSession,
+                        routeCurrent = { globalJump === jump && jump.sourceCurrent() && !compactVoiceBusy },
+                        draftRequired = jump.sameChat && draftGateway != null,
+                        onInstalled = { globalReturn = jump })
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* Keep the source search and show a retryable navigation failure. */ }
+                finally {
+                    if (globalJump === jump) {
+                        if (installed) globalJump = null
+                        else {
+                            val report = jump.sourceCurrent()
+                            cancelGlobalJump(jump)
+                            if (report) error = "Сообщение недоступно или уже удалено"
+                        }
+                    }
+                }
+            }
             LaunchedEffect(compactLayout, compactVoiceBusy, attachment?.hasWork() == true, profileChatId) {
                 // A shrinking window must not conceal an active recorder under
                 // the profile that was previously a wide side inspector.
@@ -759,7 +925,7 @@ private fun TelegramSurface(
 
             val contactsGateway = gateway as? ContactDirectoryGateway
             val callsGateway = gateway as? CallHistoryGateway
-            val replySlot = rememberTimelineReplySlot(gateway as? TimelineReplyGateway, chat?.id, historyScrollRevision)
+            val replySlot = rememberTimelineReplySlot(if (globalContextOnly) null else gateway as? TimelineReplyGateway, chat?.id, historyScrollRevision)
             val hooks = ChatWorkspaceHooks(
                 messageReplySlot = replySlot,
                 chatListLeadingSlot = if (archiveGateway != null) ({
@@ -935,7 +1101,7 @@ private fun TelegramSurface(
                             modifier = listModifier,
                         )
                     }
-                    searchGateway != null && searchOpen -> { listModifier ->
+                    searchGateway != null && searchOpen && searchIdentityVerified -> { listModifier ->
                         val recent = remember(displayChats, activeFolderChats, rows, foldersGateway) {
                             if (foldersGateway != null) {
                                 activeFolderChats.map {
@@ -963,12 +1129,7 @@ private fun TelegramSurface(
                             onOpenPublicChat = { item ->
                                 leaveAttachmentReview { selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
                             },
-                            onOpenMessage = { chatId, _ ->
-                                val match = rows.firstOrNull { it.id == chatId }
-                                    ?: activeFolderChats.firstOrNull { it.id == chatId }?.let { ChatRow(it.id, it.title, it.avatar) }
-                                    ?: ChatRow(chatId, "Чат #$chatId")
-                                leaveAttachmentReview { selected = match; searchOpen = false }
-                            },
+                            onOpenMessage = ::openGlobalHit,
                             onClose = { searchOpen = false },
                         )
                     }
@@ -988,7 +1149,7 @@ private fun TelegramSurface(
                         if (compactLayout) leaveAttachmentReview(showProfile) else showProfile()
                     }
                 }) else null,
-                messageBubbleDecorator = workspaceMessageDecorator(
+                messageBubbleDecorator = if (globalContextOnly) null else workspaceMessageDecorator(
                     interactions = interactions,
                     chat = chat,
                     scope = scope,
@@ -1009,7 +1170,7 @@ private fun TelegramSurface(
                     },
                 ),
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
-                messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
+                messageFooterSlot = if (globalContextOnly) null else workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
                     val activeBar = if (liveComposerAction()) editTarget?.second ?: replyTarget?.second else null
                     MessageReplyEditBar(
@@ -1091,7 +1252,7 @@ private fun TelegramSurface(
                             historyScrollRevision = historyScrollRevision,
                             loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },
-                            canLoadOlder = canPage,
+                            canLoadOlder = canPage && globalJump == null,
                             historyStartKnown = gateway.supportsOlderHistory && timeline.oldestBoundaryKnown,
                             loadingOlder = paging,
                             paginationError = pageError,
@@ -1155,7 +1316,7 @@ private fun TelegramSurface(
                                     }
                                 }
                             },
-                            searchInChat = if (chatSearchGateway != null && chat != null &&
+                            searchInChat = if (globalJump == null && chatSearchGateway != null && chat != null &&
                                 voiceBinding?.state?.active != true && voiceBinding?.state?.sending != true &&
                                 (!compactLayout || canSearchCompactChat(chat.id))) ({ id ->
                                 if (id == selected?.id && (!compactLayout || canSearchCompactChat(id))) chatSearchOpen = true
@@ -1190,32 +1351,8 @@ private fun TelegramSurface(
                     if (chatSearchOpen && chat != null && chatSearchGateway != null) {
                         ChatSearchHost(chatSearchGateway, chat.id,
                             onOpenWindow = { window, searchSession ->
-                                historyRoute.openWindow(
-                                    chatId = chat.id,
-                                    window = window,
-                                    searchSession = searchSession,
-                                    gateway = chatSearchGateway,
-                                    ownerCurrent = { selected?.id == chat.id && visibleTimeline === timeline &&
-                                        (!archiveOpen || archiveOwnerCurrent()) },
-                                    draftResumePending = { draftResumePending },
-                                    voiceBusy = { voiceBinding?.state?.active == true || voiceBinding?.state?.sending == true },
-                                    draftRequired = draftGateway != null,
-                                    draftProvider = { draftSession },
-                                    stillSelected = { selected?.id == chat.id },
-                                    replaceWindow = { timeline.replaceWindow(window.page, window.targetId) },
-                                    onInstalled = {
-                                        historyScrollRevision++
-                                        jumpToMessageId = window.targetId
-                                        messages = timeline.rows
-                                        readThrough = timeline.outboxReadThrough
-                                        paging = false
-                                        pageError = false
-                                        canPage = gateway.supportsOlderHistory && searchSession.supportsHistoricalPaging && timeline.olderAnchor() != null
-                                        loading = false
-                                        chatSearchOpen = false
-                                        searchOpen = false
-                                    },
-                                )
+                                installHistoricalWindow(window, searchSession,
+                                    routeCurrent = { globalJump == null }, draftRequired = draftGateway != null)
                             },
                             onClose = { chatSearchOpen = false })
                     }
