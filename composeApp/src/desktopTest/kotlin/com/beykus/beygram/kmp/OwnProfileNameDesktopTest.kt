@@ -111,6 +111,12 @@ class OwnProfileNameDesktopTest {
             waitUntil(timeoutMillis=8_000) { gateway.verifiedDocumentOwner.value==99L && exists("compactOwnProfile") }
             val avatar=onNodeWithTag("compactOwnProfile").assertHasClickAction().assertIsDisplayed()
             assertTrue(avatar.fetchSemanticsNode().boundsInRoot.height>=48f)
+            waitUntil(timeoutMillis=8_000) { native.requestsOf("getUserFullInfo").isNotEmpty() }
+            waitForIdle()
+            // EngineTdFixture supplies a real native self-photo id (300).
+            // Merely mounting the compact profile entry must never schedule
+            // this (or any other) file transfer. The entry uses honest initials.
+            assertTrue(native.requestsOf("downloadFile").isEmpty())
             avatar.performClick()
             waitUntil(timeoutMillis=8_000) { exists("ownProfileEditName") }
             assertTrue(native.requestsOf("setName").isEmpty())
@@ -135,6 +141,7 @@ class OwnProfileNameDesktopTest {
                     onAllNodesWithText("Имя сохранено").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("New Name").assertIsDisplayed()
+            assertTrue(native.requestsOf("downloadFile").isEmpty())
             assertEquals("New",native.requestsOf("setName").single()["first_name"]?.jsonPrimitive?.content)
             assertEquals("Name",native.requestsOf("setName").single()["last_name"]?.jsonPrimitive?.content)
             onNodeWithTag("ownProfileEditName").performClick()

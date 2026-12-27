@@ -144,7 +144,12 @@ fun App(
                             .semantics { contentDescription="Мой профиль" }
                             .testTag("compactOwnProfile"),contentAlignment=Alignment.Center) {
                             val summary=selfProfile
-                            if (summary!=null) WorkspaceAvatar(summary.name,summary.avatar?.workspaceRef(),32.dp)
+                            // The new always-mounted entry must not enqueue a
+                            // self-photo transfer on read-only call/reply screens.
+                            // Use the verified account's initials until an explicit
+                            // cache-only avatar capability exists. Existing drawer
+                            // behavior and media grants are unchanged.
+                            if (summary!=null) WorkspaceAvatar(summary.name,null,32.dp)
                             else DesktopGlyphIcon(DesktopGlyph.Users,workspaceColors().muted,Modifier.size(24.dp))
                         }
                     }
