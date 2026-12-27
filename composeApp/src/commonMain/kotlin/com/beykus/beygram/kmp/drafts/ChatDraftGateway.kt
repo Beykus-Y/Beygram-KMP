@@ -18,6 +18,7 @@ interface ChatDraftGateway {
 interface TextDraftSession {
     val state: StateFlow<TextDraftView>
     fun isCurrent(): Boolean
+    suspend fun setHistoricalHold(held: Boolean): Boolean = !held
     fun edit(text: String)
     /** Explicit user Send/Reply only. Native dispatch is bound to the exact editor snapshot. */
     suspend fun submit(revision: Long, text: String, replyTo: Long? = null)

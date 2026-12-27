@@ -12,7 +12,7 @@ import io.xbot.tdlib.TdLibUnavailableException
 import io.xbot.tdlib.TdLogMessageHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -43,21 +43,23 @@ private class NotificationsTdFixture : TdLib {
     )
     val holdUsers = mutableSetOf<Long>()
     private val heldUserLock = Any()
-    private val heldUserAnswers = mutableMapOf<Long, String>()
+    private val heldUserAnswers = MutableStateFlow<Map<Long, String>>(emptyMap())
 
     suspend fun awaitHeldUser(userId: Long) {
-        withTimeout(5_000) {
-            while (!synchronized(heldUserLock) { userId in heldUserAnswers }) delay(10)
-        }
+        withTimeout(5_000) { heldUserAnswers.first { userId in it } }
     }
 
-    fun releaseUser(userId: Long) {
+    suspend fun releaseUser(userId: Long) {
+        // Observing another sender is not proof this exact request arrived.
+        awaitHeldUser(userId)
         val answer = synchronized(heldUserLock) {
-            // Release is monotonic even if GetUser has not reached the fixture yet.
-            holdUsers.remove(userId)
-            heldUserAnswers.remove(userId)
+            val pending = heldUserAnswers.value
+            val held = checkNotNull(pending[userId]) { "Held user response was already released" }
+            check(holdUsers.remove(userId))
+            heldUserAnswers.value = pending - userId
+            held
         }
-        answer?.let(events::trySend)
+        check(events.trySend(answer).isSuccess) { "Held user response was not delivered" }
     }
 
     fun emitAuth(type: String) {
@@ -237,7 +239,9 @@ private class NotificationsTdFixture : TdLib {
         }.toString()
         if (requestedUserId != null && synchronized(heldUserLock) {
                 if (requestedUserId in holdUsers) {
-                    heldUserAnswers[requestedUserId] = answer
+                    val pending = heldUserAnswers.value
+                    check(requestedUserId !in pending) { "Duplicate held GetUser request" }
+                    heldUserAnswers.value = pending + (requestedUserId to answer)
                     true
                 } else false
             }) return

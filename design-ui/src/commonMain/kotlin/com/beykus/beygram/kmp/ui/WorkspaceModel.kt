@@ -63,6 +63,8 @@ data class ChatWorkspaceState(
     val chatsPaginationError: Boolean = false,
     /** When set, the thread scrolls to this message id (voice/note bar "jump to message"). */
     val scrollToMessageId: Long? = null,
+    /** Explicit navigation between distant history windows, including a return to latest. */
+    val historyScrollRevision: Long = 0L,
     /** A private chat opened from contacts may not yet be in the active folder. */
     val selectedChat: UiChat? = null,
 )
@@ -127,6 +129,7 @@ data class ChatWorkspaceHooks(
     /** Native archive navigation and explicit per-row actions; no local membership simulation. */
     val chatListLeadingSlot: (@Composable () -> Unit)? = null,
     val chatRowTrailingSlot: (@Composable (UiChat) -> Unit)? = null,
+    val historyContextSlot: (@Composable () -> Unit)? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */
