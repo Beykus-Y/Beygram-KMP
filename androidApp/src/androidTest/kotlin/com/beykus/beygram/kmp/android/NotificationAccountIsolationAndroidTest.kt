@@ -204,4 +204,53 @@ class NotificationAccountIsolationAndroidTest {
             runtime.preferencesForAccount(a).authorized = false
         }
     }
+
+    @Test fun staleHostCannotDetachRenderOrRebindSameControllerEpochAndSlot() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals("com.beykus.beygram.kmp.sandbox",context.packageName)
+        val runtime = AndroidNotificationRuntime.get(context)
+        val account = "host_" + UUID.randomUUID().toString().take(12)
+        val controller = Controller(601L,9L)
+        val owner = requireNotNull(controller.owner.value)
+        val old = Any()
+        val fresh = Any()
+        val designated = java.util.concurrent.atomic.AtomicReference(old)
+        try {
+            runtime.attachController(controller,9L,account,old) { designated.get() === old }
+            assertTrue(runtime.isActiveNotificationOwner(controller,owner,account,old))
+            designated.set(fresh)
+            assertFalse(runtime.isActiveNotificationOwner(controller,owner,account,old))
+            runtime.attachController(controller,9L,account,fresh) { designated.get() === fresh }
+            val revision = runtime.ownerBindingRevision.value
+            assertTrue(runtime.isActiveNotificationOwner(controller,owner,account,fresh))
+            val manager = context.getSystemService(NotificationManager::class.java)
+            assertTrue(manager.areNotificationsEnabled())
+            val groupId = 91_001
+            val tag = "beygram_account_message_${account.length}_${account}_$groupId"
+            val group = NotificationPayload(groupId=groupId,chatId=42L,title="Host fixture",totalCount=1,
+                notices=listOf(NotificationNoticeItem(9,1_700_000_000L,"Fixture","Fresh host",true)),
+                alertId=9,metadataReady=true,replyable=true)
+            runtime.render(NotificationsState(listOf(group),initialized=true,snapshot=true),NotificationPreferences(),NotificationPresentation(),true,
+                authEpoch=9L,controller=controller,accountId=account,expectedOwner=owner,hostToken=fresh)
+            await { manager.activeNotifications.any { it.tag == tag } }
+            assertFalse(runtime.isActiveNotificationOwner(controller,owner,account,old))
+            // A late old render/attach/detach uses the exact same controller,
+            // auth epoch and slot, but no longer owns the host lease.
+            runtime.render(NotificationsState(),NotificationPreferences(),NotificationPresentation(),false,
+                authEpoch = 9L,controller = controller,accountId = account,expectedOwner = owner,hostToken = old)
+            runtime.attachController(controller,9L,account,old) { designated.get() === old }
+            runtime.detachController(controller,9L,account,old)
+            runtime.attachController(controller,9L,account)
+            runtime.detachController(controller,9L,account)
+            assertEquals(revision,runtime.ownerBindingRevision.value)
+            assertTrue(manager.activeNotifications.any { it.tag == tag })
+            assertTrue(runtime.isActiveNotificationOwner(controller,owner,account,fresh))
+            assertTrue(runtime.preferencesForAccount(account).authorized)
+        } finally {
+            runtime.detachController(controller,9L,account,fresh)
+            runtime.detachController(controller,9L,account,old)
+            runtime.preferencesForAccount(account).authorized = false
+        }
+    }
+
 }

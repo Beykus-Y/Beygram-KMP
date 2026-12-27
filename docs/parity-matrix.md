@@ -1,5 +1,10 @@
 # Матрица функционального паритета BeyGram KMP / Android 0.0.9.0
 
+### 27.12 — Android serial accounts (candidate, partial)
+
+[Android serial account design, exact original source, data layout and tests](android-serial-accounts.md). Reuses Desktop #57 shared raw-native close/draft fence; real Android ready/login account selector, opaque committed registry, non-destructive primary path, isolated per-slot TDLib/outbox/settings, existing #56 exact notification binding and #59 scoped triggers. Lifecycle finishing/rapid reopen serializes raw Close; inactive native sessions not started. Concurrent background accounts, original rich account selector/avatar, account deletion/security settings and real device/database migration remain unverified/partial. Actual Android offline fixture and Desktop existing regressions require exact CI.
+
+
 ### 27.12 — Compact Android UX: real reference, partial (candidate)
 
 [Original Android 0.0.9.0 exact screenshot artifact](https://github.com/Beykus-Y/BeyGram/actions/runs/50903413908/artifacts/17482683031) was actually inspected: original chat-list/dock and style preview, not same fixture/state as KMP. [Compact visual mapping, source paths, known limitations and test evidence](mobile-workspace-adaptation.md). Candidate ports original warm canvas, full-bleed compact layout, labelled real navigation, list/header typography, avatar/badge sizing, message alignment and composer shape; Desktop wide geometry unchanged. Native chat/account/history/draft/attachment actions remain existing. Review corrections: real Archive Back/local cached return and explicit Contacts/Archive Android CI methods; compact Profile uses verified same-chat scoped search, not a hidden global search, and shared-media navigation unavailable without verified callback is explicitly disabled. **Partial:** missing Calls history, original Default/Signature and dynamic-preset controls, original transitions/new-chat actions/complete composer; music separately in progress. Actual source and synthetic original screenshots confirmed; current candidate CI/AFTER not yet verified, physical device/account untested.
