@@ -426,9 +426,10 @@ class TelegramMusicTdDesktopTest {
                 val row = assertIs<TelegramMusicLibraryResult.Page>(search.loadNext()).rows.single()
                 val explicit = assertIs<TelegramMusicLookup.Found>(source.inspect(row.origin,identity)).track
                 assertTrue(explicit.allowed())
-                val previousReceipt = source.denialReceipts.first().sequence
+                val receipts = assertNotNull(source.denialReceipts)
+                val previousReceipt = receipts.first().sequence
                 val allowedWhenDenied = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-                    source.denialReceipts.first { it.sequence > previousReceipt }
+                    receipts.first { it.sequence > previousReceipt }
                     explicit.allowed()
                 }
                 fixture.chatProtected.add(42) // No native privacy update.
