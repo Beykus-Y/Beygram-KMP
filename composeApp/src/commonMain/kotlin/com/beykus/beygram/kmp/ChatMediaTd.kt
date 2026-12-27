@@ -87,16 +87,8 @@ internal fun Message.mediaSummary(allowed: Boolean): ChatMediaSummary? {
     }
 }
 
-internal fun MessageContent.chatBody(): String = when (this) {
-    is MessageText -> text.text
-    is MessagePhoto -> caption.text
-    is MessageVideo -> caption.text
-    is MessageAnimation -> caption.text
-    is MessageAudio -> caption.text
-    is MessageVoiceNote -> caption.text
-    is MessageDocument -> caption.text
-    else -> "[Media]"
-}
+/** Presentation only; protocol-level exact native text remains in FormattedText. */
+internal fun MessageContent.chatBody(): String = nativeMessageText(includeStyles = false).text
 
 internal fun Message.chatBody(): String = content.chatBody()
 
@@ -105,15 +97,15 @@ internal fun Message.chatBody(): String = content.chatBody()
  * the content kind instead of showing the unhelpful "[Media]" placeholder.
  */
 internal fun MessageContent.previewText(): String = when (this) {
-    is MessageText -> text.text
-    is MessagePhoto -> caption.text.ifBlank { "Фото" }
-    is MessageVideo -> caption.text.ifBlank { "Видео" }
-    is MessageAnimation -> caption.text.ifBlank { "GIF" }
+    is MessageText -> chatBody()
+    is MessagePhoto -> chatBody().ifBlank { "Фото" }
+    is MessageVideo -> chatBody().ifBlank { "Видео" }
+    is MessageAnimation -> chatBody().ifBlank { "GIF" }
     is MessageVideoNote -> "Кружочек"
-    is MessageVoiceNote -> caption.text.ifBlank { "Голосовое" }
+    is MessageVoiceNote -> chatBody().ifBlank { "Голосовое" }
     is MessageSticker -> "Стикер"
-    is MessageDocument -> caption.text.ifBlank { "Файл" }
-    is MessageAudio -> caption.text.ifBlank { "Аудио" }
+    is MessageDocument -> chatBody().ifBlank { "Файл" }
+    is MessageAudio -> chatBody().ifBlank { "Аудио" }
     is MessageLocation -> "Геопозиция"
     is MessageContact -> "Контакт"
     is MessagePoll -> "Опрос"

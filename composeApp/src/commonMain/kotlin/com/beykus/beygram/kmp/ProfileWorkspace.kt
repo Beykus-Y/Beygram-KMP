@@ -100,6 +100,7 @@ fun SharedMediaItem.toUiItem(): UiSharedMediaItem = UiSharedMediaItem(
     url = url,
     isAudio = kind == SharedMediaKind.Music,
     dateSeconds = dateSeconds,
+    previewVersion = previewVersion,
 )
 
 /**

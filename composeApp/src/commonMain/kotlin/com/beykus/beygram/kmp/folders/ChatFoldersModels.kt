@@ -65,6 +65,8 @@ data class FolderChatItem(
     val lastMessageRead: Boolean = false,
     /** Native Archive position is independent of Main and custom folder positions. */
     val archivePosition: FolderChatPosition? = null,
+    val lastMessageId: Long? = null,
+    val previewVersion: Long = 0L,
 )
 
 val telegramChatListOrder: Comparator<FolderChatItem> =
@@ -141,4 +143,14 @@ interface ChatFoldersGateway {
 
     suspend fun chatsInList(target: ChatListFilterTarget, limit: Int = 50): List<FolderChatItem> =
         emptyList()
+}
+
+/** Optional actual native pin capability. Main and custom folders are independent;
+ * the reference ArchiveScreen intentionally has no pin action. */
+interface ChatListPinGateway {
+    val chatListPinPending: StateFlow<Set<Long>>
+    suspend fun setChatListPinned(
+        ownerRevision: Long, target: ChatListFilterTarget, chatId: Long,
+        expectedPinned: Boolean, canDispatch: () -> Boolean,
+    ): Result<Unit>
 }

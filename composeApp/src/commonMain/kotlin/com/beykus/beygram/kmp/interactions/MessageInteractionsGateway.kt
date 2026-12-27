@@ -26,6 +26,12 @@ interface MessageInteractionsGateway {
     /** Edits a text message or the caption of a media message. */
     suspend fun editMessage(chatId: Long, messageId: Long, text: String)
 
+    /** The transient edit session may retire while native verification suspends. */
+    suspend fun editMessage(chatId: Long, messageId: Long, text: String, canDispatch: () -> Boolean) {
+        check(canDispatch())
+        editMessage(chatId, messageId, text)
+    }
+
     /** Deletes one message. [forEveryone] maps to TDLib's revoke flag. */
     suspend fun deleteMessage(chatId: Long, messageId: Long, forEveryone: Boolean = true)
 

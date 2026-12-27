@@ -68,6 +68,7 @@ data class SharedMediaItem(
     val dateSeconds: Int = 0,
     val media: ChatMediaSummary? = null,
     val url: String? = null,
+    val previewVersion: Long = 0L,
 )
 
 data class SharedMediaPage(

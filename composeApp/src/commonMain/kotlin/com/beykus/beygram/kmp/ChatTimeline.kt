@@ -8,6 +8,7 @@ internal class ChatTimeline {
     private val removed = linkedSetOf<Long>()
     private val edited = linkedMapOf<Long,Long>()
     private val pendingEdits = mutableSetOf<Long>()
+    private val pendingConcealments = mutableSetOf<Long>()
     private var nativeOlderCursor: Long? = null
     private var windowCapped = false
     /** True when a refresh snapshot jumped over unloaded ids and the old tail had to be dropped. */
@@ -23,7 +24,8 @@ internal class ChatTimeline {
     val oldestBoundaryKnown get() = reachedStart && !windowCapped && !hasGap
 
     private fun visible(row: TextRow): Boolean =
-        row.id !in removed && (row.id in pendingEdits || row.contentRevision >= (edited[row.id] ?: 0L))
+        row.id !in removed && ((row.id in pendingEdits && row.id !in pendingConcealments) ||
+            row.contentRevision >= (edited[row.id] ?: 0L))
 
     private fun assign(next: List<TextRow>) {
         val existingById = rows.associateBy { it.id }
@@ -47,7 +49,7 @@ internal class ChatTimeline {
     fun remove(ids: List<Long>) {
         removed.addAll(ids)
         while (removed.size > HISTORY_WINDOW_LIMIT * 4) removed.remove(removed.first())
-        ids.forEach { pendingEdits.remove(it); edited.remove(it) }
+        ids.forEach { pendingEdits.remove(it); pendingConcealments.remove(it); edited.remove(it) }
         rows = rows.filter(::visible)
         if (windowCapped && rows.size < HISTORY_WINDOW_LIMIT) {
             // The clipped window is below the cap again: reopen paging from the earliest visible row so the
@@ -66,6 +68,7 @@ internal class ChatTimeline {
             removed.add(oldId)
             while (removed.size > HISTORY_WINDOW_LIMIT * 4) removed.remove(removed.first())
             pendingEdits.remove(oldId)
+            pendingConcealments.remove(oldId)
             edited.remove(oldId)
         }
         applyLiveMessage(replacement)
@@ -87,7 +90,7 @@ internal class ChatTimeline {
     }
 
     /** Remember edits even for not-yet-loaded rows before any in-flight snapshot can supply them. */
-    fun beginEdit(id: Long, revision: Long): Long? {
+    fun beginEdit(id: Long, revision: Long, concealPrevious: Boolean = false): Long? {
         if (id in removed || (edited[id] ?: 0L) >= revision) return null
         val known = id in pendingEdits || rows.any { it.id == id }
         edited.remove(id)
@@ -97,13 +100,25 @@ internal class ChatTimeline {
                 ?: break
             edited.remove(evicted)
         }
-        if (known) pendingEdits.add(id)
+        if (known) {
+            pendingEdits.add(id)
+            if (concealPrevious) {
+                pendingConcealments.add(id)
+                // Keep the key/geometry while the authoritative read resolves,
+                // but an old plain-text snapshot cannot expose a newly hidden word.
+                rows = rows.map { row -> if (row.id != id) row else row.copy(
+                    body = CONCEALED_MESSAGE_TEXT, textStyles = emptyList(), hasConcealedText = true,
+                    originalBody = null, replyTargetId = null, media = null,
+                ) }
+            }
+        }
         return revision.takeIf { known }
     }
 
     fun completeEdit(id: Long,revision: Long,row: TextRow?) {
         if (edited[id] != revision || id in removed || id !in pendingEdits) return
         pendingEdits.remove(id)
+        pendingConcealments.remove(id)
         if (row?.id == id && visible(row)) assign(rows + row)
         else assign(rows)
         // Unavailable/denied leaves stale snapshots below this content revision hidden.
@@ -114,6 +129,7 @@ internal class ChatTimeline {
         // An authoritative-edit RPC for the previous window cannot insert
         // a disjoint row into this window. Keep its revision tombstone.
         pendingEdits.clear()
+        pendingConcealments.clear()
         rows = emptyList()
         nativeOlderCursor = null
         windowCapped = false
