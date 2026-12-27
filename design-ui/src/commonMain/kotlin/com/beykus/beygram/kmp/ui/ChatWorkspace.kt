@@ -442,16 +442,29 @@ private fun ChatList(
     val geometry = workspaceGeometry()
     val listState = rememberLazyListState()
     val leadingItems = if (compact && hooks.chatListLeadingSlot != null) 1 else 0
-    val autoLoad = state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError
-    val nearEnd by remember(listState, state.chats.size, autoLoad, leadingItems) {
+    // Original ChatsListPaging: LoadChats may succeed before the visible list
+    // grows. Do not auto-request the same row count again; offer manual continuation.
+    val pagingKey = state.chatListPagingKey
+    var requestedRows by remember(pagingKey) { mutableStateOf<Int?>(null) }
+    val guardPaging = pagingKey != null
+    val stalled = guardPaging && requestedRows == state.chats.size &&
+        state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError
+    val autoLoad = state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError &&
+        (!guardPaging || requestedRows != state.chats.size)
+    val nearEnd by remember(listState, state.chats.size, autoLoad, leadingItems, guardPaging) {
         derivedStateOf {
-            if (!autoLoad || state.chats.isEmpty()) return@derivedStateOf false
+            if (!autoLoad) return@derivedStateOf false
+            if (state.chats.isEmpty()) return@derivedStateOf guardPaging
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible >= leadingItems + state.chats.size - 3
         }
     }
-    LaunchedEffect(nearEnd, autoLoad, state.chats.size) {
-        if (nearEnd && autoLoad) loadMore()
+    fun requestMore() {
+        if (guardPaging) requestedRows = state.chats.size
+        loadMore()
+    }
+    LaunchedEffect(pagingKey, nearEnd, autoLoad, state.chats.size) {
+        if (nearEnd && autoLoad) requestMore()
     }
     Column(modifier.fillMaxHeight()) {
         if (compact) {
@@ -500,10 +513,11 @@ private fun ChatList(
         if (!compact && state.chats.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                 when {
-                    state.chatsPaginationError -> TextButton(onClick = loadMore) {
-                        Text("Повторить", color = p.accent)
+                    state.chatsPaginationError || stalled -> TextButton(onClick = ::requestMore) {
+                        Text(if (state.chatsPaginationError) "Повторить" else "Загрузить ещё", color = p.accent)
                     }
-                    state.loading || state.loadingMoreChats -> Text(labels.loading, color = p.muted, fontSize = 12.sp)
+                    state.loading || state.loadingMoreChats || (guardPaging && state.canLoadMoreChats) ->
+                        Text(labels.loading, color = p.muted, fontSize = 12.sp)
                     else -> Text(labels.noChats, color = p.muted, fontSize = 12.sp)
                 }
             }
@@ -519,8 +533,11 @@ private fun ChatList(
             if (compact && state.chats.isEmpty()) item(key = "compact-list-empty") {
                 Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                     when {
-                        state.chatsPaginationError -> TextButton(onClick = loadMore) { Text("Повторить", color = p.accent) }
-                        state.loading || state.loadingMoreChats -> Text(labels.loading, color = p.muted, fontSize = 12.sp)
+                        state.chatsPaginationError || stalled -> TextButton(onClick = ::requestMore) {
+                            Text(if (state.chatsPaginationError) "Повторить" else "Загрузить ещё", color = p.accent)
+                        }
+                        state.loading || state.loadingMoreChats || (guardPaging && state.canLoadMoreChats) ->
+                            Text(labels.loading, color = p.muted, fontSize = 12.sp)
                         else -> Text(labels.noChats, color = p.muted, fontSize = 12.sp)
                     }
                 }
@@ -653,14 +670,14 @@ private fun ChatList(
                     }
                 }
             }
-            if (state.chats.isNotEmpty() && (state.loadingMoreChats || state.chatsPaginationError)) {
+            if (state.chats.isNotEmpty() && (state.loadingMoreChats || state.chatsPaginationError || stalled)) {
                 item(key = "chats-pagination") {
                     Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
                         if (state.loadingMoreChats) {
                             Text(labels.loading, color = p.muted, fontSize = 11.sp)
                         } else {
-                            TextButton(onClick = loadMore) {
-                                Text("Повторить", color = p.accent)
+                            TextButton(onClick = ::requestMore) {
+                                Text(if (state.chatsPaginationError) "Повторить" else "Загрузить ещё", color = p.accent)
                             }
                         }
                     }
