@@ -1,0 +1,143 @@
+package com.beykus.beygram.kmp
+
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.interactions.MessageInteractionsGateway
+import com.beykus.beygram.kmp.stickers.RichChatMediaSlot
+import com.beykus.beygram.kmp.stickers.RichMediaMessage
+import com.beykus.beygram.kmp.ui.*
+import com.beykus.beygram.kmp.ui.interactions.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/** Leave callbacks and native message semantics intact, but keep the message
+ * decoration and projection dataflow out of TelegramSurface's large constructor. */
+internal fun workspaceMessageDecorator(
+    interactions: MessageInteractionsGateway?,
+    chat: ChatRow?,
+    scope: CoroutineScope,
+    activeReactions: (Long) -> List<UiReaction>,
+    setReply: (Pair<Long, UiReplyPreview>) -> Unit,
+    setEdit: (Pair<Long, UiReplyPreview>, Pair<Long, String>) -> Unit,
+    forward: (Long) -> Unit,
+    safeCopy: (String) -> Boolean,
+    onError: (String) -> Unit,
+    refreshReactions: suspend (Long, Long) -> Unit,
+): (@Composable (UiMessage, @Composable () -> Unit) -> Unit)? {
+    if (interactions == null || chat == null) return null
+    return { msg, content ->
+        val reactions = activeReactions(msg.id)
+        MessageContextMenuAnchor(
+            canReply = !msg.deleted && msg.id > 0L,
+            canCopy = msg.text.isNotBlank(),
+            canEdit = msg.outgoing && !msg.deleted && msg.id > 0L && msg.text.isNotBlank(),
+            canForward = !msg.deleted && msg.id > 0L,
+            canDelete = !msg.deleted && msg.id > 0L,
+            onAction = { action ->
+                when (action) {
+                    UiMessageAction.Reply -> scope.launch {
+                        val preview = runCatching { interactions.replyPreview(chat.id, msg.id) }.getOrNull()
+                        setReply(msg.id to UiReplyPreview(
+                            title = preview?.senderName?.ifBlank { chat.title } ?: chat.title,
+                            text = preview?.text?.ifBlank { msg.text } ?: msg.text,
+                            isEdit = false,
+                        ))
+                    }
+                    UiMessageAction.Copy -> scope.launch {
+                        val copied = runCatching { interactions.copyText(chat.id, msg.id) }.getOrNull()
+                            ?.ifBlank { msg.text } ?: msg.text
+                        if (copied.isNotBlank() && !safeCopy(copied)) onError(CLIPBOARD_BUSY_MESSAGE)
+                    }
+                    UiMessageAction.Edit -> setEdit(
+                        msg.id to UiReplyPreview("Редактирование", msg.text, isEdit = true),
+                        chat.id to msg.text,
+                    )
+                    UiMessageAction.Forward -> forward(msg.id)
+                    UiMessageAction.Delete -> scope.launch {
+                        // observeHistory / changedTimelineRows update the row; no reload++.
+                        runCatching { interactions.deleteMessage(chat.id, msg.id, forEveryone = true) }
+                            .onFailure { onError("Не удалось удалить сообщение.") }
+                    }
+                }
+            },
+            onReaction = { emoji ->
+                scope.launch {
+                    val chosen = reactions.any { it.emoji == emoji && it.chosen }
+                    runCatching {
+                        if (chosen) interactions.removeReaction(chat.id, msg.id, emoji)
+                        else interactions.addReaction(chat.id, msg.id, emoji)
+                    }
+                    refreshReactions(chat.id, msg.id)
+                }
+            },
+            content = content,
+        )
+    }
+}
+
+internal fun workspaceRichMediaSlot(enabled: Boolean, getRich: (Long) -> RichMediaMessage?): (@Composable (UiMessage) -> Boolean)? =
+    if (!enabled) null else ({ msg ->
+        val rich = getRich(msg.id)
+        if (rich != null && (rich.sticker != null || rich.videoNote != null)) {
+            RichChatMediaSlot(rich)
+            true
+        } else false
+    })
+
+internal fun workspaceMessageFooter(
+    interactions: MessageInteractionsGateway?,
+    chat: ChatRow?,
+    scope: CoroutineScope,
+    refreshReactions: suspend (Long, Long) -> Unit,
+): (@Composable (UiMessage) -> Unit)? {
+    if (interactions == null || chat == null) return null
+    return { msg ->
+        val reactions = msg.reactions
+        if (reactions.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            MessageReactionBar(
+                reactions = reactions,
+                onReactionClick = { reaction ->
+                    if (reaction.emoji.isNotBlank()) {
+                        scope.launch {
+                            runCatching {
+                                if (reaction.chosen) interactions.removeReaction(chat.id, msg.id, reaction.emoji)
+                                else interactions.addReaction(chat.id, msg.id, reaction.emoji)
+                            }
+                            refreshReactions(chat.id, msg.id)
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
+internal fun projectWorkspaceMessages(
+    rows: List<TextRow>,
+    readThrough: Long?,
+    reactions: Map<Long, List<UiReaction>>,
+    timeLabel: (Long) -> String,
+): List<UiMessage> = rows.map { row ->
+    UiMessage(
+        id = row.id,
+        text = row.body,
+        outgoing = row.outgoing,
+        status = when (row.status) {
+            TextStatus.Sent -> UiMessageStatus.Sent
+            TextStatus.Pending -> UiMessageStatus.Pending
+            TextStatus.Failed -> UiMessageStatus.Failed
+        },
+        media = row.media?.workspaceMedia(),
+        timeLabel = timeLabel(row.sentAtEpochSeconds),
+        read = row.outgoing && row.status == TextStatus.Sent && row.id > 0 &&
+            readThrough?.let { row.id <= it } == true,
+        deleted = row.deleted,
+        edited = row.edited,
+        originalText = row.originalBody,
+        reactions = reactions[row.id].orEmpty(),
+    )
+}
