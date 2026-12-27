@@ -52,7 +52,8 @@ internal fun CompactThreadText(message: UiMessage) {
     val p = workspacePalette.current
     val hasMeta = message.timeLabel.isNotBlank() || (message.outgoing && message.status == UiMessageStatus.Sent)
     val body: @Composable () -> Unit = {
-        Text(message.text,color=p.text,fontSize=16.sp,lineHeight=22.sp,modifier=Modifier.testTag("compactMessageText-${message.id}"))
+        Text(message.text,color=p.text,fontSize=16.sp,lineHeight=22.sp,
+            style=workspaceChatTextStyle(),modifier=Modifier.testTag("compactMessageText-${message.id}"))
     }
     if (!hasMeta) { body(); return }
     Layout(content = {

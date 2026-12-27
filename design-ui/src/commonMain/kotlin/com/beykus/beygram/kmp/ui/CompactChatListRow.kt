@@ -80,6 +80,7 @@ internal fun CompactChatListRow(
                         chat.title,
                         modifier = Modifier.weight(1f).testTag("compactListTitle-${chat.id}"),
                         color = p.text,
+                        style = workspaceChatTextStyle(),
                         fontSize = 16.sp,
                         lineHeight = 20.sp,
                         fontWeight = if (geometry.classic || geometry.tonal) FontWeight.Medium else FontWeight.SemiBold,
@@ -92,6 +93,7 @@ internal fun CompactChatListRow(
                             chat.lastMessageTime,
                             Modifier.widthIn(max = 72.dp).testTag("compactListTime-${chat.id}"),
                             color = if (unread) p.accent else p.muted,
+                            style = workspaceChatTextStyle(),
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
                             fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
@@ -105,6 +107,7 @@ internal fun CompactChatListRow(
                     Text(
                         preview, Modifier.weight(1f).testTag("compactListPreview-${chat.id}"),
                         color = p.muted, fontSize = 14.sp, lineHeight = 18.sp,
+                        style = workspaceChatTextStyle(),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (chat.isPinned || hasOutgoingStatus || unread) {
@@ -141,6 +144,7 @@ internal fun CompactChatListRow(
                                     Text(
                                         if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
                                         color = p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
+                                        style = workspaceChatTextStyle(),
                                         fontWeight = FontWeight.Bold, maxLines = 1,
                                     )
                                 }

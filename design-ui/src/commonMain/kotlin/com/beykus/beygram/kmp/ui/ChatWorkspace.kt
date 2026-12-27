@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -443,16 +444,29 @@ private fun ChatList(
     val geometry = workspaceGeometry()
     val listState = rememberLazyListState()
     val leadingItems = if (compact && hooks.chatListLeadingSlot != null) 1 else 0
-    val autoLoad = state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError
-    val nearEnd by remember(listState, state.chats.size, autoLoad, leadingItems) {
+    // Original ChatsListPaging: LoadChats may succeed before the visible list
+    // grows. Do not auto-request the same row count again; offer manual continuation.
+    val pagingKey = state.chatListPagingKey
+    var requestedRows by remember(pagingKey) { mutableStateOf<Int?>(null) }
+    val guardPaging = pagingKey != null
+    val stalled = guardPaging && requestedRows == state.chats.size &&
+        state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError
+    val autoLoad = state.canLoadMoreChats && !state.loadingMoreChats && !state.chatsPaginationError &&
+        (!guardPaging || requestedRows != state.chats.size)
+    val nearEnd by remember(listState, state.chats.size, autoLoad, leadingItems, guardPaging) {
         derivedStateOf {
-            if (!autoLoad || state.chats.isEmpty()) return@derivedStateOf false
+            if (!autoLoad) return@derivedStateOf false
+            if (state.chats.isEmpty()) return@derivedStateOf guardPaging
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible >= leadingItems + state.chats.size - 3
         }
     }
-    LaunchedEffect(nearEnd, autoLoad, state.chats.size) {
-        if (nearEnd && autoLoad) loadMore()
+    fun requestMore() {
+        if (guardPaging) requestedRows = state.chats.size
+        loadMore()
+    }
+    LaunchedEffect(pagingKey, nearEnd, autoLoad, state.chats.size) {
+        if (nearEnd && autoLoad) requestMore()
     }
     Column(modifier.fillMaxHeight()) {
         if (compact) {
@@ -463,6 +477,8 @@ private fun ChatList(
                 Text(labels.chats, Modifier.weight(1f).testTag("compactChatListTitle"),
                     color = p.text, fontSize = if (geometry.classic) 22.sp else if (geometry.tonal) 24.sp else 26.sp,
                     fontWeight = if (geometry.classic) FontWeight.Medium else if (geometry.tonal) FontWeight.Normal else FontWeight.SemiBold,
+                    style = workspaceChatTextStyle(),
+                    lineHeight = if (geometry.classic) 25.sp else if (geometry.tonal) 27.sp else 29.sp,
                     letterSpacing = if (geometry.glass) (-0.2).sp else 0.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 compactHeaderActions?.invoke()
@@ -480,7 +496,7 @@ private fun ChatList(
             ) {
                 DesktopGlyphIcon(DesktopGlyph.Search, p.muted, Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Поиск", color = p.muted, fontSize = 15.sp)
+                Text("Поиск", color = p.muted, fontSize = 15.sp, style = workspaceChatTextStyle())
             }
         } else {
             Row(
@@ -501,10 +517,11 @@ private fun ChatList(
         if (!compact && state.chats.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                 when {
-                    state.chatsPaginationError -> TextButton(onClick = loadMore) {
-                        Text("Повторить", color = p.accent)
+                    state.chatsPaginationError || stalled -> TextButton(onClick = ::requestMore) {
+                        Text(if (state.chatsPaginationError) "Повторить" else "Загрузить ещё", color = p.accent)
                     }
-                    state.loading || state.loadingMoreChats -> Text(labels.loading, color = p.muted, fontSize = 12.sp)
+                    state.loading || state.loadingMoreChats || (guardPaging && state.canLoadMoreChats) ->
+                        Text(labels.loading, color = p.muted, fontSize = 12.sp)
                     else -> Text(labels.noChats, color = p.muted, fontSize = 12.sp)
                 }
             }
@@ -520,8 +537,11 @@ private fun ChatList(
             if (compact && state.chats.isEmpty()) item(key = "compact-list-empty") {
                 Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                     when {
-                        state.chatsPaginationError -> TextButton(onClick = loadMore) { Text("Повторить", color = p.accent) }
-                        state.loading || state.loadingMoreChats -> Text(labels.loading, color = p.muted, fontSize = 12.sp)
+                        state.chatsPaginationError || stalled -> TextButton(onClick = ::requestMore) {
+                            Text(if (state.chatsPaginationError) "Повторить" else "Загрузить ещё", color = p.accent)
+                        }
+                        state.loading || state.loadingMoreChats || (guardPaging && state.canLoadMoreChats) ->
+                            Text(labels.loading, color = p.muted, fontSize = 12.sp)
                         else -> Text(labels.noChats, color = p.muted, fontSize = 12.sp)
                     }
                 }
@@ -654,14 +674,14 @@ private fun ChatList(
                     }
                 }
             }
-            if (state.chats.isNotEmpty() && (state.loadingMoreChats || state.chatsPaginationError)) {
+            if (state.chats.isNotEmpty() && (state.loadingMoreChats || state.chatsPaginationError || stalled)) {
                 item(key = "chats-pagination") {
                     Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
                         if (state.loadingMoreChats) {
                             Text(labels.loading, color = p.muted, fontSize = 11.sp)
                         } else {
-                            TextButton(onClick = loadMore) {
-                                Text("Повторить", color = p.accent)
+                            TextButton(onClick = ::requestMore) {
+                                Text(if (state.chatsPaginationError) "Повторить" else "Загрузить ещё", color = p.accent)
                             }
                         }
                     }
@@ -908,6 +928,7 @@ private fun WorkspaceThreadHeader(
                     color = p.text,
                     fontSize = if (back) 17.sp else 14.sp,
                     lineHeight = if (back) 21.sp else 17.sp,
+                    style = workspaceChatTextStyle(back),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = if (tightHeader) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
@@ -927,6 +948,7 @@ private fun WorkspaceThreadHeader(
                         color = p.muted,
                         fontSize = if (back) 13.sp else 12.sp,
                         lineHeight = if (back) 16.sp else 14.sp,
+                        style = workspaceChatTextStyle(back),
                         maxLines = if (tightHeader) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1109,6 +1131,7 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                     color = p.text,
                     fontSize = if (compactBubbleMaxWidth != null) 16.sp else 14.sp,
                     lineHeight = if (compactBubbleMaxWidth != null) 22.sp else 19.sp,
+                    style = workspaceChatTextStyle(compact),
                 )
             }
         }
@@ -1208,15 +1231,20 @@ private fun MessageComposer(
                                 send(); true
                             } else false
                         },
-                    textStyle = TextStyle(color = p.text, fontSize = if (compact) 16.sp else 14.sp,
-                        lineHeight = if (compact) 24.sp else 19.sp),
+                    textStyle = if (compact) {
+                        // Original FormattingTextField uses a fresh 16/24sp editor
+                        // style, not the Material body tracking of the placeholder.
+                        TextStyle(color = p.text, fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal,
+                            fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.sp)
+                    } else TextStyle(color = p.text, fontSize = 14.sp, lineHeight = 19.sp),
                     cursorBrush = SolidColor(p.accent),
                     maxLines = 5,
                     decorationBox = { innerTextField ->
                         Box(Modifier.fillMaxWidth().padding(vertical = if (compact) 12.dp else 6.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
                                 Text(labels.message, color = p.muted, fontSize = if (compact) 16.sp else 14.sp,
-                                    lineHeight = if (compact) 24.sp else 19.sp, maxLines = 1)
+                                    lineHeight = if (compact) 24.sp else 19.sp, maxLines = 1,
+                                    style = workspaceChatTextStyle(compact))
                             }
                             innerTextField()
                         }

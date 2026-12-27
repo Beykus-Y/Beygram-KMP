@@ -76,6 +76,8 @@ data class ChatWorkspaceState(
     val selectedChat: UiChat? = null,
     /** True only when the loaded history has a proven native beginning, not merely a disabled paging button. */
     val historyStartKnown: Boolean = false,
+    /** Opaque current Main/custom list and verified-owner scope for automatic page deduplication. */
+    val chatListPagingKey: Any? = null,
 )
 
 data class ChatWorkspaceActions(
