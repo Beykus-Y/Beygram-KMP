@@ -28,7 +28,6 @@ import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -55,12 +54,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.music.Lookup
 import com.beykus.beygram.kmp.music.MusicTransport
-import com.beykus.beygram.kmp.music.SoundCloudClient
 import com.beykus.beygram.kmp.music.SoundCloudPlaylist
 import com.beykus.beygram.kmp.music.SoundCloudTrack
 import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.ui.workspaceGeometry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -68,9 +68,22 @@ import kotlinx.coroutines.withTimeout
 private fun Lookup<*>.soundCloudDescription(): String = when (this) {
     Lookup.Missing -> "Ничего не найдено."
     Lookup.Unauthorized -> "SoundCloud отклонил анонимный доступ. Попробуйте ещё раз."
-    is Lookup.Retry -> "SoundCloud временно недоступен. Попробуйте позже."
+    is Lookup.Retry -> when (status) {
+        429 -> "SoundCloud ограничил частоту запросов. Попробуйте позже."
+        404 -> "Выбранный аудиопоток SoundCloud недоступен. Попробуйте позже."
+        else -> "SoundCloud временно недоступен. Попробуйте позже."
+    }
     is Lookup.Invalid -> "SoundCloud вернул неподдерживаемый ответ."
     is Lookup.Found -> ""
+}
+
+/** Fixed, secret-free user-facing classification from the actual playback resolver. */
+internal class SoundCloudResolveFailure(val userMessage: String) : Exception("SoundCloud resolution failed")
+
+private fun Lookup<*>.soundCloudPlaybackDescription(): String = when (this) {
+    Lookup.Missing -> "У трека нет доступного полного потока (SNIP/BLOCK)."
+    is Lookup.Invalid -> "Не удалось получить ссылку на поток."
+    else -> soundCloudDescription()
 }
 
 /**
@@ -132,17 +145,13 @@ private fun soundCloudDuration(ms: Long?): String {
 @Composable
 internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTransport? = null) {
     val runtimeTransport = LocalMusicRuntime.current?.transport
-    val ownedTransport = remember(transportOverride, runtimeTransport) {
-        if (transportOverride == null && runtimeTransport == null) newMusicHttpEngine()?.let(::MusicTransport) else null
-    }
-    val transport = transportOverride ?: runtimeTransport ?: ownedTransport
-    DisposableEffect(ownedTransport) { onDispose { ownedTransport?.close() } }
+    val transport = transportOverride ?: runtimeTransport ?: session.soundCloudFallbackTransport()
     if (transport == null) {
         Text("SoundCloud недоступен на этой платформе: нет HTTP-движка.")
         return
     }
     val p = workspaceColors()
-    val client = remember(transport) { SoundCloudClient(transport) }
+    val client = remember(session,transport) { session.soundCloudClient(transport) }
     val scope = rememberCoroutineScope()
 
     var query by remember { mutableStateOf("") }
@@ -157,7 +166,10 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
 
     suspend fun resolveQueuedStream(id: String): com.beykus.beygram.kmp.music.PlaybackStream? {
         val result = withTimeout(30_000) { client.resolveStream(id) }
-        return (result as? Lookup.Found)?.value
+        return when (result) {
+            is Lookup.Found -> result.value
+            else -> throw SoundCloudResolveFailure(result.soundCloudPlaybackDescription())
+        }
     }
 
     fun nextCandidate(track: SoundCloudTrack): QueueTrack? = track.takeIf { it.playable }?.let {
@@ -184,7 +196,7 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
         note = ""
         scope.launch {
             try {
-                val result = withTimeout(30_000) { client.resolveStream(track.id) }
+                val result = withContext(Dispatchers.IO) { withTimeout(30_000) { client.resolveStream(track.id) } }
                 when (result) {
                     is Lookup.Found -> {
                         val stream = result.value
@@ -193,10 +205,7 @@ internal fun SoundCloudPanel(session: MusicSession, transportOverride: MusicTran
                         val queue = buildSoundCloudQueue(source, track.id, start, stream, ::resolveQueuedStream)
                         session.playQueue(queue, start)
                     }
-                    Lookup.Missing -> note = "У трека нет доступного полного потока (SNIP/BLOCK)."
-                    Lookup.Unauthorized -> note = "SoundCloud отклонил анонимный доступ. Попробуйте ещё раз."
-                    is Lookup.Retry -> note = "SoundCloud временно недоступен. Попробуйте позже."
-                    is Lookup.Invalid -> note = "Не удалось получить ссылку на поток."
+                    else -> note = result.soundCloudPlaybackDescription()
                 }
             } catch (_: TimeoutCancellationException) {
                 note = "SoundCloud не ответил вовремя. Попробуйте ещё раз."

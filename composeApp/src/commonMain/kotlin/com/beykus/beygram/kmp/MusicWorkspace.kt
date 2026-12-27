@@ -54,7 +54,8 @@ internal data class QueueTrack(
     val telegramMusic: TelegramMusicTrack? = null,
 ) {
     suspend fun resolveMedia(forceFresh: Boolean = false): MusicMedia? =
-        if (forceFresh) (resolve?.invoke() ?: media) else (media ?: resolve?.invoke())
+        if (forceFresh && catalogProvider == Provider.SOUNDCLOUD) resolve?.invoke()
+        else if (forceFresh) (resolve?.invoke() ?: media) else (media ?: resolve?.invoke())
 }
 
 /** Captured by an actionable menu; an old owner/source/order can never edit a replacement queue. */
@@ -138,6 +139,20 @@ internal class MusicSession(
 
     // Owned by the persistent player, not a catalog panel. The runtime transport
     // lives equally long; the per-device token store is retained across remounts.
+    // SoundCloud playback resolver and its rate-limit gate survive catalog
+    // panel remounts; queued callbacks retain the same owner/transport.
+    private var soundCloudOwner: Pair<MusicTransport,SoundCloudClient>? = null
+    private val standaloneSoundCloudTransport by lazy {
+        newMusicHttpEngine()?.let(::MusicTransport)?.also { transport ->
+            scope.coroutineContext[Job]?.invokeOnCompletion { transport.close() }
+        }
+    }
+    fun soundCloudFallbackTransport(): MusicTransport? = standaloneSoundCloudTransport
+    fun soundCloudClient(transport: MusicTransport): SoundCloudClient {
+        soundCloudOwner?.let { if (it.first === transport) return it.second }
+        return SoundCloudClient(transport).also { soundCloudOwner = transport to it }
+    }
+
     private var yandexOwner: YandexMusicController? = null
     private val standaloneYandexTransport by lazy {
         newMusicHttpEngine()?.let(::MusicTransport)?.also { transport ->
@@ -345,6 +360,11 @@ internal class MusicSession(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: SoundCloudResolveFailure) {
+                if (generation == active) {
+                    output.clear()
+                    error = e.userMessage
+                }
             } catch (_: Exception) {
                 if (generation == active) {
                     output.clear()

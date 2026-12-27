@@ -3,6 +3,12 @@ package com.beykus.beygram.kmp.music
 import io.ktor.http.HttpMethod
 import io.ktor.http.Url
 import io.ktor.http.URLProtocol
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Instant
+import kotlin.time.TimeSource
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -18,6 +24,58 @@ private const val SOUNDCLOUD_CLIENT_ID_TTL_MS = 12L * 60 * 60 * 1000
 private const val SOUNDCLOUD_CLIENT_ID_RETRY_MS = 30_000L
 private const val SOUNDCLOUD_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 private const val SOUNDCLOUD_MAX_IDS = 50
+private const val SOUNDCLOUD_RESOLVE_DEADLINE_MS = 18_000L
+private const val SOUNDCLOUD_RETRY_DELAY_MS = 350L
+private const val SOUNDCLOUD_MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1_000L
+
+private fun soundCloudMonotonicClock(): () -> Long {
+    val origin = TimeSource.Monotonic.markNow()
+    return { origin.elapsedNow().inWholeMilliseconds }
+}
+
+/** Process playback-only rate gate, as in Android stable. Anonymous catalog
+ * browsing and the other music providers never consult it. */
+internal class SoundCloudPlaybackRateLimit(private val now: () -> Long) {
+    private val deadline = MutableStateFlow(0L)
+
+    fun remainingMs(): Long {
+        val time = now().coerceAtLeast(0L)
+        val until = deadline.value
+        return if (until > time) until-time else 0L
+    }
+
+    fun record(wait: Long) {
+        val time = now().coerceAtLeast(0L)
+        val until = if (time > Long.MAX_VALUE-wait) Long.MAX_VALUE else time+wait
+        deadline.update { maxOf(it,until) }
+    }
+}
+
+private val appSoundCloudPlaybackRateLimit = SoundCloudPlaybackRateLimit(soundCloudMonotonicClock())
+
+
+/** RFC 9110 delta-seconds or IMF-fixdate. Never retain/log the raw header. */
+internal fun soundCloudRetryAfterMs(header: String?, wallMs: Long): Long? {
+    val value = header?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 } ?: return null
+    if (value.all { it in '0'..'9' }) {
+        var seconds = 0L
+        val max = SOUNDCLOUD_MAX_RETRY_AFTER_MS/1_000L
+        for (c in value) seconds = (seconds*10+(c-'0')).coerceAtMost(max)
+        return seconds*1_000L
+    }
+    val parts = Regex("[A-Za-z]{3}, ([0-9]{1,2}) ([A-Za-z]{3}) ([0-9]{4}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) GMT")
+        .matchEntire(value)?.groupValues ?: return null
+    val month = listOf("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec").indexOf(parts[2])+1
+    if (month == 0) return null
+    val target = try {
+        Instant.parse("${parts[3]}-${month.toString().padStart(2,'0')}-${parts[1].padStart(2,'0')}T${parts[4]}Z").toEpochMilliseconds()
+    } catch (_: IllegalArgumentException) { return null }
+    return when {
+        target <= wallMs -> 0L
+        wallMs < 0 && target > Long.MAX_VALUE+wallMs -> SOUNDCLOUD_MAX_RETRY_AFTER_MS
+        else -> (target-wallMs).coerceAtMost(SOUNDCLOUD_MAX_RETRY_AFTER_MS)
+    }
+}
 
 private val SOUNDCLOUD_API_HEADERS = mapOf(
     "User-Agent" to SOUNDCLOUD_UA,
@@ -101,10 +159,28 @@ sealed interface SoundCloudResolved {
  *
  * Secret-free diagnostics: [clientId] and signed media URLs are never printed.
  */
-class SoundCloudClient(
+class SoundCloudClient internal constructor(
     private val net: MusicTransport,
-    private val now: () -> Long = { platformTimeMillis() },
+    private val now: () -> Long,
+    private val playbackRateLimit: SoundCloudPlaybackRateLimit,
 ) {
+    constructor(net: MusicTransport, now: () -> Long = { platformTimeMillis() }) :
+        this(net,now,appSoundCloudPlaybackRateLimit)
+
+    internal constructor(net: MusicTransport, now: () -> Long, playbackNow: () -> Long) :
+        this(net,now,SoundCloudPlaybackRateLimit(playbackNow))
+
+    private fun playbackCooldown(): Lookup.Retry? {
+        val left = playbackRateLimit.remainingMs()
+        return if (left > 0) Lookup.Retry(429,(left/1_000L + if (left%1_000L!=0L) 1 else 0).toString())
+            else null
+    }
+
+    private fun playbackRateLimited(header: String?): Lookup.Retry {
+        val wait = (soundCloudRetryAfterMs(header,now()) ?: 2_000L).coerceIn(1_000L,SOUNDCLOUD_MAX_RETRY_AFTER_MS)
+        playbackRateLimit.record(wait)
+        return playbackCooldown() ?: Lookup.Retry(429)
+    }
     private val clientIdMutex = Mutex()
     private var cachedClientId: String? = null
     private var cachedAtMs: Long = 0L
@@ -113,7 +189,7 @@ class SoundCloudClient(
     /** Returns the cached public web client_id, fetching it from soundcloud.com when needed. */
     suspend fun clientId(): String? = ensureClientId(forceRefresh = false)
 
-    private suspend fun ensureClientId(forceRefresh: Boolean): String? = clientIdMutex.withLock {
+    private suspend fun ensureClientId(forceRefresh: Boolean, playback: Boolean = false): String? = clientIdMutex.withLock {
         val time = now()
         val cached = cachedClientId
         val freshCache = cached != null && time - cachedAtMs in 0 until SOUNDCLOUD_CLIENT_ID_TTL_MS
@@ -124,7 +200,7 @@ class SoundCloudClient(
             return if (cached != null) cached else null
         }
         lastFetchAttemptMs = time
-        val fetched = fetchClientId()
+        val fetched = fetchClientId(playback)
         if (fetched != null) {
             cachedClientId = fetched
             cachedAtMs = time
@@ -133,7 +209,7 @@ class SoundCloudClient(
         cached
     }
 
-    private suspend fun fetchClientId(): String? {
+    private suspend fun fetchClientId(playback: Boolean): String? {
         // Some networks reset TLS on the bare SNI; the Host-header workaround from the reverse notes
         // is tried after the direct request.
         val attempts = listOf(
@@ -142,6 +218,7 @@ class SoundCloudClient(
             "https://m.soundcloud.com/" to SOUNDCLOUD_HOME_HEADERS + ("Host" to "soundcloud.com"),
         )
         for ((url, headers) in attempts) {
+            if (playback && playbackCooldown()!=null) return null
             val outcome = net.request(
                 method = HttpMethod.Get,
                 url = url,
@@ -149,6 +226,10 @@ class SoundCloudClient(
                 headers = headers,
                 maxBytes = 2 * 1024 * 1024,
             )
+            if (playback && outcome is MusicHttpOutcome.Response && outcome.status == 429) {
+                playbackRateLimited(outcome.retryAfter)
+                return null
+            }
             if (outcome is MusicHttpOutcome.Response && !outcome.truncated && outcome.status in 200..299) {
                 parseSoundCloudClientId(outcome.body)?.let { return it }
             }
@@ -294,7 +375,21 @@ class SoundCloudClient(
 
     suspend fun resolveStream(trackId: String): Lookup<PlaybackStream> {
         val numeric = numericTrackId(trackId) ?: return Lookup.Invalid(null)
-        val response = apiRead("/tracks/$numeric", emptyMap())
+        return withTimeoutOrNull(SOUNDCLOUD_RESOLVE_DEADLINE_MS) {
+            playbackCooldown()?.let { return@withTimeoutOrNull it }
+            val first = resolveStreamOnce(numeric)
+            // Stable Android retries a network/server failure once, never a
+            // blocked track, missing rendition, auth failure or rate limit.
+            if (first is Lookup.Retry && (first.status == null || first.status == 408 ||
+                    first.status == 425 || first.status?.let { it in 500..599 } == true)) {
+                delay(SOUNDCLOUD_RETRY_DELAY_MS)
+                playbackCooldown() ?: resolveStreamOnce(numeric)
+            } else first
+        } ?: Lookup.Retry(null)
+    }
+
+    private suspend fun resolveStreamOnce(numeric: String): Lookup<PlaybackStream> {
+        val response = apiRead("/tracks/$numeric", emptyMap(), playback = true)
         val json = when (response) {
             is Lookup.Found -> response.value
             is Lookup.Missing -> return response
@@ -339,10 +434,12 @@ class SoundCloudClient(
         if (!previewOnly && chosen.snipped) return Lookup.Missing
         val auth = root.textOrNull("track_authorization")
         val transcodingParams = if (auth != null) mapOf("track_authorization" to auth) else emptyMap()
-        val resolved = apiRead(chosen.url, transcodingParams)
+        val resolved = apiRead(chosen.url, transcodingParams, playback = true)
         val resolvedJson = when (resolved) {
             is Lookup.Found -> resolved.value
-            is Lookup.Missing -> return resolved
+            // Metadata proved the track exists; a missing selected rendition
+            // is not a track-level absence and is not auto-retried.
+            is Lookup.Missing -> return Lookup.Retry(404)
             is Lookup.Unauthorized -> return resolved
             is Lookup.Retry -> return resolved
             is Lookup.Invalid -> return resolved
@@ -431,15 +528,28 @@ class SoundCloudClient(
         pathOrUrl: String,
         params: Map<String, String>,
         refreshOnMissing: Boolean = false,
+        playback: Boolean = false,
     ): Lookup<JsonElement> {
         val url = if (pathOrUrl.startsWith("https://")) pathOrUrl else "$SOUNDCLOUD_API_BASE$pathOrUrl"
-        val cid = ensureClientId(forceRefresh = false) ?: return Lookup.Retry(null)
-        suspend fun attempt(clientId: String): Lookup<JsonElement> =
-            net.read(url, params + ("client_id" to clientId), token = null, headers = SOUNDCLOUD_API_HEADERS)
+        if (playback) playbackCooldown()?.let { return it }
+        val cid = ensureClientId(forceRefresh = false,playback=playback)
+            ?: return (if (playback) playbackCooldown() else null) ?: Lookup.Retry(null)
+        suspend fun attempt(clientId: String): Lookup<JsonElement> {
+            if (playback) playbackCooldown()?.let { return it }
+            val result = net.read(url, params + ("client_id" to clientId), token = null, headers = SOUNDCLOUD_API_HEADERS)
+            return when {
+                playback && result is Lookup.Retry && result.status == 429 -> playbackRateLimited(result.retryAfter)
+                playback && result is Lookup.Invalid && result.status == 410 -> Lookup.Missing
+                playback && result is Lookup.Invalid && result.status == 425 -> Lookup.Retry(425)
+                else -> result
+            }
+        }
         val first = attempt(cid)
         val refresh = first is Lookup.Unauthorized || (refreshOnMissing && first is Lookup.Missing)
         if (!refresh) return first
-        val fresh = ensureClientId(forceRefresh = true) ?: return first
+        val fresh = ensureClientId(forceRefresh = true,playback=playback)
+            ?: return (if (playback) playbackCooldown() else null) ?: first
+        if (playback) playbackCooldown()?.let { return it }
         if (fresh == cid) return first
         return attempt(fresh)
     }
