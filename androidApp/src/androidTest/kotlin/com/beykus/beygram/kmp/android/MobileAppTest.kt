@@ -41,7 +41,9 @@ class MobileAppTest {
             .assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> check(action(layouts)) }
         assertTrue("Expected laid-out text for $tag", layouts.isNotEmpty())
-        assertTrue("Compact fixture title/status must fit: $tag", layouts.none { it.hasVisualOverflow })
+        assertTrue("Compact fixture title/status must fit: $tag " +
+            layouts.joinToString { "size=${it.size}, constraints=${it.layoutInput.constraints}, lines=${it.lineCount}, widthOverflow=${it.didOverflowWidth}, heightOverflow=${it.didOverflowHeight}" },
+            layouts.none { it.hasVisualOverflow })
     }
 
     @Test fun musicPlaysThroughAndroidDecoderAndPausesFromChat(): Unit = with(compose) {
@@ -143,6 +145,8 @@ class MobileAppTest {
         val rootWidth = onRoot(useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
         val timelineWidth = onNodeWithTag("chatTimeline", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
         assertTrue("Compact chat must use at least 90% of the Android viewport: $timelineWidth/$rootWidth", timelineWidth >= rootWidth * 0.90f)
+        // Capture the real failed layout too, before any width assertion.
+        saveCompactProof("compact-chat-thread.png")
         assertHeaderTextFits("chatHeaderTitle")
         assertHeaderTextFits("chatHeaderStatus")
         val message = onNodeWithText("Gateway history fixture", useUnmergedTree = true)
@@ -151,7 +155,6 @@ class MobileAppTest {
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("A short conversation starts by the composer, not the top of the canvas",
             composer.top - message.bottom in 0f..64f)
-        saveCompactProof("compact-chat-thread.png")
         onNodeWithTag("chatHeaderOverflow").performClick()
         // The offline fixture has no native call/profile gateway: these actions
         // are visibly unavailable, not pretend successes.

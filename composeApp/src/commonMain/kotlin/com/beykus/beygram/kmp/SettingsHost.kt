@@ -16,6 +16,7 @@ import com.beykus.beygram.kmp.ghost.GhostModeConfig
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ghost.GhostPreset
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
+import com.beykus.beygram.kmp.notifications.TriggerWordsSettings
 import com.beykus.beygram.kmp.proxy.ProxyWorkspaceHost
 import com.beykus.beygram.kmp.sessions.ActiveSessionsWorkspaceScreen
 import com.beykus.beygram.kmp.storage.StorageSettingsWorkspaceScreen
@@ -91,6 +92,7 @@ internal fun WorkspaceSettingsDialog(
                     }
                     null -> SettingsMainContent(
                         ghost = gateway.ghost,
+                        triggerGateway = tdGateway,
                         hasStorageAndSessions = storageAndSessions != null,
                         hasProxy = showProxyOverride ?: (tdGateway != null),
                         notificationPreferences = notificationPreferences,
@@ -132,6 +134,7 @@ private fun SettingsSection(
 @Composable
 private fun SettingsMainContent(
     ghost: GhostModeController?,
+    triggerGateway: TdGateway?,
     hasStorageAndSessions: Boolean,
     hasProxy: Boolean,
     notificationPreferences: NotificationPreferences,
@@ -198,6 +201,7 @@ private fun SettingsMainContent(
                     checked = notificationPreferences.background,
                     onCheckedChange = { onNotificationPreferencesChange(notificationPreferences.copy(background = it)) },
                 )
+                triggerGateway?.let { TriggerWordsSettings(it) }
             }
 
             if (geometry.dividers) HorizontalDivider(color = p.line)

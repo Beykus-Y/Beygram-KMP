@@ -155,6 +155,12 @@ class ChatWorkspaceTest {
             assertTrue(layouts.isNotEmpty())
             assertTrue(layouts.none { it.hasVisualOverflow }, "Short fixture title/status must fit: $tag")
         }
+        for (node in listOf(onNodeWithTag("chatBackButton", useUnmergedTree = true),
+            onNodeWithTag("chatHeaderOverflow", useUnmergedTree = true),
+            onNodeWithContentDescription("Поиск по сообщениям", useUnmergedTree = true))) {
+            val bounds = node.fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.width >= 48f && bounds.height >= 48f, "Compact header tap target must stay 48dp: $bounds")
+        }
         writeFrame("phone-320x640-compact-chat", onRoot().captureToImage())
         onNodeWithContentDescription("Поиск по сообщениям").performClick()
         runOnIdle { assertEquals(chat.id,searched) }

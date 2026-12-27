@@ -12,14 +12,22 @@ trap 'rm -f "$test_log"' EXIT
 
 test -f "$test_apk"
 adb install -t "$test_apk"
-adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+# Capture the actual compact frames before failing the test result checks;
+# a failed title/layout assertion should leave evidence, not a fake success.
+instrument_exit=0
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log" || instrument_exit=$?
+mkdir -p build/chat-media-proof
+for frame in compact-chat-list compact-chat-thread; do
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"; then
+        rm -f "build/chat-media-proof/$frame.png"
+    fi
+done
+test "$instrument_exit" -eq 0
 grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
 grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
-mkdir -p build/chat-media-proof
 for frame in compact-chat-list compact-chat-thread; do
-    adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
     test -s "build/chat-media-proof/$frame.png"
 done
 

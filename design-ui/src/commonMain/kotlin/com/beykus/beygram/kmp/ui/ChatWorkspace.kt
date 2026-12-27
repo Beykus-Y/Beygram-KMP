@@ -30,6 +30,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -106,6 +107,10 @@ fun ChatWorkspace(
         val split = isTwoPane(maxWidth.value)
         val p = if (split) desktopPalette else compactChatPalette(desktopPalette)
         val bubbleMaxWidth = (maxWidth.value * 0.7f).coerceIn(292f, 480f).dp
+        // The original uses a 32dp avatar in its compressed header. At a phone
+        // width or enlarged font, prioritize title/status without shrinking the
+        // 48dp action targets or the 17/13sp typography.
+        val tightHeader = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.3f
         CompositionLocalProvider(workspacePalette provides p) {
         if (split && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize().background(p.feed))
@@ -253,6 +258,7 @@ fun ChatWorkspace(
                                 hooks = hooks,
                                 back = true,
                                 compactBubbleMaxWidth = bubbleMaxWidth,
+                                tightHeader = tightHeader,
                                 actionAllowed = { !compactProfileNow },
                                 drafts = drafts,
                                 pending = pending,
@@ -349,6 +355,7 @@ private fun ChatThreadSlot(
     chatTopPlayer: (@Composable () -> Unit)?,
     modifier: Modifier,
     compactBubbleMaxWidth: Dp? = null,
+    tightHeader: Boolean = false,
     actionAllowed: () -> Boolean = { true },
 ) {
     val scope = rememberCoroutineScope()
@@ -384,6 +391,7 @@ private fun ChatThreadSlot(
         labels = labels,
         back = back,
         compactBubbleMaxWidth = compactBubbleMaxWidth,
+        tightHeader = tightHeader,
         draft = draft,
         enabled = enabled,
         failed = failed[id] == true,
@@ -648,6 +656,7 @@ private fun ThreadPane(
     labels: ChatLabels,
     back: Boolean,
     compactBubbleMaxWidth: Dp?,
+    tightHeader: Boolean,
     draft: String,
     enabled: Boolean,
     failed: Boolean,
@@ -676,7 +685,7 @@ private fun ThreadPane(
         // 52dp chat header: avatar/title/status + Search/Call/Profile icons.
         Row(
             Modifier.fillMaxWidth().then(if (back) Modifier.heightIn(min = 56.dp) else Modifier.height(DesktopMetrics.chatHeaderHeight))
-                .background(p.panel).padding(horizontal = if (back) 4.dp else 6.dp)
+                .background(p.panel).padding(horizontal = if (tightHeader) 0.dp else if (back) 4.dp else 6.dp)
                 .testTag("chatHeader"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -713,12 +722,12 @@ private fun ThreadPane(
                                 .pointerHoverIcon(PointerIcon.Hand)
                         } else Modifier
                     )
-                    .padding(horizontal = if (back) 2.dp else 6.dp, vertical = 3.dp),
+                    .padding(horizontal = if (tightHeader) 0.dp else if (back) 2.dp else 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (chat != null) {
-                    WorkspaceAvatar(chat.title, chat.avatar, if (back) 40.dp else 36.dp)
-                    Spacer(Modifier.width(if (back) 8.dp else 9.dp))
+                    WorkspaceAvatar(chat.title, chat.avatar, if (tightHeader) 32.dp else if (back) 40.dp else 36.dp)
+                    Spacer(Modifier.width(if (tightHeader) 6.dp else if (back) 8.dp else 9.dp))
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -728,7 +737,7 @@ private fun ThreadPane(
                         fontSize = if (back) 17.sp else 14.sp,
                         lineHeight = if (back) 21.sp else 17.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = if (tightHeader) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     val online = chat?.isOnline == true || chat?.statusText.equals("online", ignoreCase = true)
@@ -746,7 +755,7 @@ private fun ThreadPane(
                             color = p.muted,
                             fontSize = if (back) 13.sp else 12.sp,
                             lineHeight = if (back) 16.sp else 14.sp,
-                            maxLines = 1,
+                            maxLines = if (tightHeader) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

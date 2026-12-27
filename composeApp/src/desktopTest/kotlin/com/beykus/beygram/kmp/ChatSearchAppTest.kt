@@ -1,7 +1,6 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
@@ -16,11 +15,34 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ChatSearchAppTest {
+    @Test fun retainedProfileBusinessActionRejectsClosedWrongAndReopenedRoute() {
+        var currentChatId: Long? = -42L
+        var token = Any()
+        var dispatches = 0
+        fun capture(id: Long) = guardedProfileAction(id, token, { currentChatId }, { token }) { dispatches++ }
+
+        val old = capture(-42L)
+        currentChatId = null
+        old()
+        currentChatId = -42L
+        token = Any() // same ID, new route instance
+        old()
+        val fresh = capture(-42L)
+        currentChatId = -43L
+        fresh()
+        assertEquals(0, dispatches)
+        currentChatId = -42L
+        fresh()
+        assertEquals(1, dispatches)
+        token = Any()
+        fresh()
+        assertEquals(1, dispatches)
+    }
+
     @Test fun compactProfileUsesVerifiedChatSearchAndUnavailableMediaDoesNotNavigate() = runDesktopComposeUiTest(390, 844) {
         val native = EngineTdFixture(autoReadyOnStart = true).apply {
             chatIds += 42L
@@ -55,8 +77,7 @@ class ChatSearchAppTest {
                 onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
             }
             openProfile()
-            val oldSearch = assertNotNull(onNodeWithContentDescription("Поиск")
-                .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            onNodeWithContentDescription("Поиск").assertIsEnabled()
 
             onNodeWithTag("profileMediaTab-Media").performScrollTo().performClick()
             waitUntil(timeoutMillis = 8_000) { exists("profileMediaTile-7") }
@@ -73,11 +94,10 @@ class ChatSearchAppTest {
             onNodeWithTag("chatSearchLatest").assertDoesNotExist()
             onNodeWithContentDescription("Закрыть профиль").performClick()
 
-            // The identical chat can open a fresh profile: its old retained
-            // action must not close the new instance or launch a hidden search.
+            // Reopen the identical chat as a fresh profile. Detached Compose
+            // semantics node callbacks are not valid input events; the exact
+            // retained business action is exercised by the regression below.
             openProfile()
-            runOnIdle { oldSearch() }
-            waitForIdle()
             onNodeWithTag("workspaceCompactProfile").assertIsDisplayed()
             onNodeWithTag("chatSearchQuery").assertDoesNotExist()
 

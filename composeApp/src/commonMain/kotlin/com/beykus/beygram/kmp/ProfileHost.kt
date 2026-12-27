@@ -23,6 +23,25 @@ import com.beykus.beygram.kmp.ui.workspaceColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+/** Profile actions belong to a specific opened route, not merely a chat id.
+ * Each open gets a new identity token even when the same chat is reopened. */
+internal fun profileRouteMatches(
+    expectedChatId: Long,
+    expectedToken: Any,
+    currentChatId: Long?,
+    currentToken: Any,
+): Boolean = expectedChatId == currentChatId && expectedToken === currentToken
+
+internal fun guardedProfileAction(
+    expectedChatId: Long,
+    expectedToken: Any,
+    currentChatId: () -> Long?,
+    currentToken: () -> Any,
+    action: () -> Unit,
+): () -> Unit = {
+    if (profileRouteMatches(expectedChatId, expectedToken, currentChatId(), currentToken())) action()
+}
+
 @Composable
 internal fun ProfileWorkspaceScreen(
     gateway: ProfileGateway,

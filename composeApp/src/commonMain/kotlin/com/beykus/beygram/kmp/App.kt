@@ -628,7 +628,7 @@ private fun TelegramSurface(
 
             val profileEpoch = gateway.authEpoch?.value
             val profileSearchProbe = searchOwnerRevision
-            fun profileRouteCurrent(id: Long): Boolean = profileChatId == id && profileRouteToken === openProfileToken
+            fun profileRouteCurrent(id: Long): Boolean = profileRouteMatches(id, openProfileToken, profileChatId, profileRouteToken)
             fun canSearchCompactChat(id: Long): Boolean = chatSearchGateway != null && id != 0L &&
                 selected?.id == id && visibleTimeline === timeline && !compactVoiceBusy &&
                 gateway.authEpoch?.value == profileEpoch &&
@@ -756,12 +756,12 @@ private fun TelegramSurface(
                         ProfileWorkspaceScreen(
                             gateway = profiles,
                             chatId = openProfileId,
-                            onBack = { if (profileRouteCurrent(openProfileId)) profileChatId = null },
+                            onBack = guardedProfileAction(openProfileId, openProfileToken, { profileChatId }, { profileRouteToken }) { profileChatId = null },
                             // The compact list is not placed with a selected chat.
                             // Use the same scoped route as its header, only from this
                             // exact still-current profile/verified account.
-                            onOpenSearch = if (if (compactLayout) canSearchFromCompactProfile(openProfileId) else searchGateway != null) ({
-                                if (profileRouteCurrent(openProfileId)) {
+                            onOpenSearch = if (if (compactLayout) canSearchFromCompactProfile(openProfileId) else searchGateway != null)
+                                guardedProfileAction(openProfileId, openProfileToken, { profileChatId }, { profileRouteToken }) {
                                     if (compactLayout) {
                                         if (canSearchFromCompactProfile(openProfileId)) {
                                             profileChatId = null
@@ -771,8 +771,7 @@ private fun TelegramSurface(
                                         profileChatId = null
                                         searchOpen = true
                                     }
-                                }
-                            }) else null,
+                                } else null,
                             onOpenNotifications = onOpenSettings,
                             modifier = Modifier.fillMaxSize(),
                         )
