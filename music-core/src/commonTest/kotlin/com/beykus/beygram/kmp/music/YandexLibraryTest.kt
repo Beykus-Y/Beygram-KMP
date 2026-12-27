@@ -127,6 +127,9 @@ class YandexLibraryTest {
                 "/albums/300/with-tracks" -> json("""{"result":{"id":300,"title":"Malformed","volumes":[{}]}}""")
                 "/albums/400/with-tracks" -> respond("{}", HttpStatusCode.Unauthorized)
                 "/albums/500/with-tracks" -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                "/albums/600/with-tracks" -> json("""{"result":{"id":600,"title":"Malformed rows","volumes":[[{},null,{"id":"../x","title":"Unsafe"},{"id":7,"title":null}]]}}""")
+                "/albums/700/with-tracks" -> json("""{"result":{"id":700,"title":"Valid empty","volumes":[[]]}}""")
+                "/albums/800/with-tracks" -> json("""{"result":{"id":800,"title":"Unavailable tracks","volumes":[[{"id":7,"available":false},{}]]}}""")
                 else -> error("Unexpected synthetic request ${request.url}")
             }
         }
@@ -148,6 +151,9 @@ class YandexLibraryTest {
             assertIs<Lookup.Invalid>(api.albumDetails("300"))
             assertEquals(Lookup.Unauthorized, api.albumDetails("400"))
             assertIs<Lookup.Retry>(api.albumDetails("500"))
+            assertIs<Lookup.Invalid>(api.albumDetails("600"))
+            assertTrue(assertIs<Lookup.Found<YandexAlbumDetails>>(api.albumDetails("700")).value.tracks.isEmpty())
+            assertTrue(assertIs<Lookup.Found<YandexAlbumDetails>>(api.albumDetails("800")).value.tracks.isEmpty())
             val count = paths.size
             assertIs<Lookup.Invalid>(api.albumDetails("../100"))
             assertIs<Lookup.Invalid>(api.likedAlbums("123/other"))

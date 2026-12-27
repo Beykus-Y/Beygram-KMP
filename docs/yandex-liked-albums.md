@@ -18,6 +18,10 @@ are gated DEV in this source; they are outside this parity slice.
   count when supplied. Existing authenticated player and queue are reused; a
   catalogue read does not resolve or download audio. The current view is
   flattened in authored order (individual disc headings are not implemented).
+  Duplicate tracks are distinct queue occurrences; selection/highlighting uses
+  the explicit index and exact live queue identity, not only provider track ID.
+  Wholly malformed nonempty volumes fail explicitly; valid empty/unavailable
+  volumes remain empty and valid mixed rows retain authored order.
 - Current library authority (generation, verified viewer UID, reload
   revision), page ticket, source shelf/search membership and current panel
   scope fence callbacks. Opening another collection or Back cancels the last
@@ -30,6 +34,10 @@ are gated DEV in this source; they are outside this parity slice.
   exercises mock HTTP paths, OAuth, identity, authored volume order, invalid
   and unavailable rows; `YandexMusicPanelTest.likedAlbumsAndSearchTrackOpenExactCollectionsWithoutLatePageReplacement`
   exercises actual Compose shelf and search navigation, Back, delayed
-  cancelled result and no audio download. Run existing music-core and Compose
+  cancelled result, malformed response recovery and no audio download.
+  `albumOccurrencesUseExactIndexQueueIdentityAndRetireLateResolutionOnBackOrLogout`
+  exercises duplicate indices, exact toggle, another album with the same ID,
+  stale callbacks/late resolution using a synthetic in-memory deck (no audio
+  bytes fetched or played). Run existing music-core and Compose
   Desktop tests on CI. No live provider credentials, physical-device playback,
   official Android UI pixel parity or full catalogue claim. 

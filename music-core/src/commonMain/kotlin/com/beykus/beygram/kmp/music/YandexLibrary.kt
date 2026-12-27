@@ -361,6 +361,7 @@ internal suspend fun yandexAlbumDetails(
         val discs = result.arrayOrNull("volumes") ?: throw IllegalArgumentException("Missing album volumes")
         require(discs.size <= MAX_ALBUM_VOLUMES) { "Too many volumes" }
         var totalRows = 0
+        var validRows = 0
         val volumes = discs.map { disc ->
             val rows = disc as? JsonArray ?: throw IllegalArgumentException("Invalid volume")
             totalRows += rows.size
@@ -370,10 +371,20 @@ internal suspend fun yandexAlbumDetails(
                 // Reuse the same availability/parser policy as the existing catalog;
                 // do not introduce track ids that could name arbitrary paths.
                 val id = playlistId(row, "id") ?: return@mapNotNull null
+                val available = row.boolOrNull("available")
+                if (row.containsKey("available") && available == null) return@mapNotNull null
+                // A structurally valid unavailable stub may omit its title.
+                if (available == false) {
+                    validRows++
+                    return@mapNotNull null
+                }
+                if (row.albumText("title") == null) return@mapNotNull null
                 val track = parseYandexTrack(row)?.takeIf { it.id.id == id } ?: return@mapNotNull null
+                validRows++
                 if (track.albumId == null) track.copy(albumId = album.id) else track
             }
         }
+        require(totalRows == 0 || validRows > 0) { "Invalid album tracks" }
         val labels = result.arrayOrNull("labels").orEmpty().mapNotNull { label ->
             when (label) {
                 is JsonObject -> label.albumText("name")
