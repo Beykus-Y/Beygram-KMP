@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal fun accountNotificationTag(accountId: String, groupId: Int): String {
     require(isValidNotificationAccountId(accountId))
     return if (accountId == "legacy") "beygram_message_$groupId"
-    else "beygram_message_${accountId}_$groupId"
+    else "beygram_account_message_${accountId.length}_${accountId}_$groupId"
 }
 
 internal class AndroidNotificationRenderer(
@@ -35,7 +35,12 @@ internal class AndroidNotificationRenderer(
     }
 
     private val ownTagPrefix = if (accountId == "legacy") "beygram_message_"
-    else "beygram_message_${accountId}_"
+    else "beygram_account_message_${accountId.length}_${accountId}_"
+    private val previousTagPrefix = if (accountId == "legacy") ownTagPrefix else "beygram_message_${accountId}_"
+
+    private fun ownsTag(tag: String?): Boolean = tag != null && listOf(ownTagPrefix,previousTagPrefix).any { prefix ->
+        tag.startsWith(prefix) && tag.removePrefix(prefix).toIntOrNull()?.let { it > 0 } == true
+    }
 
     private fun tag(id: Int) = accountNotificationTag(accountId, id)
 
@@ -53,12 +58,14 @@ internal class AndroidNotificationRenderer(
         config: NotificationPreferences,
         presentation: NotificationPresentation,
         authorized: Boolean,
+        current: () -> Boolean = { true },
     ) {
         if (!state.initialized && authorized) return
         val shown = mutableSetOf<String>()
         val smallIcon = resolveSmallIcon(context)
 
         for (group in state.groups) {
+            if (!current()) { cancelAllOwned(clearReplyFailures=false); return }
             val tag = tag(group.groupId)
             val maxId = group.notices.maxOfOrNull { it.id } ?: 0
             val fresh = group.alertId > preferences.handled(group.groupId)
@@ -149,7 +156,9 @@ internal class AndroidNotificationRenderer(
 
             val notification = builder.build()
             try {
+                if (!current()) { cancelAllOwned(clearReplyFailures=false); return }
                 compat.notify(tag, 0, notification)
+                if (!current()) { manager.cancel(tag,0); cancelAllOwned(clearReplyFailures=false); return }
                 postedTags.add(tag)
                 preferences.handled(group.groupId, maxId)
             } catch (_: SecurityException) {
@@ -168,9 +177,7 @@ internal class AndroidNotificationRenderer(
             postedTags.retainAll(shown)
             manager.activeNotifications
                 .filter {
-                    it.tag?.startsWith(ownTagPrefix) == true &&
-                        (accountId != "legacy" || it.tag?.removePrefix(ownTagPrefix)?.toIntOrNull() != null) &&
-                        it.tag !in shown
+                    ownsTag(it.tag) && it.tag !in shown && it.id == 0
                 }
                 .forEach { manager.cancel(it.tag, it.id) }
             failedReplies.keys.filter { id -> state.groups.none { it.groupId == id } }.forEach { failedReplies.remove(it) }
@@ -179,14 +186,14 @@ internal class AndroidNotificationRenderer(
 
     fun cancelGroup(id: Int) {
         manager.cancel(tag(id), 0)
+        if (previousTagPrefix != ownTagPrefix) manager.cancel("$previousTagPrefix$id",0)
         failedReplies.remove(id)
     }
 
     fun cancelAllOwned(clearReplyFailures: Boolean = true) {
         manager.activeNotifications
             .filter {
-                it.tag?.startsWith(ownTagPrefix) == true &&
-                    (accountId != "legacy" || it.tag?.removePrefix(ownTagPrefix)?.toIntOrNull() != null)
+                ownsTag(it.tag) && it.id == 0
             }
             .forEach { manager.cancel(it.tag, it.id) }
         postedTags.clear()

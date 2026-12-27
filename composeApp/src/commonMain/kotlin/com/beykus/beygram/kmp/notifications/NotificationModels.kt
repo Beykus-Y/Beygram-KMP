@@ -119,6 +119,7 @@ data class NotificationOpenTarget(
     val chatId: Long,
     val topicId: Long = 0L,
     val accountId: String = "legacy",
+    val owner: NotificationOwner? = null,
 )
 
 /** Cache bytes only for a currently valid grant in this specific account generation. */
@@ -143,6 +144,11 @@ internal fun notificationWithAvatar(
     cache: Map<NotificationAvatarKey, ByteArray>,
 ): NotificationPayload = group.copy(avatarBytes = notificationAvatarKey(group, authorized, authEpoch)?.let(cache::get))
 
+/** Positive GetMe authority, not a local account label. Generation changes on every identity probe. */
+data class NotificationOwner(val userId: Long,val authEpoch: Long,val generation: Long)
+
+enum class OwnedNotificationResult { NotDispatched, Accepted, FailedOrAmbiguous }
+
 /**
  * Isolated gateway contract for TDLib notifications, presentation state, and reply/dismiss actions.
  * Implemented by [com.beykus.beygram.kmp.TdGateway].
@@ -150,6 +156,16 @@ internal fun notificationWithAvatar(
 interface NotificationsController {
     /** Temporary identity quarantine is not logout: do not discard alert history. */
     val notificationIdentityVerified: StateFlow<Boolean>? get() = null
+    val notificationOwner: StateFlow<NotificationOwner?>? get() = null
+    val notificationSessionRetired: StateFlow<Boolean>? get() = null
+    fun notificationOwnerCurrent(owner: NotificationOwner): Boolean = false
+
+    /** Scoped Android actions must dispatch against the exact verified native source.
+     * Default implementations fail closed, never fall back to unscoped methods. */
+    suspend fun dismissOwnedNotification(owner: NotificationOwner,groupId: Int,maxId: Int,current: () -> Boolean): OwnedNotificationResult =
+        OwnedNotificationResult.NotDispatched
+    suspend fun replyOwnedNotification(owner: NotificationOwner,chatId: Long,text: String,replyToMessageId: Long,topicId: Long,current: () -> Boolean): OwnedNotificationResult =
+        OwnedNotificationResult.NotDispatched
 
     val notificationsState: StateFlow<NotificationsState>
         get() = MutableStateFlow(NotificationsState())
