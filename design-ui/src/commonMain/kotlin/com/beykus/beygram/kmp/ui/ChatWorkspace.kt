@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,9 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -66,6 +74,7 @@ data class ChatLabels(
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun ChatWorkspace(
     state: ChatWorkspaceState,
@@ -74,7 +83,7 @@ fun ChatWorkspace(
     labels: ChatLabels = ChatLabels.Russian,
     hooks: ChatWorkspaceHooks = ChatWorkspaceHooks(),
 ) {
-    val p = workspacePalette.current
+    val desktopPalette = workspacePalette.current
     val geometry = workspaceGeometry()
     val drafts = remember { mutableStateMapOf<Long, String>() }
     val pending = remember { mutableStateMapOf<Long, Boolean>() }
@@ -95,15 +104,46 @@ fun ChatWorkspace(
     val hasRail = hooks.folderRailSlot != null || railTop != null || railBottom != null
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        if (geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
-        else Box(Modifier.fillMaxSize().background(p.feed))
         val split = isTwoPane(maxWidth.value)
+        val p = if (split) desktopPalette else compactChatPalette(desktopPalette)
+        val bubbleMaxWidth = (maxWidth.value * 0.7f).coerceIn(292f, 480f).dp
+        // The original uses a 32dp avatar in its compressed header. At a phone
+        // width or enlarged font, prioritize title/status without shrinking the
+        // 48dp action targets or the 17/13sp typography.
+        val fontScale = LocalDensity.current.fontScale
+        val tightHeader = maxWidth < 360.dp || fontScale >= 1.3f
+        // For genuinely narrow or accessibility-sized headers, give identity its
+        // own row instead of stealing the space needed by the three 48dp actions.
+        val stackedHeader = maxWidth < 300.dp || fontScale >= 1.6f
+        CompositionLocalProvider(workspacePalette provides p) {
+        if (split && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
+        else Box(Modifier.fillMaxSize().background(p.feed))
+        // A compact chat must never sacrifice 68dp to the wide navigation rail.
+        // Legacy hook-only list clients without a folder strip retain their rail on the list.
+        val showRail = hasRail && (split || (state.selectedChatId == null && hooks.folderRailSlot != null && hooks.folderTabsSlot == null))
+        val compactProfile = !split && hooks.rightInspectorSlot != null && !hooks.composerVoiceActive
+        val compactProfileNow by rememberUpdatedState(compactProfile)
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(compactProfile) {
+            if (compactProfile) {
+                focus.clearFocus(force = true)
+                keyboard?.hide()
+            }
+        }
         // The 3rd (inspector) column only appears when there is real room left for the chat feed.
         val showRightPanel = activeRightPanel != null && maxWidth >= 1120.dp
-        val gap = geometry.panelGap
+        // The original Android has a full-bleed canvas, not rounded desktop windows on a gradient.
+        val gap = if (split) geometry.panelGap else 0.dp
         val panelShape = RoundedCornerShape(geometry.panelRadius)
         val listWidth = if (showRightPanel) 300.dp else DesktopMetrics.chatListWidth
-        Column(Modifier.fillMaxSize().padding(if (gap > 0.dp) gap else 0.dp)) {
+        // Only the compact profile overlays the main pane. Keep the composed
+        // editor/voice state while making the covered pane unplaced.
+        val profileCover = if (compactProfile) Modifier.layout { measurable, constraints ->
+            val child = measurable.measure(constraints)
+            layout(child.width, child.height) {}
+        } else Modifier
+        Column(Modifier.fillMaxSize().padding(if (gap > 0.dp) gap else 0.dp).then(profileCover)) {
             state.errorText?.let {
                 Text(
                     it,
@@ -119,10 +159,10 @@ fun ChatWorkspace(
                 Modifier.weight(1f).fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
-                if (hasRail) {
+                if (showRail) {
                     val railContainer = if (gap > 0.dp) Modifier.width(DesktopMetrics.railWidth).fillMaxHeight().workspaceSurface(panelShape, p.rail, elevated = true)
                     else Modifier.width(DesktopMetrics.railWidth).fillMaxHeight().background(p.rail)
-                    Box(railContainer) {
+                    Box(railContainer.testTag("workspaceDesktopRail")) {
                         DesktopRail(
                             topSlot = railTop,
                             folders = hooks.folderRailSlot,
@@ -136,7 +176,7 @@ fun ChatWorkspace(
                     Column(
                         baseModifier.fillMaxHeight().then(
                             if (gap > 0.dp) Modifier.workspaceSurface(panelShape, p.panel, elevated = true)
-                            else Modifier.background(p.panel),
+                            else Modifier.background(if (split) p.panel else p.feed),
                         ),
                     ) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -149,11 +189,27 @@ fun ChatWorkspace(
                                 labels = labels,
                                 modifier = Modifier.fillMaxSize(),
                                 hooks = hooks,
-                                showFolderTabs = !hasRail,
+                                showFolderTabs = !showRail,
+                                compact = !split && !showRail,
+                                compactHeaderActions = localChrome.compactHeaderActions,
                             )
                         }
                         if (chatListBottomDock != null) {
                             chatListBottomDock.invoke()
+                        }
+                        if (!split && !showRail && (localChrome.compactListNavigation != null || localChrome.compactNavigation != null || railTop != null || railBottom != null)) {
+                            if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+                            Box(Modifier.fillMaxWidth().testTag("workspaceCompactNavigation")) {
+                                if (localChrome.compactListNavigation != null) localChrome.compactListNavigation.invoke(
+                                    hooks.compactContactsAvailable, hooks.compactContactsSelected, hooks.onCompactChats ?: {},
+                                )
+                                else if (localChrome.compactNavigation != null) localChrome.compactNavigation.invoke()
+                                else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    railTop?.invoke()
+                                    railBottom?.invoke()
+                                }
+                            }
                         }
                     }
                     if (split && gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
@@ -205,6 +261,10 @@ fun ChatWorkspace(
                                 labels = labels,
                                 hooks = hooks,
                                 back = true,
+                                compactBubbleMaxWidth = bubbleMaxWidth,
+                                tightHeader = tightHeader,
+                                stackedHeader = stackedHeader,
+                                actionAllowed = { !compactProfileNow },
                                 drafts = drafts,
                                 pending = pending,
                                 failed = failed,
@@ -219,8 +279,44 @@ fun ChatWorkspace(
                 }
             }
         }
+        if (compactProfile) {
+            Box(Modifier.fillMaxSize().padding(if (gap > 0.dp) gap else 0.dp)
+                .then(if (gap > 0.dp) Modifier.workspaceSurface(panelShape, p.panel, elevated = true) else Modifier.background(p.panel))
+                .testTag("workspaceCompactProfile")) {
+                hooks.rightInspectorSlot?.invoke()
+            }
+        }
+        }
     }
 }
+
+/** Warm role values ported from Android 0.0.9.0 Color.kt (LightTokens/DarkTokens).
+ * Desktop palettes stay intact; AMOLED is already an explicitly selected black canvas.
+ * The style's existing geometry, classic/tonal/glass control treatments remain distinct. */
+internal fun compactChatPalette(base: WorkspacePalette): WorkspacePalette {
+    if (base.feed == Color.Black) return base
+    val dark = base.feed.luminance() < 0.5f
+    val canvas = if (dark) Color(0xFF161417) else Color(0xFFFAF8F5)
+    val panel = if (dark) Color(0xFF1F1C21) else Color.White
+    val raised = if (dark) Color(0xFF2A262C) else Color(0xFFF3EFEA)
+    val line = if (dark) Color(0xFF2E2A30) else Color(0xFFECE7E0)
+    val text = if (dark) Color(0xFFF3EFEA) else Color(0xFF1E1B18)
+    val muted = if (dark) Color(0xFFA39C95) else Color(0xFF67625B)
+    val accent = if (dark) Color(0xFFA894FF) else Color(0xFF6A4FDC)
+    val selection = if (dark) Color(0xFF2D2750) else Color(0xFFEEE9FE)
+    val outgoing = if (dark) Color(0xFF2E2952) else Color(0xFFE6DEFD)
+    return base.copy(
+        background = canvas, feed = canvas, rail = canvas,
+        panel = panel, surface = panel, soft = raised, card = raised, line = line,
+        text = text, muted = muted, accent = accent, focus = accent,
+        accentInk = if (dark) Color(0xFFCFC4FF) else Color(0xFF4B33B5),
+        onAccent = if (dark) Color(0xFF16131F) else Color.White,
+        selection = selection, activeRow = selection, outgoing = outgoing,
+        incomingBubble = panel, outgoingBubble = outgoing, outgoingMuted = muted,
+        hover = raised, searchField = raised, playerBar = panel,
+    )
+}
+
 
 @Composable
 private fun DesktopRail(
@@ -263,20 +359,24 @@ private fun ChatThreadSlot(
     failed: MutableMap<Long, Boolean>,
     chatTopPlayer: (@Composable () -> Unit)?,
     modifier: Modifier,
+    compactBubbleMaxWidth: Dp? = null,
+    tightHeader: Boolean = false,
+    stackedHeader: Boolean = false,
+    actionAllowed: () -> Boolean = { true },
 ) {
     val scope = rememberCoroutineScope()
     val controlled = hooks.textDraft?.takeIf { it.chatId == id }
     val draft = if (hooks.draftManaged) controlled?.text.orEmpty() else drafts[id].orEmpty()
-    val enabled = state.sendEnabled && pending[id] != true &&
+    val enabled = actionAllowed() && state.sendEnabled && pending[id] != true &&
         (!hooks.draftManaged || controlled?.isCurrent() == true)
     fun submit() {
-        if (!canSubmit(draft, enabled) || pending[id] == true ||
+        if (!actionAllowed() || !canSubmit(draft, enabled) || pending[id] == true ||
             (hooks.draftManaged && controlled?.isCurrent() != true)) return
         pending[id] = true
         failed.remove(id)
         scope.launch {
             try {
-                if (hooks.draftManaged && controlled?.isCurrent() != true) return@launch
+                if (!actionAllowed() || (hooks.draftManaged && controlled?.isCurrent() != true)) return@launch
                 if (controlled != null) controlled.submit(controlled.revision, draft)
                 else {
                     actions.sendMessage(id, draft)
@@ -296,23 +396,26 @@ private fun ChatThreadSlot(
         state = state,
         labels = labels,
         back = back,
+        compactBubbleMaxWidth = compactBubbleMaxWidth,
+        tightHeader = tightHeader,
+        stackedHeader = stackedHeader,
         draft = draft,
         enabled = enabled,
         failed = failed[id] == true,
         hooks = hooks,
         edit = edit@{
-            if (!enabled) return@edit
+            if (!enabled || !actionAllowed()) return@edit
             if (hooks.draftManaged) {
                 if (controlled?.isCurrent() == true) controlled.edit(it)
             } else drafts[id] = it
             failed.remove(id)
         },
         goBack = actions.closeChat,
-        attach = actions.attachDocument,
+        attach = actions.attachDocument?.let { action -> { if (actionAllowed()) action() } },
         loadOlder = actions.loadOlder,
         searchChat = actions.searchInChat?.let { callback -> { callback(id) } },
         callChat = actions.callChat?.let { callback -> { callback(id) } },
-        startVoice = actions.startVoiceMessage?.let { callback -> { callback(id) } },
+        startVoice = actions.startVoiceMessage?.let { callback -> { if (actionAllowed()) callback(id) } },
         chatTopPlayer = chatTopPlayer,
         trackPlayer = state.track?.let { track -> { SlimTrackPlayer(track, actions.togglePlayback, labels) } },
         send = ::submit,
@@ -329,6 +432,8 @@ private fun ChatList(
     modifier: Modifier,
     hooks: ChatWorkspaceHooks,
     showFolderTabs: Boolean,
+    compact: Boolean,
+    compactHeaderActions: (@Composable () -> Unit)?,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -345,18 +450,45 @@ private fun ChatList(
         if (nearEnd && autoLoad) loadMore()
     }
     Column(modifier.fillMaxHeight()) {
-        Row(
-            Modifier.fillMaxWidth().height(DesktopMetrics.listHeaderHeight).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DesktopSearchField(
-                placeholder = "Поиск",
-                onClick = { hooks.onOpenSearch?.invoke() },
-                modifier = Modifier.weight(1f),
-            )
-            hooks.chatListHeaderTrailing?.invoke()
+        if (compact) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(labels.chats, Modifier.weight(1f).testTag("compactChatListTitle"),
+                    color = p.text, fontSize = if (geometry.classic) 22.sp else 28.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                compactHeaderActions?.invoke()
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(if (geometry.classic) 6.dp else 24.dp))
+                    .background(p.searchField)
+                    .clickable(enabled = hooks.onOpenSearch != null, role = Role.Button, onClickLabel = "Поиск") { hooks.onOpenSearch?.invoke() }
+                    .semantics { contentDescription = "Поиск" }
+                    .testTag("compactChatListSearch")
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DesktopGlyphIcon(DesktopGlyph.Search, p.muted, Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Поиск", color = p.muted, fontSize = 15.sp)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().height(DesktopMetrics.listHeaderHeight).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DesktopSearchField(
+                    placeholder = "Поиск",
+                    onClick = { hooks.onOpenSearch?.invoke() },
+                    modifier = Modifier.weight(1f),
+                )
+                hooks.chatListHeaderTrailing?.invoke()
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         if (showFolderTabs) hooks.folderTabsSlot?.invoke()
         hooks.chatListLeadingSlot?.invoke()
         if (state.chats.isEmpty()) {
@@ -381,10 +513,13 @@ private fun ChatList(
                 val hovered by interaction.collectIsHoveredAsState()
                 val pressed by interaction.collectIsPressedAsState()
                 val shape = RoundedCornerShape(geometry.rowRadius)
-                Box(Modifier.fillMaxWidth().padding(horizontal = geometry.rowInset).height(geometry.rowHeight)) {
+                val avatarSize = if (!compact) 44.dp else if (geometry.classic) 48.dp else if (geometry.tonal) 52.dp else 54.dp
+                val rowModifier = if (compact) Modifier.fillMaxWidth().heightIn(min = avatarSize + 16.dp)
+                    else Modifier.fillMaxWidth().padding(horizontal = geometry.rowInset).height(geometry.rowHeight)
+                Box(rowModifier) {
                     Row(
                         Modifier
-                            .fillMaxSize()
+                            .then(if (compact) Modifier.fillMaxWidth().heightIn(min = avatarSize + 16.dp) else Modifier.fillMaxSize())
                             .clip(shape)
                             .background(
                                 when {
@@ -405,20 +540,20 @@ private fun ChatList(
                             .pointerHoverIcon(PointerIcon.Hand)
                             .semantics { selected = active }
                             .testTag("chatListRow-${chat.id}")
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = if (compact) 20.dp else 10.dp, vertical = if (compact) 8.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        WorkspaceAvatar(chat.title, chat.avatar, 44.dp)
-                        Spacer(Modifier.width(10.dp))
+                        WorkspaceAvatar(chat.title, chat.avatar, avatarSize)
+                        Spacer(Modifier.width(if (compact) 14.dp else 10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = chat.title,
                                     modifier = Modifier.weight(1f),
                                     color = p.text,
-                                    fontSize = 14.sp,
-                                    lineHeight = 18.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = if (compact) 16.sp else 14.sp,
+                                    lineHeight = if (compact) 20.sp else 18.sp,
+                                    fontWeight = if (compact && !geometry.classic) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -426,9 +561,9 @@ private fun ChatList(
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = chat.lastMessageTime,
-                                        color = p.muted,
-                                        fontSize = 11.sp,
-                                        lineHeight = 13.sp,
+                                        color = if (compact && chat.unreadCount > 0) p.accent else p.muted,
+                                        fontSize = if (compact) 12.sp else 11.sp,
+                                        lineHeight = if (compact) 15.sp else 13.sp,
                                         maxLines = 1,
                                     )
                                 }
@@ -446,7 +581,7 @@ private fun ChatList(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(if (compact) 3.dp else 2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (chat.isPinned) {
                                     DesktopGlyphIcon(
@@ -463,8 +598,8 @@ private fun ChatList(
                                     text = chat.lastMessage,
                                     modifier = Modifier.weight(1f),
                                     color = p.muted,
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
+                                    fontSize = if (compact) 14.sp else 13.sp,
+                                    lineHeight = if (compact) 18.sp else 16.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -473,19 +608,18 @@ private fun ChatList(
                                     Spacer(Modifier.width(6.dp))
                                     Box(
                                         Modifier
-                                            .height(18.dp)
-                                            .widthIn(min = 18.dp)
-                                            .clip(RoundedCornerShape(9.dp))
+                                            .then(if (compact) Modifier.heightIn(min = 22.dp).widthIn(min = 22.dp) else Modifier.height(18.dp).widthIn(min = 18.dp))
+                                            .clip(RoundedCornerShape(if (compact) 11.dp else 9.dp))
                                             .background(p.accent)
                                             .clearAndSetSemantics { contentDescription = unread }
-                                            .padding(horizontal = 5.dp),
+                                            .padding(horizontal = if (compact) 7.dp else 5.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
                                             text = if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
                                             color = p.onAccent,
-                                            fontSize = 11.sp,
-                                            lineHeight = 13.sp,
+                                            fontSize = if (compact) 12.sp else 11.sp,
+                                            lineHeight = if (compact) 15.sp else 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                         )
@@ -528,6 +662,9 @@ private fun ThreadPane(
     state: ChatWorkspaceState,
     labels: ChatLabels,
     back: Boolean,
+    compactBubbleMaxWidth: Dp?,
+    tightHeader: Boolean,
+    stackedHeader: Boolean,
     draft: String,
     enabled: Boolean,
     failed: Boolean,
@@ -548,109 +685,16 @@ private fun ThreadPane(
     val geometry = workspaceGeometry()
     val listedChat = state.chats.firstOrNull { it.id == id }
     val chat = listedChat ?: state.selectedChat?.takeIf { it.id == id }
-    val openProfile = hooks.onOpenProfile
+    val profileAllowed by rememberUpdatedState(!back || !hooks.composerVoiceActive)
+    val openProfile: ((Long) -> Unit)? = if (profileAllowed) hooks.onOpenProfile?.let { action ->
+        { chatId -> if (profileAllowed) action(chatId) }
+    } else null
     Column(modifier.fillMaxSize()) {
-        // 52dp chat header: avatar/title/status + Search/Call/Profile icons.
-        Row(
-            Modifier.fillMaxWidth().height(DesktopMetrics.chatHeaderHeight).background(p.panel).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (back) {
-                DesktopIconButton(
-                    glyph = DesktopGlyph.Back,
-                    contentDescription = labels.back,
-                    onClick = goBack,
-                    size = 36.dp,
-                    glyphSize = 18.dp,
-                    tint = p.text,
-                    tooltip = labels.back,
-                    modifier = Modifier.testTag("chatBackButton"),
-                )
-            }
-            val anchorInteraction = remember(id) { MutableInteractionSource() }
-            val anchorHovered by anchorInteraction.collectIsHoveredAsState()
-            val anchorShape = RoundedCornerShape(geometry.rowRadius.coerceAtMost(10.dp))
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(anchorShape)
-                    .background(if (anchorHovered) p.hover else Color.Transparent, anchorShape)
-                    .hoverable(anchorInteraction)
-                    .then(
-                        if (openProfile != null) {
-                            Modifier
-                                .clickable(
-                                    interactionSource = anchorInteraction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = "Открыть профиль",
-                                ) { openProfile(id) }
-                                .pointerHoverIcon(PointerIcon.Hand)
-                        } else Modifier
-                    )
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (chat != null) {
-                    WorkspaceAvatar(chat.title, chat.avatar, 36.dp)
-                    Spacer(Modifier.width(9.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = chat?.title.orEmpty(),
-                        color = p.text,
-                        fontSize = 14.sp,
-                        lineHeight = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val online = chat?.isOnline == true || chat?.statusText.equals("online", ignoreCase = true)
-                    val status = when {
-                        chat == null -> ""
-                        listedChat == null && chat.statusText.isBlank() -> ""
-                        online -> "в сети"
-                        chat.statusText.isNotBlank() -> chat.statusText
-                        else -> "был(а) недавно"
-                    }
-                    if (status.isNotBlank()) {
-                        Text(
-                            text = status,
-                            color = p.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            DesktopIconButton(
-                glyph = DesktopGlyph.Search,
-                contentDescription = "Поиск по сообщениям",
-                onClick = { searchChat?.invoke() },
-                enabled = searchChat != null,
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Поиск",
-            )
-            DesktopIconButton(
-                glyph = DesktopGlyph.Phone,
-                contentDescription = "Позвонить",
-                onClick = { callChat?.invoke() },
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Позвонить",
-            )
-            DesktopIconButton(
-                glyph = DesktopGlyph.Info,
-                contentDescription = "Профиль",
-                onClick = { openProfile?.invoke(id) },
-                size = 36.dp,
-                glyphSize = 18.dp,
-                tooltip = "Профиль",
-            )
-        }
+        WorkspaceThreadHeader(
+            id = id, chat = chat, listed = listedChat != null, labels = labels,
+            back = back, tightHeader = tightHeader, stackedHeader = stackedHeader,
+            goBack = goBack, searchChat = searchChat, callChat = callChat, openProfile = openProfile,
+        )
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
 
         hooks.historyContextSlot?.invoke()
@@ -695,11 +739,12 @@ private fun ThreadPane(
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("chatTimeline"),
                 state = scroll,
                 reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp),
+                contentPadding = PaddingValues(horizontal = if (back) 10.dp else 14.dp, vertical = 10.dp),
+                verticalArrangement = if (back) Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp, Alignment.Bottom)
+                    else Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp),
             ) {
                 items(grouped, key = { it.message.id }) { item ->
-                    TimelineMessageRow(item, hooks, labels)
+                    TimelineMessageRow(item, hooks, labels, compactBubbleMaxWidth)
                 }
                 if (state.canLoadOlder || state.loadingOlder) {
                     item(key = "older") {
@@ -742,12 +787,208 @@ private fun ThreadPane(
             voiceSlot = hooks.voiceRecorderSlot,
             voiceError = hooks.composerVoiceError,
             onClearVoiceError = hooks.onClearComposerVoiceError,
+            compact = back,
         )
     }
 }
 
+/** Compact identity always receives its full allocated width. At accessibility font sizes or
+ * exceptionally narrow widths, its own row keeps the title legible without reducing action targets. */
 @Composable
-private fun TimelineMessageRow(item: TimelineItem, hooks: ChatWorkspaceHooks, labels: ChatLabels) {
+private fun WorkspaceThreadHeader(
+    id: Long,
+    chat: UiChat?,
+    listed: Boolean,
+    labels: ChatLabels,
+    back: Boolean,
+    tightHeader: Boolean,
+    stackedHeader: Boolean,
+    goBack: () -> Unit,
+    searchChat: (() -> Unit)?,
+    callChat: (() -> Unit)?,
+    openProfile: ((Long) -> Unit)?,
+) {
+    val p = workspacePalette.current
+    val geometry = workspaceGeometry()
+    val backAction: @Composable () -> Unit = {
+        DesktopIconButton(
+            glyph = DesktopGlyph.Back,
+            contentDescription = labels.back,
+            onClick = goBack,
+            size = 48.dp,
+            glyphSize = 18.dp,
+            tint = p.text,
+            tooltip = labels.back,
+            modifier = Modifier.testTag("chatBackButton"),
+        )
+    }
+    val identity: @Composable (Modifier) -> Unit = { anchorModifier ->
+        val anchorInteraction = remember(id) { MutableInteractionSource() }
+        val anchorHovered by anchorInteraction.collectIsHoveredAsState()
+        val anchorShape = RoundedCornerShape(geometry.rowRadius.coerceAtMost(10.dp))
+        Row(
+            modifier = anchorModifier
+                .then(if (back) Modifier.heightIn(min = 48.dp) else Modifier)
+                .testTag("chatHeaderProfile")
+                .clip(anchorShape)
+                .background(if (anchorHovered) p.hover else Color.Transparent, anchorShape)
+                .hoverable(anchorInteraction)
+                .then(
+                    if (openProfile != null) {
+                        Modifier
+                            .clickable(
+                                interactionSource = anchorInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = "Открыть профиль",
+                            ) { openProfile(id) }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    } else Modifier
+                )
+                .padding(
+                    horizontal = if (stackedHeader) 8.dp else if (tightHeader) 0.dp else if (back) 2.dp else 6.dp,
+                    vertical = 3.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (chat != null) {
+                WorkspaceAvatar(chat.title, chat.avatar, if (tightHeader) 32.dp else if (back) 40.dp else 36.dp)
+                Spacer(Modifier.width(if (tightHeader) 6.dp else if (back) 8.dp else 9.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                // In Compose 1.13 String Text semantics reconstructs MultiParagraph
+                // at the max constraint but keeps the actual intrinsic layout size.
+                // Measure the compact labels at the allocated width, not wrap-content:
+                // real line wrapping/ellipsis and GetTextLayoutResult agree.
+                val labelWidth = if (back) Modifier.fillMaxWidth() else Modifier
+                Text(
+                    text = chat?.title.orEmpty(),
+                    modifier = labelWidth.testTag("chatHeaderTitle"),
+                    color = p.text,
+                    fontSize = if (back) 17.sp else 14.sp,
+                    lineHeight = if (back) 21.sp else 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = if (tightHeader) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val online = chat?.isOnline == true || chat?.statusText.equals("online", ignoreCase = true)
+                val status = when {
+                    chat == null -> ""
+                    !listed && chat.statusText.isBlank() -> ""
+                    online -> "в сети"
+                    chat.statusText.isNotBlank() -> chat.statusText
+                    else -> "был(а) недавно"
+                }
+                if (status.isNotBlank()) {
+                    Text(
+                        text = status,
+                        modifier = labelWidth.testTag("chatHeaderStatus"),
+                        color = p.muted,
+                        fontSize = if (back) 13.sp else 12.sp,
+                        lineHeight = if (back) 16.sp else 14.sp,
+                        maxLines = if (tightHeader) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+    val searchAction: @Composable () -> Unit = {
+        DesktopIconButton(
+            glyph = DesktopGlyph.Search,
+            contentDescription = "Поиск по сообщениям",
+            onClick = { searchChat?.invoke() },
+            enabled = searchChat != null,
+            size = if (back) 48.dp else 36.dp,
+            glyphSize = 18.dp,
+            tooltip = "Поиск",
+        )
+    }
+    val secondaryActions: @Composable () -> Unit = {
+        if (back) {
+            CompactChatActions(callChat, openProfile?.let { action -> { action(id) } })
+        } else {
+            DesktopIconButton(
+                glyph = DesktopGlyph.Phone,
+                contentDescription = "Позвонить",
+                onClick = { callChat?.invoke() },
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Позвонить",
+            )
+            DesktopIconButton(
+                glyph = DesktopGlyph.Info,
+                contentDescription = "Профиль",
+                onClick = { openProfile?.invoke(id) },
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Профиль",
+            )
+        }
+    }
+    if (back && stackedHeader) {
+        Column(Modifier.fillMaxWidth().background(p.panel).testTag("chatHeader")) {
+            Row(
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                backAction()
+                Spacer(Modifier.weight(1f))
+                searchAction()
+                secondaryActions()
+            }
+            identity(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().then(if (back) Modifier.heightIn(min = 56.dp) else Modifier.height(DesktopMetrics.chatHeaderHeight))
+                .background(p.panel).padding(horizontal = if (tightHeader) 0.dp else if (back) 4.dp else 6.dp)
+                .testTag("chatHeader"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (back) backAction()
+            identity(Modifier.weight(1f))
+            searchAction()
+            secondaryActions()
+        }
+    }
+}
+
+/** Narrow headers keep direct Search and one overflow for secondary actions.
+ * Profile remains available both via the title/avatar and the explicit menu item. */
+@Composable
+private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit)?) {
+    val p = workspacePalette.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Действия чата") { open = true }
+                .semantics { contentDescription = "Действия чата" }
+                .testTag("chatHeaderOverflow"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("⋮", color = p.text, fontSize = 26.sp)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Позвонить") },
+                enabled = callChat != null,
+                onClick = { open = false; callChat?.invoke() },
+                modifier = Modifier.testTag("chatOverflowCall"),
+            )
+            DropdownMenuItem(
+                text = { Text("Профиль") },
+                enabled = openProfile != null,
+                onClick = { open = false; openProfile?.invoke() },
+                modifier = Modifier.testTag("chatOverflowProfile"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineMessageRow(item: TimelineItem, hooks: ChatWorkspaceHooks, labels: ChatLabels, compactBubbleMaxWidth: Dp?) {
     val msg = item.message
     Row(
         modifier = Modifier
@@ -755,14 +996,14 @@ private fun TimelineMessageRow(item: TimelineItem, hooks: ChatWorkspaceHooks, la
             .padding(top = if (item.isFirstInGroup && !item.isVeryFirst) 6.dp else 0.dp),
         horizontalArrangement = if (msg.outgoing) Arrangement.End else Arrangement.Start,
     ) {
-        val bubbleContent: @Composable () -> Unit = { TimelineBubble(item, hooks, labels) }
+        val bubbleContent: @Composable () -> Unit = { TimelineBubble(item, hooks, labels, compactBubbleMaxWidth) }
         val decorator = hooks.messageBubbleDecorator
         if (decorator != null) decorator(msg, bubbleContent) else bubbleContent()
     }
 }
 
 @Composable
-private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels: ChatLabels) {
+private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels: ChatLabels, compactBubbleMaxWidth: Dp?) {
     val msg = item.message
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -789,7 +1030,7 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
     val bubbleColor = if (outgoing) p.outgoingBubble else p.incomingBubble
     Column(
         modifier = Modifier
-            .widthIn(max = 460.dp)
+            .widthIn(max = compactBubbleMaxWidth ?: 460.dp)
             .workspaceBubble(shape, bubbleColor)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     ) {
@@ -807,8 +1048,8 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                     text = msg.text,
                     modifier = Modifier.weight(1f, fill = false),
                     color = p.text,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
+                    fontSize = if (compactBubbleMaxWidth != null) 16.sp else 14.sp,
+                    lineHeight = if (compactBubbleMaxWidth != null) 22.sp else 19.sp,
                 )
                 Spacer(Modifier.width(8.dp))
                 WorkspaceMessageMetaRow(msg, Modifier.padding(bottom = 1.dp))
@@ -818,8 +1059,8 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                 Text(
                     text = msg.text,
                     color = p.text,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
+                    fontSize = if (compactBubbleMaxWidth != null) 16.sp else 14.sp,
+                    lineHeight = if (compactBubbleMaxWidth != null) 22.sp else 19.sp,
                 )
             }
         }
@@ -885,6 +1126,7 @@ private fun MessageComposer(
     voiceSlot: (@Composable () -> Unit)? = null,
     voiceError: String? = null,
     onClearVoiceError: (() -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -902,29 +1144,12 @@ private fun MessageComposer(
                 voiceSlot()
             }
         } else {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = DesktopMetrics.composerMinHeight).padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (attach != null) {
-                    DesktopIconButton(
-                        glyph = DesktopGlyph.Paperclip,
-                        contentDescription = "Прикрепить файл",
-                        onClick = attach,
-                        enabled = enabled,
-                        size = 36.dp,
-                        glyphSize = 18.dp,
-                        tooltip = "Прикрепить файл",
-                    )
-                } else {
-                    Spacer(Modifier.width(4.dp))
-                }
+            val editor: @Composable (Modifier) -> Unit = { fieldModifier ->
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
                     enabled = enabled,
-                    modifier = Modifier
-                        .weight(1f)
+                    modifier = fieldModifier
                         .heightIn(min = 34.dp, max = 120.dp)
                         .testTag("composerField")
                         .padding(horizontal = 6.dp)
@@ -935,19 +1160,37 @@ private fun MessageComposer(
                                 send(); true
                             } else false
                         },
-                    textStyle = TextStyle(color = p.text, fontSize = 14.sp, lineHeight = 19.sp),
+                    textStyle = TextStyle(color = p.text, fontSize = if (compact) 16.sp else 14.sp,
+                        lineHeight = if (compact) 22.sp else 19.sp),
                     cursorBrush = SolidColor(p.accent),
                     maxLines = 5,
                     decorationBox = { innerTextField ->
                         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
-                                Text(labels.message, color = p.muted, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 1)
+                                Text(labels.message, color = p.muted, fontSize = if (compact) 16.sp else 14.sp,
+                                    lineHeight = if (compact) 22.sp else 19.sp, maxLines = 1)
                             }
                             innerTextField()
                         }
                     },
                 )
-                Spacer(Modifier.width(2.dp))
+            }
+            val attachAction: @Composable () -> Unit = {
+                if (attach != null) {
+                    DesktopIconButton(
+                        glyph = DesktopGlyph.Paperclip,
+                        contentDescription = "Прикрепить файл",
+                        onClick = attach,
+                        enabled = enabled,
+                        size = if (compact) 44.dp else 36.dp,
+                        glyphSize = if (compact) 21.dp else 18.dp,
+                        tooltip = "Прикрепить файл",
+                    )
+                } else {
+                    Spacer(Modifier.width(4.dp))
+                }
+            }
+            val action: @Composable () -> Unit = {
                 if (draft.isNotEmpty()) {
                     DesktopIconButton(
                         glyph = DesktopGlyph.Send,
@@ -955,9 +1198,10 @@ private fun MessageComposer(
                         onClick = send,
                         enabled = canSubmit(draft, enabled),
                         filled = true,
-                        size = 34.dp,
-                        glyphSize = 16.dp,
+                        size = if (compact) 48.dp else 34.dp,
+                        glyphSize = if (compact) 21.dp else 16.dp,
                         tooltip = labels.send,
+                        shape = if (compact) CircleShape else null,
                         modifier = Modifier.testTag("composerSend"),
                     )
                 } else {
@@ -965,12 +1209,38 @@ private fun MessageComposer(
                         glyph = DesktopGlyph.Mic,
                         contentDescription = "Голосовое сообщение",
                         onClick = { startVoice?.invoke() },
-                        enabled = enabled,
-                        size = 36.dp,
-                        glyphSize = 18.dp,
+                        enabled = enabled && (!compact || startVoice != null),
+                        filled = compact,
+                        size = if (compact) 48.dp else 36.dp,
+                        glyphSize = if (compact) 21.dp else 18.dp,
                         tooltip = "Голосовое сообщение",
+                        shape = if (compact) CircleShape else null,
                     )
                 }
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = DesktopMetrics.composerMinHeight)
+                    .padding(horizontal = if (compact) 8.dp else 6.dp, vertical = if (compact) 6.dp else 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (compact) {
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(if (geometry.classic) 8.dp else 24.dp))
+                            .background(p.searchField).testTag("compactComposerPill")
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        attachAction()
+                        editor(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                } else {
+                    attachAction()
+                    editor(Modifier.weight(1f))
+                    Spacer(Modifier.width(2.dp))
+                }
+                action()
             }
         }
         if (failed) {

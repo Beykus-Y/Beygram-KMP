@@ -136,12 +136,13 @@ private fun PinContent(session: PinnedMessagesSession, version: Long, manageMess
         val latest = first.rows.firstOrNull()
         Surface(color = MaterialTheme.colors.surface, elevation = 1.dp, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).then(if (latest != null) Modifier.clickable { jump(latest.id) } else Modifier)
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).then(if (latest != null) Modifier.clickable { jump(latest.id) } else Modifier)
                     .testTag("pinnedPreview").padding(vertical = 8.dp)) {
                     Text("Закреплённое сообщение", color = MaterialTheme.colors.primary, style = MaterialTheme.typography.caption)
                     Text(latest?.preview ?: "Доступны другие страницы", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                TextButton(onClick = { if (current()) { setQuery(""); setListOpen(true) } }, modifier = Modifier.testTag("pinnedListOpen")) { Text("Все") }
+                TextButton(onClick = { if (current()) { setQuery(""); setListOpen(true) } },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("pinnedListOpen")) { Text("Все") }
             }
         }
     } else if (first.failed) {

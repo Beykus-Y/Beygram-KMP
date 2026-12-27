@@ -12,11 +12,50 @@ trap 'rm -f "$test_log"' EXIT
 
 test -f "$test_apk"
 adb install -t "$test_apk"
+# Capture the actual compact frames before failing the test result checks;
+# a failed title/layout assertion should leave evidence, not a fake success.
+instrument_exit=0
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log" || instrument_exit=$?
+mkdir -p build/chat-media-proof
+for frame in compact-chat-list compact-chat-thread; do
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"; then
+        rm -f "build/chat-media-proof/$frame.png"
+    fi
+done
+test "$instrument_exit" -eq 0
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+for frame in compact-chat-list compact-chat-thread; do
+    test -s "build/chat-media-proof/$frame.png"
+done
+if cmp -s build/chat-media-proof/compact-chat-list.png build/chat-media-proof/compact-chat-thread.png; then
+    echo "Compact list and thread proof are byte-identical; refusing stale render evidence" >&2
+    exit 1
+fi
+
+# Exact compact historical search path, including real system Back.
+test_class=com.beykus.beygram.kmp.android.ChatSearchAndroidTest
+test_method=compactChatSearchUsesScopedResultsAndRestoresLatest
 adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
 grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
 grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+
+# Run the real compact contacts and archive entrypoints, including native Back.
+for test_spec in \
+    'ContactsAndroidTest#compactChatListOpensAddressBookAndNavigatesToNonloadedPrivateChat' \
+    'ChatArchiveAndroidTest#compactArchiveViewLoadsAndMovesChatsThroughGateway'; do
+    test_class="com.beykus.beygram.kmp.android.${test_spec%#*}"
+    test_method="${test_spec#*#}"
+    adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+    grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+    grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+    grep -Fxq 'OK (1 test)' "$test_log"
+    grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+done
 
 # Stage the original synthetic Ogg Opus bytes once, for both the media cache
 # fixture and the real Android App/MediaPlayer playback route.
