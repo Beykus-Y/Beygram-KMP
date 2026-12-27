@@ -12,7 +12,7 @@ data class ChatSearchCriteria(val query: String = "", val kind: ChatSearchKind? 
 
 data class ChatSearchHit(val chatId: Long, val messageId: Long, val text: String, val dateSeconds: Long)
 data class ChatSearchPage(val hits: List<ChatSearchHit>, val nextFromMessageId: Long, val totalCount: Int)
-data class ChatSearchWindow(val chatId: Long, val targetId: Long, val page: HistoryPage)
+data class ChatSearchWindow(val chatId: Long, val targetId: Long, val page: HistoryPage, val previewVersion: Long = 0L)
 
 interface ChatSearchGateway {
     val chatSearchIdentityVerified: StateFlow<Boolean>

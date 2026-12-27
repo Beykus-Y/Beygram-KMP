@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp.ghost
 import com.beykus.beygram.kmp.TextRow
 import com.beykus.beygram.kmp.TextStatus
 import com.beykus.beygram.kmp.chatBody
+import com.beykus.beygram.kmp.hasConcealedDisplayText
 import io.xbot.tdlib.api.*
 
 internal fun TextStatus.toGhostStatus(): GhostMessageStatus = when (this) {
@@ -34,6 +35,11 @@ internal fun Message.canEnterGhostArchive(): Boolean =
             is MessageAnimation -> !payload.isSecret
             else -> false
         }
+
+/** Retention-only tightening: a concealed edit must never resurrect an earlier
+ * raw body. Do not reuse this as a media/music/notification eligibility gate. */
+internal fun Message.canRetainGhostBody(): Boolean =
+    canEnterGhostArchive() && !content.hasConcealedDisplayText()
 
 internal fun Chat.canEnterGhostArchive(): Boolean =
     type !is ChatTypeSecret && !hasProtectedContent && messageAutoDeleteTime == 0

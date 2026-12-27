@@ -30,6 +30,8 @@ internal class ChatRowActionContext(
 )
 internal val LocalChatRowActionContext = staticCompositionLocalOf<ChatRowActionContext?> { null }
 
+private class CompactMenuLifetime { var mounted = true }
+
 /** Based on Android 0.0.9.0 ChatsScreen.ChatListItem. Preserve existing TDLib data and actions. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -40,6 +42,7 @@ internal fun CompactChatListRow(
     labels: ChatLabels,
     open: (Long) -> Unit,
     trailingAction: (@Composable (UiChat) -> Unit)?,
+    menuScope: Any? = null,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -57,9 +60,12 @@ internal fun CompactChatListRow(
         hasOutgoingStatus -> (if (labels === ChatLabels.English) "You: " else "Вы: ") + chat.lastMessage
         else -> chat.lastMessage
     }
-    var actionsOpen by remember(chat.id) { mutableStateOf(false) }
     val hasActions = trailingAction != null
-    LaunchedEffect(hasActions) { if (!hasActions) actionsOpen = false }
+    val menuLifetime = remember(chat.id, menuScope, hasActions) { CompactMenuLifetime() }
+    DisposableEffect(menuLifetime) { onDispose { menuLifetime.mounted = false } }
+    var openAction by remember(menuLifetime) { mutableStateOf<Any?>(null) }
+    val openedAction = openAction
+
     Box(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = avatarSize + vertical * 2f)
@@ -68,7 +74,7 @@ internal fun CompactChatListRow(
                     role = Role.Button,
                     onClickLabel = chat.title,
                     onLongClickLabel = if (hasActions) "Действия с чатом" else null,
-                    onLongClick = if (hasActions) ({ actionsOpen = true }) else null,
+                    onLongClick = if (hasActions) ({ if (menuLifetime.mounted) openAction = Any() }) else null,
                     onClick = { open(chat.id) },
                 )
                 .semantics { selected = active }
@@ -161,12 +167,17 @@ internal fun CompactChatListRow(
         // Exactly the supplied action and its current enabled/owner gate. No fake
         // swipe action, implicit move, or hidden action under a 48dp trailing icon.
         if (trailingAction != null) DropdownMenu(
-            expanded = actionsOpen,
-            onDismissRequest = { actionsOpen = false },
+            expanded = openedAction != null,
+            onDismissRequest = { if (openAction === openedAction) openAction = null },
             modifier = Modifier.testTag("compactListActions-${chat.id}"),
         ) {
             CompositionLocalProvider(LocalChatRowActionContext provides ChatRowActionContext(
-                close = { actionsOpen = false; true },
+                close = {
+                    val current = menuLifetime.mounted && openedAction != null && openAction === openedAction
+                    if (current) openAction = null
+                    current
+                },
+                directAccessibleAction = true,
             )) {
                 trailingAction(chat)
             }

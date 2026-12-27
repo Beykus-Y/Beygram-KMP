@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,11 +49,11 @@ internal val LocalCompactReplyChrome = staticCompositionLocalOf { false }
  * baselines; otherwise reserve a separate bottom/right metadata row. No text
  * length guess, no fake timestamp, no overlap at enlarged font sizes. */
 @Composable
-internal fun CompactThreadText(message: UiMessage) {
+internal fun CompactThreadText(message: UiMessage, annotatedText: AnnotatedString) {
     val p = workspacePalette.current
     val hasMeta = message.timeLabel.isNotBlank() || (message.outgoing && message.status == UiMessageStatus.Sent)
     val body: @Composable () -> Unit = {
-        Text(message.text,color=p.text,fontSize=16.sp,lineHeight=22.sp,
+        Text(annotatedText,color=p.text,fontSize=16.sp,lineHeight=22.sp,
             style=workspaceChatTextStyle(),modifier=Modifier.testTag("compactMessageText-${message.id}"))
     }
     if (!hasMeta) { body(); return }

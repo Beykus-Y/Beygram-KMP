@@ -49,6 +49,7 @@ internal class HistoricalChatRoute {
         val revision = searchSession.ownerRevision
         fun authorized(): Boolean = ownerCurrent() && searchSession.chatId == chatId &&
             searchSession.isCurrent() && window.chatId == chatId &&
+            ((searchSession as? PreviewConcealmentSource)?.previewConcealment?.value?.version ?: 0L) == window.previewVersion &&
             gateway.chatSearchIdentityVerified.value &&
             gateway.chatSearchOwnerRevision.value == revision
         if (!authorized() || draftResumePending() || voiceBusy()) return false
