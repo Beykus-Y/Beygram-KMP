@@ -36,6 +36,8 @@ import com.beykus.beygram.kmp.notifications.NotificationsController
 import com.beykus.beygram.kmp.notifications.NotificationsWorkspaceHost
 import com.beykus.beygram.kmp.pinned.PinnedMessagesGateway
 import com.beykus.beygram.kmp.pinned.PinnedMessagesHost
+import com.beykus.beygram.kmp.replies.TimelineReplyGateway
+import com.beykus.beygram.kmp.replies.rememberTimelineReplySlot
 import com.beykus.beygram.kmp.proxy.ProxyAuthControl
 import com.beykus.beygram.kmp.search.ChatSearchGateway
 import com.beykus.beygram.kmp.search.ChatSearchHost
@@ -647,7 +649,9 @@ private fun TelegramSurface(
                 profileRouteAuthEpoch == gateway.authEpoch?.value
 
             val contactsGateway = gateway as? ContactDirectoryGateway
+            val replySlot = rememberTimelineReplySlot(gateway as? TimelineReplyGateway, chat?.id, historyScrollRevision)
             val hooks = ChatWorkspaceHooks(
+                messageReplySlot = replySlot,
                 chatListLeadingSlot = if (archiveGateway != null) ({
                     if (compactLayout) {
                         val colors = workspaceColors()

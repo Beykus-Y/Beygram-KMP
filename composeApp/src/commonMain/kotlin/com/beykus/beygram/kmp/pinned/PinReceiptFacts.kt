@@ -29,6 +29,9 @@ internal data class PinReceiptFacts(
     private val protectedChats: Set<Long> = emptySet(),
     private val ttlChats: Set<Long> = emptySet(),
     val exhausted: Boolean = false,
+    private val replyDeniedChats: Set<Long> = emptySet(),
+    private val replyDeniedRows: Set<Pair<Long, Long>> = emptySet(),
+    private val replyExhausted: Boolean = false,
 ) {
     override fun toString() = "PinReceiptFacts(exhausted=$exhausted)"
     private fun bounded(): PinReceiptFacts = if (exhausted ||
@@ -36,9 +39,27 @@ internal data class PinReceiptFacts(
         PinReceiptFacts(exhausted = true) else this
 
     fun allowsChat(chat: Long): Boolean = !exhausted && chat !in protectedChats && chat !in ttlChats
-    fun allowsRow(message: Message): Boolean = allowsChat(message.chatId) &&
-        (message.chatId to message.id) !in deniedRows &&
+    fun allowsPrivacyKey(chat: Long, message: Long): Boolean =
+        allowsChat(chat) && (chat to message) !in deniedRows
+    fun allowsPrivacyRow(message: Message): Boolean = allowsPrivacyKey(message.chatId, message.id)
+
+    fun allowsRow(message: Message): Boolean = allowsPrivacyRow(message) &&
         (knownPins[message.chatId to message.id]?.let { it == message.isPinned } != false)
+
+    // Negative fresh reply checks are retained for the exact owner generation;
+    // they are independent of pinned permissions and never grant data.
+    fun allowsReplyChat(chat: Long): Boolean = allowsChat(chat) &&
+        !replyExhausted && chat !in replyDeniedChats
+    fun allowsReplyKey(chat: Long, message: Long): Boolean = allowsReplyChat(chat) &&
+        allowsPrivacyKey(chat, message) && (chat to message) !in replyDeniedRows
+    fun denyReply(chat: Long, message: Long? = null): PinReceiptFacts {
+        if (replyExhausted) return this
+        val chats = if (message == null) replyDeniedChats + chat else replyDeniedChats
+        val rows = if (message == null) replyDeniedRows else replyDeniedRows + (chat to message)
+        return if (chats.size + rows.size > PIN_RECEIPT_FACT_LIMIT)
+            copy(replyDeniedChats = emptySet(), replyDeniedRows = emptySet(), replyExhausted = true)
+        else copy(replyDeniedChats = chats, replyDeniedRows = rows)
+    }
 
     /** The held snapshot contains only conservative facts; they dominate earlier positives. */
     fun mergeHeld(held: PinReceiptFacts): PinReceiptFacts = copy(

@@ -141,5 +141,6 @@ internal fun projectWorkspaceMessages(
         edited = row.edited,
         originalText = row.originalBody,
         reactions = reactions[row.id].orEmpty(),
+        replyTargetId = row.replyTargetId?.takeUnless { row.deleted },
     )
 }
