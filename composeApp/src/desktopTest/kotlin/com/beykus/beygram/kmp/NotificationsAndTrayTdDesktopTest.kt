@@ -12,7 +12,9 @@ import io.xbot.tdlib.TdLibUnavailableException
 import io.xbot.tdlib.TdLogMessageHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -41,10 +43,20 @@ private class NotificationsTdFixture : TdLib {
         10L to ("Secret" to "Person"),
     )
     val holdUsers = mutableSetOf<Long>()
-    private val heldUserAnswers = mutableMapOf<Long, String>()
+    private val heldUserAnswers = MutableStateFlow<Map<Long, String>>(emptyMap())
 
-    fun releaseUser(userId: Long) {
-        heldUserAnswers.remove(userId)?.let(events::trySend)
+    suspend fun releaseUser(userId: Long) {
+        // Sender resolutions run independently: observing Alice (or Bob) is
+        // not evidence that the next held GetUser request has arrived. Wait
+        // for its exact response within the caller's existing test timeout.
+        while (true) {
+            val pending = heldUserAnswers.first { userId in it }
+            val answer = pending.getValue(userId)
+            if (heldUserAnswers.compareAndSet(pending, pending - userId)) {
+                check(events.trySend(answer).isSuccess) { "Held user response was not delivered" }
+                return
+            }
+        }
     }
 
     fun emitAuth(type: String) {
@@ -223,7 +235,10 @@ private class NotificationsTdFixture : TdLib {
             }
         }.toString()
         if (requestedUserId != null && requestedUserId in holdUsers) {
-            heldUserAnswers[requestedUserId] = answer
+            heldUserAnswers.update { pending ->
+                check(requestedUserId !in pending) { "Duplicate held GetUser request" }
+                pending + (requestedUserId to answer)
+            }
             return
         }
         events.trySend(answer)

@@ -44,7 +44,7 @@ class TdTextDraftTest {
         val access = DraftAccess(DraftOwner(99, 1), 1, { true },
             commit = { mutation -> gate.lock(); try { mutation(); true } finally { gate.unlock() } },
             nowSeconds = { 123 },
-            fetch = { remote },
+            fetch = { _, guard -> gate.lock(); try { check(guard()); remote } finally { gate.unlock() } },
             push = { _, value, guard, onDispatch ->
                 gate.lock()
                 try { check(guard()); onDispatch(); requests += value.text } finally { gate.unlock() }
@@ -151,7 +151,7 @@ class TdTextDraftTest {
         val access = DraftAccess(DraftOwner(99, 1), 1, { true },
             commit = { mutation -> gate.lock(); try { mutation(); true } finally { gate.unlock() } },
             nowSeconds = { 11 },
-            fetch = { remote },
+            fetch = { _, guard -> gate.lock(); try { check(guard()); remote } finally { gate.unlock() } },
             push = { _, value, guard, onDispatch ->
                 beforeGate.complete(Unit)
                 release.await() // deterministic barrier before acquiring native dispatch gate
@@ -427,4 +427,93 @@ class TdTextDraftTest {
             } finally { gateway.shutdown(); native.finish() }
         } }
     }
+    @Test fun historicalHoldFencesQueuedWritesAndClosingDoesNotFlushPreservedText() = runTest {
+        val controller = TextDraftController(backgroundScope)
+        val gate = kotlinx.coroutines.sync.Mutex()
+        val pending = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        var remote = RemoteTextDraft.Plain("cloud")
+        var reads = 0
+        val writes = mutableListOf<String>()
+        val access = DraftAccess(DraftOwner(99, 1), 1, { true },
+            commit = { mutation -> gate.lock(); try { mutation(); true } finally { gate.unlock() } },
+            nowSeconds = { 123 },
+            fetch = { _, guard -> gate.lock(); try { check(guard()); reads++; remote } finally { gate.unlock() } },
+            push = { _, value, guard, onDispatch ->
+                entered.complete(Unit); pending.await()
+                gate.lock()
+                try { check(guard()); onDispatch(); writes += value.text; remote = value; true } finally { gate.unlock() }
+            },
+            send = { _, _, _, guard -> check(guard()); error("Historical send must not dispatch") })
+        try {
+            controller.activate(access)
+            val session = assertNotNull(controller.open(42, access))
+            runCurrent()
+            session.edit("local")
+            advanceTimeBy(400); runCurrent()
+            assertTrue(entered.isCompleted)
+            assertTrue(session.setHistoricalHold(true))
+            pending.complete(Unit); runCurrent()
+            val beforeReads = reads
+            session.edit("stale")
+            assertFails { session.submit(session.state.value.revision, "local") }
+            session.retry()
+            controller.receive(42, RemoteTextDraft.Plain(""), access)
+            controller.reconnect(access)
+            session.close()
+            runCurrent()
+            assertEquals("local", session.state.value.text)
+            assertEquals(beforeReads, reads)
+            assertTrue(writes.isEmpty())
+            val latest = assertNotNull(controller.open(42, access))
+            runCurrent()
+            advanceTimeBy(400); runCurrent()
+            assertEquals("local", latest.state.value.text)
+            assertEquals(listOf("local"), writes)
+            assertTrue(reads > beforeReads)
+        } finally { controller.reset() }
+    }
+
+    @Test fun actualNativeDraftHoldDefersReadWriteAndAcceptedClearUntilLatest() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(25_000) {
+            val native = EngineTdFixture().apply {
+                chatIds += 42L
+                draftMessages.value = mapOf(42L to tdPlainDraftFixture("cloud draft"))
+            }
+            val gateway = TdGateway("fixture-draft-historical", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                awaitDraft { gateway.draftIdentityVerified.value }
+                // Hydrate the independent Main projection first. Draft updates
+                // also carry complete list positions; a previously unseen chat
+                // would correctly trigger a separate folder GetChat, unrelated
+                // to the draft controller's historical read fence.
+                gateway.selectChatList(com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main).getOrThrow()
+                assertEquals(listOf(42L), gateway.activeChats.value.map { it.id })
+                val session = assertNotNull(gateway.openTextDraft(42, gateway.draftOwnerRevision.value))
+                awaitDraft { session.state.value.text == "cloud draft" && session.state.value.status == TextDraftStatus.Synced }
+                native.deferNextDraftSend = true
+                val sending = async { session.submit(session.state.value.revision, "cloud draft") }
+                awaitDraft { native.pendingDraftSend != null }
+                assertTrue(session.setHistoricalHold(true))
+                val reads = native.requestsOf("getChat").size
+                native.answerDeferredDraftSend()
+                sending.await()
+                native.emitDraft(42, null, apply = false)
+                native.emitConnectionState("connectionStateConnecting")
+                awaitDraft { gateway.connectionState.value == TdConnectionStatus.Connecting }
+                native.emitConnectionState("connectionStateReady")
+                awaitDraft { gateway.connectionState.value == TdConnectionStatus.Ready }
+                assertEquals(reads, native.requestsOf("getChat").size)
+                assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+                awaitDraft { session.state.value.text.isEmpty() }
+                assertTrue(session.setHistoricalHold(false))
+                awaitDraft { native.requestsOf("setChatDraftMessage").size == 1 }
+                assertNull(native.requestsOf("setChatDraftMessage").single().draftText())
+                assertEquals(1, native.requestsOf("sendMessage").size)
+                assertTrue(native.requestsOf("viewMessages").isEmpty())
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
 }

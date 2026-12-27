@@ -165,6 +165,12 @@ internal class EngineTdFixture(
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
+    data class ChatSearchFixturePage(val messages: List<JsonObject>, val nextId: Long, val total: Int = messages.size)
+    val chatSearchPages = mutableMapOf<Triple<Long, String, Long>, ChatSearchFixturePage>()
+    @Volatile var deferNextChatSearch = false
+    @Volatile var deferredChatSearch: Pair<Pending, JsonObject>? = null
+    @Volatile var deferNextContextHistory = false
+    @Volatile var deferredContextHistory: Pair<Pending, JsonObject>? = null
     @Volatile var deferNextGetMessage = false
     @Volatile var deferredGetMessage: Pair<Pending,JsonObject>? = null
     @Volatile var deferNextMusicDownload = false
@@ -343,6 +349,18 @@ internal class EngineTdFixture(
         respond(pending.clientId,pending.extra,body)
     }
     fun answerOk(pending: Pending) = respond(pending.clientId, pending.extra, ok())
+
+    fun answerDeferredChatSearch() {
+        val (pending, page) = checkNotNull(deferredChatSearch)
+        deferredChatSearch = null
+        respond(pending.clientId, pending.extra, page)
+    }
+
+    fun answerDeferredContextHistory() {
+        val (pending, page) = checkNotNull(deferredContextHistory)
+        deferredContextHistory = null
+        respond(pending.clientId, pending.extra, page)
+    }
 
     fun answerDeferredContacts() {
         val (pending, users) = checkNotNull(deferredContacts)
@@ -774,7 +792,8 @@ internal class EngineTdFixture(
             }
             "sendMessage" -> {
                 val kind = (json["input_message_content"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
-                if (kind != "inputMessageText") answer(ok()) // Preserve the fixture's prior non-text fallback.
+                if (kind == "inputMessageDocument") answer(error(400, "Fixture rejects document submission"))
+                else if (kind != "inputMessageText") answer(ok()) // Preserve the fixture's prior non-text fallback.
                 else if (deferNextDraftSend) {
                     deferNextDraftSend = false
                     pendingDraftSend = Pending(clientId, extra, json)
@@ -792,19 +811,41 @@ internal class EngineTdFixture(
                     answer(ok())
                 }
             }
+            "searchChatMessages" -> {
+                val chatId = json.getValue("chat_id").jsonPrimitive.long
+                val query = json["query"]?.jsonPrimitive?.content.orEmpty()
+                val cursor = json["from_message_id"]?.jsonPrimitive?.long ?: 0L
+                val page = chatSearchPages[Triple(chatId, query, cursor)] ?: ChatSearchFixturePage(emptyList(), 0)
+                val response = buildJsonObject {
+                    put("@type", "foundChatMessages")
+                    put("total_count", page.total)
+                    put("next_from_message_id", page.nextId)
+                    put("messages", buildJsonArray { page.messages.forEach { add(it) } })
+                }
+                if (deferNextChatSearch) {
+                    deferNextChatSearch = false
+                    deferredChatSearch = Pending(clientId, extra, json) to response
+                } else answer(response)
+            }
             "getChatHistory" -> {
                 val chatId = json.getValue("chat_id").jsonPrimitive.long
                 val from = json["from_message_id"]?.jsonPrimitive?.long ?: 0L
+                val offset = json["offset"]?.jsonPrimitive?.int ?: 0
                 val limit = json["limit"]?.jsonPrimitive?.int ?: 50
-                val messages = chatHistories[chatId].orEmpty()
-                    .filter { from == 0L || (it["id"]?.jsonPrimitive?.long ?: 0L) < from }
-                    .sortedByDescending { it["id"]?.jsonPrimitive?.long ?: 0L }
-                    .take(limit)
-                answer(buildJsonObject {
+                val all = chatHistories[chatId].orEmpty().sortedByDescending { it["id"]?.jsonPrimitive?.long ?: 0L }
+                val messages = if (offset < 0 && from > 0) {
+                    val anchor = all.indexOfFirst { (it["id"]?.jsonPrimitive?.long ?: 0L) <= from }
+                    if (anchor < 0) emptyList() else all.drop((anchor + offset).coerceAtLeast(0)).take(limit)
+                } else all.filter { from == 0L || (it["id"]?.jsonPrimitive?.long ?: 0L) < from }.take(limit)
+                val response = buildJsonObject {
                     put("@type", "messages")
                     put("total_count", messages.size)
                     put("messages", buildJsonArray { messages.forEach { add(it) } })
-                })
+                }
+                if (offset < 0 && deferNextContextHistory) {
+                    deferNextContextHistory = false
+                    deferredContextHistory = Pending(clientId, extra, json) to response
+                } else answer(response)
             }
             "getMessage" -> {
                 val chatId = json.getValue("chat_id").jsonPrimitive.long

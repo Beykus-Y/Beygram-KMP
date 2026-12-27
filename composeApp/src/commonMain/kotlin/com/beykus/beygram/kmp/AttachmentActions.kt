@@ -55,7 +55,10 @@ internal data class PendingDocument(val document: LocalDocument, val submission:
  * files are removed, an ambiguous file is never automatically retried, unsubmitted files
  * remain available for explicit review or removal. All calls are on the composition dispatcher.
  */
-internal class AttachmentDraft(private val isCurrent: () -> Boolean) {
+internal class AttachmentDraft(
+    private val canAct: () -> Boolean = { true },
+    private val isCurrent: () -> Boolean,
+) {
     var entries by mutableStateOf<List<PendingDocument>>(emptyList())
         private set
     var pending by mutableStateOf(false)
@@ -64,9 +67,9 @@ internal class AttachmentDraft(private val isCurrent: () -> Boolean) {
         private set
     private var disposed = false
 
-    val canChoose get() = !disposed && !pending && entries.isEmpty()
+    val canChoose get() = !disposed && !pending && entries.isEmpty() && canAct()
     val canSend get() = !disposed && !pending && entries.isNotEmpty() &&
-        entries.all { it.submission == AttachmentSubmission.Ready }
+        entries.all { it.submission == AttachmentSubmission.Ready } && canAct()
 
     private fun current() = !disposed && isCurrent()
     private fun discardQuietly(document: LocalDocument) {
@@ -106,6 +109,8 @@ internal class AttachmentDraft(private val isCurrent: () -> Boolean) {
         try {
             picked = chooser.chooseMany()
             currentCoroutineContext().ensureActive()
+            // A historical navigation hold is temporary, not owner loss.
+            // Retain a same-owner picker result; canAct disables its review Send.
             if (!current()) return
             if (picked.size > MAX_PENDING_DOCUMENTS) throw DocumentSelectionException(DocumentError.TooMany)
             entries = picked.map { PendingDocument(it) }
@@ -143,6 +148,10 @@ internal class AttachmentDraft(private val isCurrent: () -> Boolean) {
                     discardReady()
                     return
                 }
+                // Do not start another item from a snapshot when the user has
+                // navigated into read-only historical context. Already accepted
+                // inputs remain with their owner, unsubmitted tail is kept Ready.
+                if (!canAct()) return
                 replace(document, AttachmentSubmission.Submitting)
                 try {
                     send(document)
@@ -181,14 +190,18 @@ internal fun rememberAttachmentActions(
     chatId: Long,
     chooser: DocumentChooser,
     isCurrent: () -> Boolean = { true },
+    enabled: Boolean = true,
+    canAct: () -> Boolean = { true },
     send: suspend (LocalDocument) -> Unit,
 ): (() -> Unit)? = key(chatId) {
     val current by rememberUpdatedState(isCurrent)
-    val state = remember { AttachmentDraft { current() } }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val actionGuard by rememberUpdatedState(canAct)
+    val state = remember { AttachmentDraft(canAct = { currentEnabled && actionGuard() }) { current() } }
     val scope = rememberCoroutineScope()
     DisposableEffect(state) { onDispose { state.dispose() } }
 
-    val trigger: (() -> Unit)? = if (state.canChoose) {{
+    val trigger: (() -> Unit)? = if (enabled && state.canChoose) {{
         scope.launch(start = CoroutineStart.UNDISPATCHED) { state.pick(chooser) }
     }} else null
 
@@ -216,7 +229,7 @@ internal fun rememberAttachmentActions(
                     }
                 }
                 TextButton(
-                    enabled = state.canSend,
+                    enabled = enabled && state.canSend,
                     modifier = Modifier.testTag("attachmentSendBatch"),
                     onClick = { scope.launch(start = CoroutineStart.UNDISPATCHED) { state.sendAll(send) } },
                 ) {
