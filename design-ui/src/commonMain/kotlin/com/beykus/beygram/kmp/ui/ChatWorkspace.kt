@@ -2,6 +2,8 @@ package com.beykus.beygram.kmp.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -27,7 +29,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -138,7 +144,15 @@ fun ChatWorkspace(
         // The original Android has a full-bleed canvas, not rounded desktop windows on a gradient.
         val gap = if (split) geometry.panelGap else 0.dp
         val panelShape = RoundedCornerShape(geometry.panelRadius)
-        val listWidth = if (showRightPanel) 300.dp else DesktopMetrics.chatListWidth
+        // Use the existing desktop width range only where the actual window
+        // has room. A narrow split preserves its former list/feed allocation;
+        // a genuinely wide window can show longer chat names without wasting
+        // feed width on a permanent archive button.
+        val baseListWidth = if (showRightPanel) DesktopMetrics.chatListMinWidth else DesktopMetrics.chatListWidth
+        val panelCount = 2 + (if (showRail) 1 else 0) + (if (showRightPanel) 1 else 0)
+        val roomForList = maxWidth - (if (showRail) DesktopMetrics.railWidth else 0.dp) -
+            (if (showRightPanel) activeRightWidth else 0.dp) - 540.dp - gap * (panelCount + 1).toFloat()
+        val listWidth = roomForList.coerceIn(baseListWidth, DesktopMetrics.chatListMaxWidth)
         // Only the compact profile overlays the main pane. Keep the composed
         // editor/voice state while making the covered pane unplaced.
         val profileCover = if (compactProfile) Modifier.layout { measurable, constraints ->
@@ -176,7 +190,7 @@ fun ChatWorkspace(
                 if (split || state.selectedChatId == null) {
                     val baseModifier = if (split) Modifier.width(listWidth) else Modifier.weight(1f)
                     Column(
-                        baseModifier.fillMaxHeight().then(
+                        baseModifier.fillMaxHeight().then(if (split) Modifier.testTag("workspaceWideChatList") else Modifier).then(
                             if (gap > 0.dp) Modifier.workspaceSurface(panelShape, p.panel, elevated = true)
                             else Modifier.background(if (split) p.panel else p.feed),
                         ),
@@ -441,6 +455,11 @@ private fun ChatThreadSlot(
     )
 }
 
+/** Retained row menu actions must stop when the row/list scope is disposed. */
+private class WideChatMenuLifetime(var mounted: Boolean = true)
+private class WideChatMenuSelection(val chatId: Long)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatList(
     state: ChatWorkspaceState,
@@ -461,6 +480,8 @@ private fun ChatList(
     // Original ChatsListPaging: LoadChats may succeed before the visible list
     // grows. Do not auto-request the same row count again; offer manual continuation.
     val pagingKey = state.chatListPagingKey
+    val menuScope = hooks.chatRowMenuScope ?: pagingKey
+    var wideMenu by remember(menuScope, hooks.chatRowTrailingSlot != null) { mutableStateOf<WideChatMenuSelection?>(null) }
     var requestedRows by remember(pagingKey) { mutableStateOf<Int?>(null) }
     val guardPaging = pagingKey != null
     val stalled = guardPaging && requestedRows == state.chats.size &&
@@ -581,6 +602,17 @@ private fun ChatList(
                 val hovered by interaction.collectIsHoveredAsState()
                 val pressed by interaction.collectIsPressedAsState()
                 val shape = RoundedCornerShape(geometry.rowRadius)
+                val trailingAction = hooks.chatRowTrailingSlot
+                val hasActions = trailingAction != null
+                val lifetime = remember(chat.id, menuScope, hasActions) { WideChatMenuLifetime() }
+                DisposableEffect(lifetime) {
+                    onDispose {
+                        lifetime.mounted = false
+                        if (wideMenu?.chatId == chat.id) wideMenu = null
+                    }
+                }
+                val openedMenu = wideMenu?.takeIf { it.chatId == chat.id }
+                fun openActions() { if (hasActions && lifetime.mounted) wideMenu = WideChatMenuSelection(chat.id) }
                 val avatarSize = if (!compact) 44.dp else if (geometry.classic) 48.dp else if (geometry.tonal) 52.dp else 54.dp
                 val rowModifier = if (compact) Modifier.fillMaxWidth().heightIn(min = avatarSize + 16.dp)
                     else Modifier.fillMaxWidth().padding(horizontal = geometry.rowInset).height(geometry.rowHeight)
@@ -599,12 +631,44 @@ private fun ChatList(
                                 shape,
                             )
                             .hoverable(interaction)
-                            .clickable(
+                            .pointerInput(chat.id, menuScope, hasActions) {
+                                if (!hasActions) return@pointerInput
+                                awaitPointerEventScope {
+                                    var secondaryDown = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                            secondaryDown = true
+                                            event.changes.forEach { it.consume() }
+                                        } else if (secondaryDown && !event.buttons.isSecondaryPressed) {
+                                            secondaryDown = false
+                                            event.changes.forEach { it.consume() }
+                                            // Open after the secondary release, so that
+                                            // the same gesture cannot select the popup item.
+                                            if (event.type == PointerEventType.Release && event.changes.any {
+                                                it.position.x >= 0f && it.position.x < size.width &&
+                                                    it.position.y >= 0f && it.position.y < size.height
+                                            }) openActions()
+                                        }
+                                    }
+                                }
+                            }
+                            .onPreviewKeyEvent {
+                                val menuKey = it.key == Key.Menu || (it.key == Key.F10 && it.isShiftPressed)
+                                if (hasActions && menuKey) {
+                                    if (it.type == KeyEventType.KeyDown) openActions()
+                                    true
+                                } else false
+                            }
+                            .combinedClickable(
                                 interactionSource = interaction,
                                 indication = null,
                                 role = Role.Button,
                                 onClickLabel = chat.title,
-                            ) { open(chat.id) }
+                                onLongClickLabel = if (hasActions) "Действия с чатом" else null,
+                                onLongClick = if (hasActions) ({ openActions() }) else null,
+                                onClick = { open(chat.id) },
+                            )
                             .pointerHoverIcon(PointerIcon.Hand)
                             .semantics { selected = active }
                             .testTag("chatListRow-${chat.id}")
@@ -617,7 +681,7 @@ private fun ChatList(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = chat.title,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).testTag("wideListTitle-${chat.id}"),
                                     color = p.text,
                                     fontSize = if (compact) 16.sp else 14.sp,
                                     lineHeight = if (compact) 20.sp else 18.sp,
@@ -629,6 +693,7 @@ private fun ChatList(
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = chat.lastMessageTime,
+                                        modifier = Modifier.testTag("wideListTime-${chat.id}"),
                                         color = if (compact && chat.unreadCount > 0) p.accent else p.muted,
                                         fontSize = if (compact) 12.sp else 11.sp,
                                         lineHeight = if (compact) 15.sp else 13.sp,
@@ -664,7 +729,7 @@ private fun ChatList(
                                 }
                                 Text(
                                     text = chat.lastMessage,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).testTag("wideListPreview-${chat.id}"),
                                     color = p.muted,
                                     fontSize = if (compact) 14.sp else 13.sp,
                                     lineHeight = if (compact) 18.sp else 16.sp,
@@ -695,7 +760,22 @@ private fun ChatList(
                                 }
                             }
                         }
-                        hooks.chatRowTrailingSlot?.invoke(chat)
+                    }
+                    // Anchor the real action to its chat row without reserving
+                    // title/preview width or sending on right-click/long-click.
+                    if (trailingAction != null) DropdownMenu(
+                        expanded = openedMenu != null,
+                        onDismissRequest = { if (wideMenu === openedMenu) wideMenu = null },
+                        modifier = Modifier.testTag("wideListActions-${chat.id}"),
+                    ) {
+                        CompositionLocalProvider(LocalChatRowActionContext provides ChatRowActionContext(
+                            close = {
+                                val canRun = lifetime.mounted && openedMenu != null && wideMenu === openedMenu
+                                if (canRun) wideMenu = null
+                                canRun
+                            },
+                            directAccessibleAction = true,
+                        )) { trailingAction(chat) }
                     }
                 }
             }

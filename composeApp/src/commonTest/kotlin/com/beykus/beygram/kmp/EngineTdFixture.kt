@@ -157,6 +157,9 @@ internal class EngineTdFixture(
     @Volatile var deferredContacts: Pair<Pending, JsonObject>? = null
     val failGetChatIds = mutableSetOf<Long>()
     val chatTitles = mutableMapOf<Long, String>()
+    // Optional dense chat-list fixtures; unrelated tests keep their old native rows.
+    val chatLastMessages = mutableMapOf<Long, JsonObject>()
+    val chatUnreadCounts = mutableMapOf<Long, Int>()
     val draftMessages = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
     @Volatile var deferNextDraftWrite = false
     @Volatile var pendingDraftWrite: Pending? = null
@@ -241,6 +244,8 @@ internal class EngineTdFixture(
         put("@type", "chat")
         put("id", id)
         put("title", chatTitles[id] ?: "Chat $id")
+        chatLastMessages[id]?.let { put("last_message", it) }
+        chatUnreadCounts[id]?.let { put("unread_count", it) }
         put("has_protected_content", id in chatProtected)
         put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
         draftMessages.value[id]?.let { put("draft_message", it) }

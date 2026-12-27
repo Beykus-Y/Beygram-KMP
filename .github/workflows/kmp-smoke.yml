@@ -86,6 +86,16 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: wide-chat-list-proof-windows
+          path: |
+            design-ui/build/reports/workspace-frames/wide-chat-list-context-closed.png
+            composeApp/build/reports/chat-media-frames/wide-chat-list-native.png
+            composeApp/build/reports/chat-media-frames/wide-chat-list-native-popup.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: own-profile-proof-windows
           path: |
             composeApp/build/reports/chat-media-frames/own-profile-native.png
@@ -99,6 +109,7 @@ jobs:
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.ChatWorkspaceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.OwnProfileNameDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
@@ -240,6 +251,16 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: wide-chat-list-proof-linux
+          path: |
+            design-ui/build/reports/workspace-frames/wide-chat-list-context-closed.png
+            composeApp/build/reports/chat-media-frames/wide-chat-list-native.png
+            composeApp/build/reports/chat-media-frames/wide-chat-list-native-popup.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: own-profile-proof-linux
           path: |
             composeApp/build/reports/chat-media-frames/own-profile-native.png
@@ -253,6 +274,7 @@ jobs:
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
+            design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.ChatWorkspaceTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.OwnProfileNameDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
