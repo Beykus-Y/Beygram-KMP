@@ -83,6 +83,17 @@ class NotificationIdentityHoldAndroidTest {
             val restored = requireNotNull(awaitPosted(true))
             assertTrue(restored.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
 
+            // Slot-bound background preference must suppress ordinary delivery,
+            // not retire the account or rotate its durable session proof.
+            runtime.render(state,NotificationPreferences(background = false),NotificationPresentation(foreground = false),true,
+                authEpoch = epoch,controller = controller,expectedOwner = owner.value)
+            awaitPosted(false)
+            assertTrue(prefs.authorized)
+            assertEquals(intentToken,storage.getString("intent_token",null))
+            runtime.render(state,NotificationPreferences(background = false),NotificationPresentation(foreground = true),true,
+                authEpoch = epoch,controller = controller,expectedOwner = owner.value)
+            assertNotNull(awaitPosted(true))
+
             verified.value = false
             render()
             runtime.attachController(controller, epoch + 1)

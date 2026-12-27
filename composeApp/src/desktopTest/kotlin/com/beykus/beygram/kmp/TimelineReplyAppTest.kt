@@ -10,6 +10,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.awt.image.BufferedImage
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import kotlin.test.*
 
@@ -30,13 +31,17 @@ class TimelineReplyAppTest {
         }
         val gateway = TdGateway("fixture-compact-timeline-reply", native, GhostModeController())
         val mounted = mutableStateOf(true)
+        // Supply the same explicit picker contract as a production host; cancellation
+        // must not stage or send any document in the offline fixture.
+        val chooserCalls = AtomicInteger()
+        val chooser = DocumentChooser { chooserCalls.incrementAndGet(); null }
         val appearance = object : AppearanceStore {
             override fun read() = "1:Light:Material"
             override fun write(record: String) {}
         }
         fun exists(tag: String) = onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         try {
-            setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
+            setContent { if (mounted.value) App(gateway, documentChooser = chooser, appearanceStore = appearance, enableNotifications = false) }
             waitUntil(timeoutMillis = 8_000) {
                 exists("chatListRow-42") && gateway.replyOwner.value == 99L
             }
@@ -67,7 +72,15 @@ class TimelineReplyAppTest {
                 "The #69 time/check row must not overlap the text")
             assertTrue(meta.top >= quote.bottom)
             compactBounds("compactComposerPill")
-            compactBounds("compactComposerAttach")
+            val attach = compactBounds("compactComposerAttach")
+            assertEquals(48f, attach.width, 1f)
+            assertEquals(48f, attach.height, 1f)
+            val attachButton = onNodeWithTag("compactComposerAttach", useUnmergedTree = true)
+                .assertHasClickAction().assertIsEnabled()
+            attachButton.performClick()
+            waitUntil(conditionDescription = "actual picker invoked once", timeoutMillis = 8_000) { chooserCalls.get() == 1 }
+            waitForIdle()
+            assertEquals(1, chooserCalls.get())
             onNodeWithTag("composerField").assertIsDisplayed()
             waitForIdle()
             capture(onRoot(useUnmergedTree = true).captureToImage())
@@ -86,6 +99,7 @@ class TimelineReplyAppTest {
             waitUntil(timeoutMillis = 8_000) { !exists("timelineReplyQuote") }
             onNodeWithText(REPLY_FIXTURE_OUTGOING).assertIsDisplayed()
             onNodeWithTag("composerField").assertIsDisplayed()
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
             assertTrue(native.requestsOf("downloadFile").isEmpty())
             assertTrue(native.requestsOf("getRepliedMessage").isEmpty())
         } finally {

@@ -32,7 +32,8 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     val ownerBindingRevision = bindingChanges.asStateFlow()
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
-    private class Binding(val controller: NotificationsController,val epoch: Long,val accountId: String,val store: AndroidNotificationPreferencesStore)
+    private class Binding(val controller: NotificationsController,val epoch: Long,val accountId: String,val store: AndroidNotificationPreferencesStore,
+        val hostToken: Any?, val hostCurrent: () -> Boolean)
     @Volatile private var binding: Binding? = null
     private val lastBindings = mutableMapOf<String,Pair<WeakReference<NotificationsController>,Long>>()
 
@@ -63,7 +64,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     }
 
     private fun liveOwner(active: Binding): NotificationOwner? {
-        if (binding !== active || active.controller.notificationIdentityVerified?.value != true ||
+        if (binding !== active || !active.hostCurrent() || active.controller.notificationIdentityVerified?.value != true ||
             active.controller.notificationSessionRetired?.value == true) return null
         return active.controller.notificationOwner?.value?.takeIf { it.userId > 0L && it.authEpoch == active.epoch && active.controller.notificationOwnerCurrent(it) }
     }
@@ -73,9 +74,10 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
 
     /** Shared final gate for generic trigger alerts: no native call or disk IO.
      * The current Android host is legacy; future hosts must pass their exact slot. */
-    fun isActiveNotificationOwner(controller: NotificationsController,owner: NotificationOwner,accountId: String = "legacy"): Boolean {
+    fun isActiveNotificationOwner(controller: NotificationsController,owner: NotificationOwner,accountId: String = "legacy",hostToken: Any? = null): Boolean {
         val active = binding ?: return false
-        if (active.controller !== controller || active.accountId != accountId || active.epoch != owner.authEpoch) return false
+        if (active.controller !== controller || active.accountId != accountId || active.epoch != owner.authEpoch ||
+            (hostToken != null && active.hostToken !== hostToken)) return false
         val stored = active.store.currentSession() ?: return false
         return stored.owner == owner.userId && current(active,owner,stored) && binding === active
     }
@@ -94,10 +96,14 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     }
 
     @Synchronized
-    fun attachController(controller: NotificationsController,authEpoch: Long,accountId: String = "legacy") {
+    fun attachController(controller: NotificationsController,authEpoch: Long,accountId: String = "legacy",
+        hostToken: Any? = null, hostCurrent: () -> Boolean = { true }) {
         require(isValidNotificationAccountId(accountId))
+        if (!hostCurrent()) return
         val prior = binding
-        if (prior != null && prior.controller === controller && prior.epoch == authEpoch && prior.accountId == accountId) {
+        // The tokenless compatibility path cannot replace a live designated host.
+        if (hostToken == null && prior != null && prior.hostToken != null && prior.hostCurrent()) return
+        if (prior != null && prior.controller === controller && prior.epoch == authEpoch && prior.accountId == accountId && prior.hostToken === hostToken) {
             establish(prior); wake.trySend(Unit); return
         }
         // Withdraw only this old renderer; never retire another account's preferences/queue.
@@ -108,7 +114,7 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
             prefs.authorized = false // A changed auth epoch of this actual gateway is not a switch.
             renderer(accountId).cancelAllOwned()
         }
-        val next = Binding(controller,authEpoch,accountId,prefs)
+        val next = Binding(controller,authEpoch,accountId,prefs,hostToken,hostCurrent)
         lastBindings[accountId] = WeakReference(controller) to authEpoch
         binding = next
         bindingChanges.update { it+1 }
@@ -117,9 +123,9 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
     }
 
     @Synchronized
-    fun detachController(controller: NotificationsController? = null,authEpoch: Long? = null,accountId: String = "legacy") {
+    fun detachController(controller: NotificationsController? = null,authEpoch: Long? = null,accountId: String = "legacy",hostToken: Any? = null) {
         val active = binding ?: return
-        if (active.accountId == accountId && (controller == null || active.controller === controller) &&
+        if (active.accountId == accountId && active.hostToken === hostToken && (controller == null || active.controller === controller) &&
             (authEpoch == null || active.epoch == authEpoch)) {
             binding = null
             bindingChanges.update { it+1 }
@@ -187,9 +193,11 @@ class AndroidNotificationRuntime private constructor(private val context: Contex
         controller: NotificationsController? = null,
         accountId: String = "legacy",
         expectedOwner: NotificationOwner? = null,
+        hostToken: Any? = null,
     ) {
         val active = binding ?: return
-        if (active.accountId != accountId || active.controller !== controller || authEpoch != active.epoch) return
+        if (active.accountId != accountId || active.controller !== controller || authEpoch != active.epoch ||
+            active.hostToken !== hostToken || !active.hostCurrent()) return
         val renderer = renderer(accountId)
         if (active.controller.notificationSessionRetired?.value == true) {
             val prefs = preferencesForAccount(accountId)

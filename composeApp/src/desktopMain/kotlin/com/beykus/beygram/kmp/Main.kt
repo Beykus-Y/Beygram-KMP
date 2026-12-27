@@ -35,7 +35,7 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
     // Smoke remains on the original disposable single-client path.
     val smokeGateway = if (smoke) TdGateway(dir.toString()) else null
     val accounts = if (smoke) null else try {
-        DesktopAccountManager(DesktopAccountRegistry(dir))
+        SerialAccountManager(DesktopAccountRegistry(dir))
     } catch (_: Exception) {
         javax.swing.JOptionPane.showMessageDialog(null,
             "Не удалось безопасно открыть список аккаунтов. Существующие данные не изменены.",

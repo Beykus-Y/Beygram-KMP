@@ -28,7 +28,7 @@ import kotlinx.coroutines.withContext
 private class Choice { var current: CompletableDeferred<List<Uri>>? = null }
 
 @Composable
-internal fun rememberDocuments(context: Context): DocumentChooser {
+internal fun rememberDocuments(context: Context, accountHome: File = context.noBackupFilesDir): DocumentChooser {
     val appContext = remember(context) { context.applicationContext }
     val choice = remember { Choice() }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -36,7 +36,7 @@ internal fun rememberDocuments(context: Context): DocumentChooser {
         choice.current = null
         request?.complete(uris)
     }
-    return remember(launcher, appContext) {
+    return remember(launcher, appContext,accountHome) {
         object : DocumentChooser {
             override suspend fun choose(): LocalDocument? = chooseMany().let { selected ->
                 if (selected.size > 1) {
@@ -63,7 +63,7 @@ internal fun rememberDocuments(context: Context): DocumentChooser {
                     // cancellation at the IO→UI dispatcher boundary.
                     for (uri in uris) {
                         currentCoroutineContext().ensureActive()
-                        stageDocument(appContext, uri) { staged += it }
+                        stageDocument(appContext, accountHome, uri) { staged += it }
                     }
                     currentCoroutineContext().ensureActive()
                     return staged.toList()
@@ -80,9 +80,33 @@ private val copyMutex = Mutex()
 private const val MAX_DOCUMENT = 32L * 1024 * 1024
 private const val MAX_OUTBOX = 128L * 1024 * 1024
 
+/** Slot homes are verified by the registry. Never scan/delete an aliased outbox
+ * or follow a foreign account's staged document. Primary path is unchanged. */
+private fun directOwnedChild(parent: File, child: File): Boolean =
+    child.canonicalFile == File(parent.canonicalFile,child.name)
+
+private fun accountOutbox(accountHome: File, create: Boolean): File {
+    require(accountHome.isDirectory)
+    val root = File(accountHome,"kmp-outbox")
+    require(directOwnedChild(accountHome,root))
+    if (create && !root.isDirectory && !root.mkdir()) throw IOException("Не удалось создать исходящий каталог")
+    if (root.exists()) require(root.isDirectory)
+    return root
+}
+
+private fun unaliasedTree(root: File): Boolean {
+    var directoriesValid = true
+    val filesValid = root.walkTopDown().onEnter { folder ->
+        val allowed = folder == root || directOwnedChild(checkNotNull(folder.parentFile),folder)
+        if (!allowed) directoriesValid = false
+        allowed
+    }.all { file -> file == root || directOwnedChild(checkNotNull(file.parentFile),file) }
+    return directoriesValid && filesValid
+}
+
 /** Grant is from the user's pick only. Copy into our private, bounded cache for TDLib's asynchronous read. */
 private suspend fun stageDocument(
-    context: Context, uri: Uri, staged: (LocalDocument) -> Unit,
+    context: Context, accountHome: File, uri: Uri, staged: (LocalDocument) -> Unit,
 ): LocalDocument = withContext(Dispatchers.IO) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
     copyMutex.withLock {
@@ -93,8 +117,8 @@ private suspend fun stageDocument(
         val name = providerName.orEmpty().substringAfterLast('/').substringAfterLast('\\')
             .filterNot { it.isISOControl() }.trim().take(120)
             .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Документ"
-        val root = File(context.noBackupFilesDir,"kmp-outbox")
-        if (!root.isDirectory && !root.mkdir()) throw IOException("Не удалось создать исходящий каталог")
+        val root = accountOutbox(accountHome,create = true)
+        require(unaliasedTree(root)) { "Исходящий каталог содержит недопустимый путь" }
         if (root.listFiles().orEmpty().size >= 64) throw DocumentSelectionException(DocumentError.OutboxFull)
         val allowed = (MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length)).coerceAtMost(MAX_DOCUMENT)
         if (allowed < 1) throw DocumentSelectionException(DocumentError.OutboxFull)
@@ -147,12 +171,13 @@ private fun ownedDocument(folder: File, content: File): LocalDocument {
 private data class OwnedReceipt(val owner: Long,val chat: Long,val message: Long,val document: LocalDocument)
 
 /** Restore only app-owned staged files. Never prune any attempted/unknown/pending upload by age. */
-internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway) = withContext(Dispatchers.IO) {
+internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway, accountHome: File = context.noBackupFilesDir) = withContext(Dispatchers.IO) {
     val retention = 24L * 60 * 60 * 1000
     val now = System.currentTimeMillis()
-    val root = File(context.noBackupFilesDir,"kmp-outbox")
+    val root = accountOutbox(accountHome,create = false)
     val pending = copyMutex.withLock {
         root.listFiles().orEmpty().mapNotNull { folder ->
+            if (!folder.isDirectory || !directOwnedChild(root,folder) || !unaliasedTree(folder)) return@mapNotNull null
             val receipt = File(folder,"receipt")
             val attempted = File(folder,"attempted")
             if (!attempted.exists() && !receipt.exists() && now - folder.lastModified() > retention) {

@@ -72,7 +72,7 @@ internal class AndroidNotificationRenderer(
             val failedAt = failedReplies[group.groupId]
             if (failedAt != null && maxId > failedAt) failedReplies.remove(group.groupId)
             val notices = group.notices.filter { it.id > preferences.dismissed(group.groupId) }
-            if (!authorized || !config.enabled || !canNotify(context) || notices.isEmpty() ||
+            if (!authorized || !config.enabled || (!presentation.foreground && !config.background) || !canNotify(context) || notices.isEmpty() ||
                 (presentation.foreground && group.chatId in presentation.openedChats)
             ) {
                 if (authorized) preferences.handled(group.groupId, maxId)

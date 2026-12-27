@@ -1,14 +1,13 @@
 package com.beykus.beygram.kmp.music.lyrics.ui
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.beykus.beygram.kmp.music.lyrics.LyricsDiskStorage
+import com.beykus.beygram.kmp.LocalAndroidAccountSlot
 import java.io.File
 
-private class AndroidLyricsDiskStorage(context: Context) : LyricsDiskStorage {
-    private val dir = File(context.applicationContext.filesDir, "lyrics")
+private class AndroidLyricsDiskStorage(private val dir: File) : LyricsDiskStorage {
 
     @Synchronized
     override fun read(key: String): String? = runCatching {
@@ -50,5 +49,7 @@ private class AndroidLyricsDiskStorage(context: Context) : LyricsDiskStorage {
 @Composable
 actual fun rememberPlatformLyricsDiskStorage(): LyricsDiskStorage {
     val context = LocalContext.current.applicationContext
-    return remember(context) { AndroidLyricsDiskStorage(context) }
+    val slot = LocalAndroidAccountSlot.current
+    val directory = if (slot.id == "legacy" || slot.home == null) File(context.filesDir,"lyrics") else File(slot.home,"lyrics")
+    return remember(directory) { AndroidLyricsDiskStorage(directory) }
 }
