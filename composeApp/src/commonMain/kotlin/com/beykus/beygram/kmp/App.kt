@@ -1196,6 +1196,7 @@ private fun TelegramSurface(
                         )
                     }
                 } else null,
+                fullHeightCompactListOverride = searchOpen && searchGateway != null && searchIdentityVerified && !contactsOpen && !callsOpen,
                 chatListOverride = when {
                     callsOpen && callsGateway != null -> { listModifier ->
                         CallHistoryHost(callsGateway, onClose = { callsOpen = false }, modifier = listModifier)

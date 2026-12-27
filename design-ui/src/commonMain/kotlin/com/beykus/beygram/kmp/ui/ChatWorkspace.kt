@@ -211,10 +211,11 @@ fun ChatWorkspace(
                                 compactHeaderActions = localChrome.compactHeaderActions,
                             )
                         }
-                        if (chatListBottomDock != null) {
+                        val compactFullHeightOverride = !split && hooks.fullHeightCompactListOverride && hooks.chatListOverride != null
+                        if (chatListBottomDock != null && !compactFullHeightOverride) {
                             chatListBottomDock.invoke()
                         }
-                        if (!split && !showRail && (localChrome.compactListNavigation != null || localChrome.compactNavigation != null || railTop != null || railBottom != null)) {
+                        if (!split && !showRail && !compactFullHeightOverride && (localChrome.compactListNavigation != null || localChrome.compactNavigation != null || railTop != null || railBottom != null)) {
                             if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
                             Box(Modifier.fillMaxWidth().testTag("workspaceCompactNavigation")) {
                                 if (localChrome.compactListNavigation != null) localChrome.compactListNavigation.invoke(

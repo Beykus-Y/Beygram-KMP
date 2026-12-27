@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -107,6 +110,8 @@ fun GlobalSearchPane(
 ) {
     val p = workspacePalette.current
     val listState = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var localFiltersExpanded by remember { mutableStateOf(state.filtersExpanded) }
     val filtersExpanded = if (actions.onToggleFiltersExpanded != null) state.filtersExpanded else localFiltersExpanded
 
@@ -125,8 +130,12 @@ fun GlobalSearchPane(
         state.publicChats.firstOrNull()?.let { actions.onOpenPublicChat(it) }
     }
 
-    fun submitSearch() {
+    fun submitSearch(dismissKeyboard: Boolean = false) {
         if (state.query.isBlank()) return
+        if (dismissKeyboard) {
+            focus.clearFocus(force = true)
+            keyboard?.hide()
+        }
         val onSubmit = actions.onSubmitSearch
         if (onSubmit != null) onSubmit() else openFirstResult()
     }
@@ -135,7 +144,11 @@ fun GlobalSearchPane(
         if (state.query.isNotEmpty()) actions.onQueryChange("") else actions.onClose?.invoke()
     }
 
-    Column(modifier = modifier.fillMaxSize().background(p.background)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(p.background)) {
+    // When the IME or split screen reduces vertical space, fixed categories,
+    // filters and banners must not consume the entire result viewport.
+    val scrollControls = maxHeight < 420.dp
+    Column(Modifier.fillMaxSize()) {
         // Top search input bar
         Row(
             modifier = Modifier.fillMaxWidth().workspaceBar().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -170,7 +183,7 @@ fun GlobalSearchPane(
                 singleLine = true,
                 shape = RoundedCornerShape(workspaceGeometry().searchRadius),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch(dismissKeyboard = true) }),
                 trailingIcon = if (state.query.isNotEmpty()) {
                     {
                         TextButton(onClick = { actions.onQueryChange("") }) {
@@ -181,6 +194,7 @@ fun GlobalSearchPane(
             )
         }
 
+        val searchControls: @Composable () -> Unit = {
         // Category chips
         SearchChipRow(
             options = listOf(
@@ -269,6 +283,9 @@ fun GlobalSearchPane(
             )
         }
 
+        }
+        if (!scrollControls) searchControls()
+
         // Results surface
         Box(
             modifier = Modifier
@@ -279,10 +296,11 @@ fun GlobalSearchPane(
                 .testTag("globalSearchResultsCard"),
         ) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("globalSearchResultsList"),
                 state = listState,
                 contentPadding = PaddingValues(vertical = 6.dp),
             ) {
+                if (scrollControls) item("compact-search-controls") { searchControls() }
                 if (state.query.isBlank()) {
                     item("recent-header") {
                         SectionHeader(labels.recentSection, count = null, loading = false)
@@ -438,6 +456,7 @@ fun GlobalSearchPane(
                 }
             }
         }
+    }
     }
 }
 

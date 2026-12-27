@@ -58,11 +58,19 @@ class GlobalMessageNavigationAndroidTest {
             onNodeWithTag("compactChatListSearch").performClick()
             waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
             onNodeWithTag("globalSearchField").performTextInput("global needle")
-            waitUntil(timeoutMillis = 8_000) { exists("globalMessageResult-43-20") }
-            // On a real compact list the results may be partially clipped by
-            // the IME. Scroll to the actual enabled row before touch dispatch.
+            // Keep the actual compact keyboard/search route, All category and
+            // its normal scroll surface. Scroll the lazy list to the published
+            // key even when the row has not yet been composed (not a hidden
+            // semantic click). Search results must reclaim the bottom chrome.
+            onNodeWithTag("workspaceCompactNavigation").assertDoesNotExist()
+            waitUntil(timeoutMillis = 8_000) {
+                runCatching {
+                    onNodeWithTag("globalSearchResultsList").performScrollToKey("msg:43:20")
+                    true
+                }.getOrDefault(false)
+            }
             onNodeWithTag("globalMessageResult-43-20", useUnmergedTree = true)
-                .performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+                .assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
             waitUntil(timeoutMillis = 8_000) { native.requestsOf("getMessage").any { (_, r) ->
                 r.optLong("chat_id") == 43L && r.optLong("message_id") == 20L
             } || exists("globalMessageNavigationError") }
@@ -91,6 +99,8 @@ class GlobalMessageNavigationAndroidTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
             onNodeWithTag("globalSearchField").assertTextContains("global needle")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            waitUntil(timeoutMillis = 8_000) { !exists("globalSearchField") && exists("workspaceCompactNavigation") }
             for (rpc in listOf("viewMessages", "openMessageContent", "downloadFile", "sendMessage", "setChatDraftMessage"))
                 assertTrue("Unexpected read-only RPC: $rpc", native.requestsOf(rpc).isEmpty())
         } catch (failure: Throwable) {
