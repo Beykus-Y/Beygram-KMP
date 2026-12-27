@@ -114,6 +114,18 @@ class UiTextDraftBinding(
     override fun toString() = "UiTextDraftBinding(chatId=$chatId, revision=$revision)"
 }
 
+/** Editing is a transient, separately authorized message operation, not a
+ * replacement for the chat's ordinary local or synchronized draft. */
+class UiMessageEditBinding(
+    val chatId: Long,
+    val sessionKey: Any,
+    val text: String,
+    val isCurrent: () -> Boolean,
+    val isUnchanged: () -> Boolean,
+    val edit: (String) -> Unit,
+    val submit: suspend (String) -> Unit,
+)
+
 /** The same composer action sends either text or the reviewed attachment snapshot. */
 class UiAttachmentComposerBinding(
     val active: Boolean,
@@ -178,6 +190,7 @@ data class ChatWorkspaceHooks(
     val messageReplySlot: (@Composable (UiMessage, Boolean) -> Unit)? = null,
     val compactCallsAvailable: Boolean = false,
     val compactCallsSelected: Boolean = false,
+    val messageEdit: UiMessageEditBinding? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */

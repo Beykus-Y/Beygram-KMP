@@ -3,6 +3,9 @@ package com.beykus.beygram.kmp
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.interactions.MessageInteractionsGateway
@@ -12,6 +15,40 @@ import com.beykus.beygram.kmp.ui.*
 import com.beykus.beygram.kmp.ui.interactions.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+
+/** Auto-filled edit text is private to this operation, never the ordinary
+ * chat draft. Object identity retires even same-message reopen callbacks. */
+internal class WorkspaceEditSession(val messageId: Long, val preview: UiReplyPreview, initialText: String) {
+    var text by mutableStateOf(initialText)
+}
+
+internal fun buildWorkspaceMessageEditBinding(
+    chatId: Long?,
+    interactions: MessageInteractionsGateway?,
+    active: WorkspaceEditSession?,
+    currentWindow: () -> Boolean,
+    currentSession: () -> WorkspaceEditSession?,
+    onAccepted: () -> Unit,
+): UiMessageEditBinding? {
+    if (chatId == null || interactions == null || active == null) return null
+    fun current(): Boolean = currentWindow() && currentSession() === active
+    val text = active.text
+    return UiMessageEditBinding(
+        chatId = chatId,
+        sessionKey = active,
+        text = text,
+        isCurrent = ::current,
+        isUnchanged = { current() && active.text == text },
+        edit = { if (current()) active.text = it },
+        submit = { submitted ->
+            check(current() && active.text == submitted)
+            interactions.editMessage(chatId, active.messageId, submitted) {
+                current() && active.text == submitted
+            }
+            if (current()) onAccepted()
+        },
+    )
+}
 
 /** Leave callbacks and native message semantics intact, but keep the message
  * decoration and projection dataflow out of TelegramSurface's large constructor. */

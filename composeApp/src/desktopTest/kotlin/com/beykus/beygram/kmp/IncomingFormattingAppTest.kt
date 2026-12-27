@@ -155,6 +155,82 @@ class IncomingFormattingAppTest {
         }
     }
 
+    @Test fun concealedNativeEditCancelsItsAutoFillAndRestoresOrdinaryDraft(): Unit = runDesktopComposeUiTest(360, 780) {
+        val rawBody = "Сначала обычный текст"
+        val ordinaryDraft = "Независимый черновик"
+        val native = EngineTdFixture(autoReadyOnStart = true).apply {
+            chatIds += 42L
+            chatTitles[42] = "Изменение форматирования"
+            chatHistories[42] = mutableListOf(tdMessageBase(100, 42, tdTextContent(rawBody), outgoing = true))
+            draftMessages.value = mapOf(42L to tdPlainDraftFixture(ordinaryDraft))
+        }
+        val gateway = TdGateway("fixture-concealed-open-editor", native, GhostModeController())
+        val mounted = mutableStateOf(true)
+        val appearance = object : AppearanceStore {
+            override fun read() = "1:Dark:Material"
+            override fun write(record: String) {}
+        }
+        fun composerShows(text: String) = onAllNodes(hasTestTag("composerField") and hasText(text) and isEnabled(),
+            useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun beginEdit() {
+            onNodeWithTag("compactMessageText-100", useUnmergedTree = true).performMouseInput { rightClick() }
+            waitUntil(timeoutMillis = 8_000) {
+                onAllNodesWithText("Изменить", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Изменить").performClick()
+            waitUntil(timeoutMillis = 8_000) { composerShows(rawBody) }
+            onNodeWithText("Редактирование").assertIsDisplayed()
+        }
+        try {
+            setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
+            waitUntil(timeoutMillis = 8_000) {
+                gateway.draftIdentityVerified.value &&
+                    onAllNodesWithTag("chatListRow-42").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("chatListRow-42").performClick()
+            waitUntil(timeoutMillis = 8_000) { composerShows(ordinaryDraft) }
+            beginEdit()
+            // Normal cancellation also restores the unrelated ordinary draft.
+            onNodeWithText("Отмена").performClick()
+            waitUntil(timeoutMillis = 8_000) { composerShows(ordinaryDraft) }
+            beginEdit()
+            // Raw edit auto-fill was actually displayed above. A real content
+            // receipt must retire it, not just redact the preview strip.
+            val content = formattingTextContent(rawBody, listOf(formattingEntity(0, rawBody.length, "textEntityTypeSpoiler")))
+            native.chatHistories[42] = mutableListOf(tdMessageBase(100, 42, content, outgoing = true))
+            native.emitUpdate(buildJsonObject {
+                put("@type", "updateMessageContent")
+                put("chat_id", 42L)
+                put("message_id", 100L)
+                put("new_content", content)
+            })
+            waitUntil(timeoutMillis = 8_000) {
+                composerShows(ordinaryDraft) &&
+                    onAllNodesWithText(rawBody, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+            }
+            onAllNodesWithContentDescription(rawBody, substring = true, useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithText("Редактирование").assertDoesNotExist()
+            onNodeWithTag("composerField", useUnmergedTree = true).assertIsEnabled()
+            assertTrue(native.requestsOf("editMessageText").isEmpty())
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
+            // Explicit ordinary send is allowed, but only the independent
+            // restored draft may reach the transport, never the old edit body.
+            onNodeWithTag("composerSend", useUnmergedTree = true).assertIsEnabled().performClick()
+            waitUntil(timeoutMillis = 8_000) { native.requestsOf("sendMessage").size == 1 }
+            val sent = native.requestsOf("sendMessage").single().getValue("input_message_content").jsonObject
+                .getValue("text").jsonObject.getValue("text").jsonPrimitive.content
+            assertEquals(ordinaryDraft, sent)
+            assertTrue(native.requestsOf("editMessageText").isEmpty())
+            assertTrue(native.requestsOf("setChatDraftMessage").none { it.toString().contains(rawBody) })
+        } finally {
+            try { runOnIdle { mounted.value = false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish() }
+            }
+        }
+    }
+
     private fun capture(frame: ImageBitmap, compact: Boolean) {
         val path = File("build/reports/chat-media-frames",
             if (compact) "incoming-formatting-compact.png" else "incoming-formatting-wide.png")

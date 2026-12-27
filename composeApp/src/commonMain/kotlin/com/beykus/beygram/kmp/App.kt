@@ -260,10 +260,9 @@ private fun TelegramSurface(
     }
 
     var replyTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
-    var editTarget by remember(selected?.id) { mutableStateOf<Pair<Long, UiReplyPreview>?>(null) }
+    var editTarget by remember(selected?.id) { mutableStateOf<WorkspaceEditSession?>(null) }
     var forwardMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
     var jumpToMessageId by remember(selected?.id) { mutableStateOf<Long?>(null) }
-    var draftOverride by remember(selected?.id) { mutableStateOf<Pair<Long, String>?>(null) }
     val draftGateway = remember(gateway) { gateway as? ChatDraftGateway }
     val draftReady = draftGateway?.draftIdentityVerified?.collectAsState()?.value == true
     val draftProbe = draftGateway?.draftOwnerRevision?.collectAsState()?.value ?: -1L
@@ -289,7 +288,6 @@ private fun TelegramSurface(
         if (draftGateway != null && !draftReady) {
             editTarget = null
             replyTarget = null
-            draftOverride = null
         }
     }
     var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
@@ -407,15 +405,15 @@ private fun TelegramSurface(
         gateway.changedTimelineRows.collect { (id, message, contentRevision, concealPrevious) ->
             if (id == chatId && visibleTimeline === timeline) {
                 if (concealPrevious) {
-                    // In-place reply/edit bars must not retain an old raw
-                    // preview. Preserve the edit mode/explicit unsent draft;
-                    // a fresh native concealed edit is refused at dispatch.
+                    // An open reply preview may remain, but its old raw text
+                    // may not. A concealed edit retires only that edit's private
+                    // auto-fill/text, never the chat's unrelated ordinary draft.
                     if (replyTarget?.first == message) replyTarget = replyTarget?.let {
                         it.first to it.second.copy(text = CONCEALED_MESSAGE_TEXT)
                     }
-                    if (editTarget?.first == message) {
-                        editTarget = editTarget?.let { it.first to it.second.copy(text = CONCEALED_MESSAGE_TEXT) }
-                        draftOverride = null
+                    if (editTarget?.messageId == message) {
+                        editTarget = null
+                        error = "Редактирование отменено: текст теперь скрыт."
                     }
                 }
                 val revision = timeline.beginEdit(message, contentRevision, concealPrevious)
@@ -954,7 +952,13 @@ private fun TelegramSurface(
                     activeReactions = { id -> reactionsByMessage[id].orEmpty() },
                     currentRow = { id -> messages.firstOrNull { it.id == id }.takeIf { selected?.id == chat?.id } },
                     setReply = { target -> editTarget = null; replyTarget = target },
-                    setEdit = { target, replacement -> replyTarget = null; editTarget = target; draftOverride = replacement },
+                    setEdit = { target, replacement ->
+                        if (currentComposerWindow() && selected?.id == replacement.first) {
+                            replyTarget = null
+                            editTarget = WorkspaceEditSession(target.first, target.second, replacement.second)
+                            error = ""
+                        }
+                    },
                     forward = { forwardMessageId = it },
                     safeCopy = safeCopy,
                     onError = { error = it },
@@ -971,7 +975,7 @@ private fun TelegramSurface(
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null) { richMediaById[it] },
                 messageFooterSlot = workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
                 composerTopSlot = {
-                    val activeBar = if (liveComposerAction()) editTarget?.second ?: replyTarget?.second else null
+                    val activeBar = if (liveComposerAction()) editTarget?.preview ?: replyTarget?.second else null
                     MessageReplyEditBar(
                         preview = activeBar,
                         onCancel = {
@@ -1004,9 +1008,17 @@ private fun TelegramSurface(
                     binding.state.errorText?.takeIf { !binding.state.active && !binding.state.sending }
                 },
                 onClearComposerVoiceError = voiceBinding?.actions?.onClearError,
-                draftOverride = draftOverride,
-                onConsumeDraftOverride = { draftOverride = null },
-                draftManaged = draftGateway != null && (editTarget == null || !draftReady),
+                messageEdit = buildWorkspaceMessageEditBinding(
+                    chatId = chat?.id,
+                    interactions = interactions,
+                    active = editTarget,
+                    currentWindow = { currentComposerWindow() &&
+                        (draftGateway == null || (draftGateway.draftIdentityVerified.value &&
+                            draftGateway.draftOwnerRevision.value == draftProbe)) },
+                    currentSession = { editTarget },
+                    onAccepted = { editTarget = null; reload++ },
+                ),
+                draftManaged = draftGateway != null,
                 textDraft = buildWorkspaceDraftBinding(
                     chatId = chat?.id,
                     editActive = editTarget != null,
@@ -1072,14 +1084,10 @@ private fun TelegramSurface(
                             },
                             closeChat = ::closeSelectedChat,
                             sendMessage = { id, body ->
-                                check(id == selected?.id && currentComposerWindow())
-                                val currentEdit = editTarget
+                                // Ordinary sends are never a fallback for an edit.
+                                check(id == selected?.id && currentComposerWindow() && editTarget == null)
                                 val currentReply = replyTarget
                                 when {
-                                    interactions != null && currentEdit != null -> {
-                                        interactions.editMessage(id, currentEdit.first, body)
-                                        editTarget = null
-                                    }
                                     interactions != null && currentReply != null -> {
                                         interactions.sendReply(id, currentReply.first, body)
                                         replyTarget = null

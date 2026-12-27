@@ -5,12 +5,14 @@ import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.replies.ReplyPreviewFetch
 import com.beykus.beygram.kmp.ui.TimelineTextSpan
 import com.beykus.beygram.kmp.ui.TimelineTextStyle
+import com.beykus.beygram.kmp.ui.interactions.UiReplyPreview
 import io.xbot.tdlib.api.FormattedText
 import io.xbot.tdlib.api.Message
 import com.beykus.beygram.kmp.notifications.formatNotificationPreview
 import com.beykus.beygram.kmp.notifications.triggerText
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -194,6 +196,21 @@ class NativeMessageTextTest {
                 }
                 assertTrue(native.requestsOf("editMessageText").isEmpty())
                 assertTrue(native.requestsOf("editMessageCaption").isEmpty())
+
+                // A captured edit binding is not an ordinary draft sender.
+                val session = WorkspaceEditSession(103, UiReplyPreview("Редактирование", "ordinary retained", true), "ordinary retained")
+                val activeEdit = MutableStateFlow<WorkspaceEditSession?>(session)
+                val heldBinding = assertNotNull(buildWorkspaceMessageEditBinding(42, interactions, session,
+                    { true }, { activeEdit.value }, {}))
+                native.deferNextGetMessage = true
+                val pendingEdit = async { runCatching { heldBinding.submit("ordinary retained") } }
+                withTimeout(3_000) { while (native.deferredGetMessage == null) delay(10) }
+                activeEdit.value = null
+                native.answerDeferredGetMessage()
+                assertTrue(pendingEdit.await().isFailure)
+                assertFalse(heldBinding.isCurrent())
+                assertFailsWith<IllegalStateException> { heldBinding.submit("ordinary retained") }
+                assertTrue(native.requestsOf("editMessageText").isEmpty())
 
                 val replies = assertNotNull(gateway.openTimelineReplies(42, gateway.replyProbe.value))
                 try {

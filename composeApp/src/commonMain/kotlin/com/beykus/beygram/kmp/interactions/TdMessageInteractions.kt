@@ -24,12 +24,17 @@ internal class TdMessageInteractions(
         return message.id
     }
 
-    override suspend fun editMessage(chatId: Long, messageId: Long, text: String) {
+    override suspend fun editMessage(chatId: Long, messageId: Long, text: String) =
+        editMessage(chatId, messageId, text) { true }
+
+    override suspend fun editMessage(chatId: Long, messageId: Long, text: String, canDispatch: () -> Boolean) {
         require(text.length <= 4096)
+        check(canDispatch())
         val message = td.send(GetMessage(chatId = chatId, messageId = messageId))
         // An editor opened before a concealed update must not overwrite native
         // text using the redacted projection (or an obsolete plain-text body).
         require(!message.content.hasConcealedDisplayText()) { "Concealed text is not editable here" }
+        check(canDispatch())
         when (val content = message.content) {
             is MessageText -> {
                 require(text.isNotBlank())

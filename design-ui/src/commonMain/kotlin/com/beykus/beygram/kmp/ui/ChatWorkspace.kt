@@ -369,22 +369,30 @@ private fun ChatThreadSlot(
     actionAllowed: () -> Boolean = { true },
 ) {
     val scope = rememberCoroutineScope()
+    val messageEdit = hooks.messageEdit?.takeIf { it.chatId == id }
+    var editFailed by remember(messageEdit?.sessionKey) { mutableStateOf(false) }
     val controlled = hooks.textDraft?.takeIf { it.chatId == id }
-    val draft = if (hooks.draftManaged) controlled?.text.orEmpty() else drafts[id].orEmpty()
-    val enabled = actionAllowed() && state.sendEnabled && pending[id] != true &&
-        (!hooks.draftManaged || controlled?.isCurrent() == true)
-    val attachment = hooks.attachmentComposer?.takeIf { it.active }
+    // A native message edit has its own text and authority. Never put its
+    // auto-filled body in the ordinary local/managed chat draft.
+    val draft = messageEdit?.text ?: if (hooks.draftManaged) controlled?.text.orEmpty() else drafts[id].orEmpty()
+    fun editorCurrent() = actionAllowed() && (messageEdit?.isCurrent()
+        ?: (!hooks.draftManaged || controlled?.isCurrent() == true))
+    val enabled = editorCurrent() && state.sendEnabled && pending[id] != true
+    val attachment = hooks.attachmentComposer?.takeIf { it.active && messageEdit == null }
     fun submit() {
         val valid = if (attachment != null) enabled && attachment.canSend && attachmentCaptionLength(draft) <= ATTACHMENT_CAPTION_LIMIT
             else canSubmit(draft, enabled)
-        if (!actionAllowed() || !valid || pending[id] == true ||
-            (hooks.draftManaged && controlled?.isCurrent() != true)) return
+        if (!editorCurrent() || !valid || pending[id] == true) return
         pending[id] = true
-        failed.remove(id)
+        if (messageEdit != null) editFailed = false else failed.remove(id)
         scope.launch {
             try {
-                if (!actionAllowed() || (hooks.draftManaged && controlled?.isCurrent() != true)) return@launch
-                if (attachment != null) {
+                if (!editorCurrent()) return@launch
+                if (messageEdit != null) {
+                    // A stale edit closure can only attempt its bound edit,
+                    // never fall through to ordinary send after cancellation.
+                    if (messageEdit.isUnchanged()) messageEdit.submit(draft)
+                } else if (attachment != null) {
                     val stillMatches = { actionAllowed() && if (controlled != null) controlled.isCurrent() && controlled.isUnchanged()
                         else drafts[id].orEmpty() == draft }
                     if (!stillMatches()) return@launch
@@ -403,7 +411,9 @@ private fun ChatThreadSlot(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (if (controlled != null) controlled.isUnchanged() else drafts[id] == draft) failed[id] = true
+                if (messageEdit != null) {
+                    if (messageEdit.isUnchanged()) editFailed = true
+                } else if (if (controlled != null) controlled.isUnchanged() else drafts[id] == draft) failed[id] = true
             } finally {
                 pending.remove(id)
             }
@@ -419,14 +429,15 @@ private fun ChatThreadSlot(
         stackedHeader = stackedHeader,
         draft = draft,
         enabled = enabled,
-        failed = failed[id] == true,
+        failed = if (messageEdit != null) editFailed else failed[id] == true,
         hooks = hooks,
         edit = edit@{
-            if (!enabled || !actionAllowed()) return@edit
-            if (hooks.draftManaged) {
+            if (!enabled || !editorCurrent()) return@edit
+            if (messageEdit != null) messageEdit.edit(it)
+            else if (hooks.draftManaged) {
                 if (controlled?.isCurrent() == true) controlled.edit(it)
             } else drafts[id] = it
-            failed.remove(id)
+            if (messageEdit != null) editFailed = false else failed.remove(id)
         },
         goBack = actions.closeChat,
         attach = actions.attachDocument?.let { action -> { if (actionAllowed()) action() } },
