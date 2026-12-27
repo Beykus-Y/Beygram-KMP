@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 internal val LocalCompactChatList = staticCompositionLocalOf { false }
 
 /** The real row action slot is presented as labelled menu actions, not permanent row-width chrome. */
-internal val LocalCompactChatActionClose = staticCompositionLocalOf<(() -> Unit)?> { null }
+internal val LocalChatRowActionClose = staticCompositionLocalOf<(() -> Boolean)?> { null }
 
 /** Based on Android 0.0.9.0 ChatsScreen.ChatListItem. Preserve existing TDLib data and actions. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -161,7 +161,7 @@ internal fun CompactChatListRow(
             onDismissRequest = { actionsOpen = false },
             modifier = Modifier.testTag("compactListActions-${chat.id}"),
         ) {
-            CompositionLocalProvider(LocalCompactChatActionClose provides { actionsOpen = false }) {
+            CompositionLocalProvider(LocalChatRowActionClose provides { actionsOpen = false; true }) {
                 trailingAction(chat)
             }
         }

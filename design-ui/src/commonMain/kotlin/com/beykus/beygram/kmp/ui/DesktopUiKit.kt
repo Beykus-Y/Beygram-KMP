@@ -639,15 +639,15 @@ fun DesktopIconButton(
     tooltip: String? = contentDescription,
     shape: Shape? = null,
 ) {
-    val compactActionClose = LocalCompactChatActionClose.current
-    if (compactActionClose != null) {
+    val rowActionClose = LocalChatRowActionClose.current
+    if (rowActionClose != null) {
         val p = workspacePalette.current
-        // Only a compact row-action menu opts in; the real caller supplies the
-        // label and enabled guard, and the original modifier retains its test tag.
+        // Only an actual row-action menu opts in; the real caller supplies the
+        // label and enabled guard. A disposed/dismissed wide menu cannot invoke it.
         DropdownMenuItem(
             text = { Text(contentDescription) },
             leadingIcon = { DesktopGlyphIcon(glyph, if (enabled) tint ?: p.text else p.disabled, Modifier.size(glyphSize)) },
-            onClick = { compactActionClose(); onClick() },
+            onClick = { if (rowActionClose()) onClick() },
             enabled = enabled,
             modifier = modifier.heightIn(min = 48.dp).semantics { this.contentDescription = contentDescription },
         )
