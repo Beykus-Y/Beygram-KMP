@@ -394,6 +394,8 @@ class YandexMusicPanelTest {
         val secondLate = CompletableDeferred<Unit>()
         val secondRelease = CompletableDeferred<Unit>()
         val heldReads = AtomicInteger()
+        fun phase(name: String) = println("ALBUM_OCCURRENCE_STEP $name")
+        phase("fixture-created")
         val deck = object : MusicDeck {
             override val supportsCatalogStreams = true
             val loads = AtomicInteger()
@@ -432,6 +434,7 @@ class YandexMusicPanelTest {
         try {
             val store = MemoryTokensStore(YandexTokens("fixture-access"))
             lateinit var player: MusicSession
+            phase("mount")
             setContent {
                 val playerScope = rememberCoroutineScope()
                 val instance = remember(playerScope) { MusicSession(deck, playerScope) }
@@ -449,18 +452,34 @@ class YandexMusicPanelTest {
             fun waitText(title: String) = waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
             }
-            fun album(id: String) = onNodeWithTag("yandexAlbum-$id").performScrollTo().performClick()
-            fun track(index: Int, active: Boolean = false) =
-                onNodeWithTag(if (active) "yandexActiveAlbumTrack-$index" else "yandexAlbumTrack-$index")
-                    .performScrollTo().performClick()
-            fun back() = onNodeWithTag("yandexCollectionBack").performScrollTo().performClick()
+            fun album(id: String) {
+                phase("album-$id-scroll")
+                val card = onNodeWithTag("yandexAlbum-$id").performScrollTo()
+                phase("album-$id-click")
+                card.performClick()
+            }
+            fun track(index: Int, active: Boolean = false) {
+                phase("track-$index-$active-scroll")
+                val row = onNodeWithTag(if (active) "yandexActiveAlbumTrack-$index" else "yandexAlbumTrack-$index").performScrollTo()
+                phase("track-$index-$active-click")
+                row.performClick()
+            }
+            fun back() {
+                phase("back-scroll")
+                val button = onNodeWithTag("yandexCollectionBack").performScrollTo()
+                phase("back-click")
+                button.performClick()
+            }
             fun waitPlaying(index: Int, loads: Int) = waitUntil(timeoutMillis = 6_000) {
                 player.queueIndex == index && player.status.playing && deck.loads.get() == loads && !player.busy
             }
+            phase("wait-shelf")
             waitText("Album A")
             album("a")
+            phase("wait-a-details")
             waitText("Third occurrence")
             track(2)
+            phase("wait-playing-third")
             waitPlaying(2, 1)
             onNodeWithTag("yandexActiveAlbumTrack-2").assertExists()
             onNodeWithTag("yandexAlbumTrack-0").assertExists()
@@ -469,22 +488,27 @@ class YandexMusicPanelTest {
                 assertEquals(3, player.queue.map { it.key }.distinct().size)
             }
             track(0)
+            phase("wait-playing-first")
             waitPlaying(0, 2)
             onNodeWithTag("yandexActiveAlbumTrack-0").assertExists()
             assertEquals(2, paths.count { it == "/tracks/2/download-info" })
             track(0, active = true)
+            phase("wait-toggle-pause")
             waitUntil(timeoutMillis = 6_000) { !player.status.playing && !player.busy }
             assertEquals(2, deck.loads.get())
             assertEquals(2, paths.count { it == "/tracks/2/download-info" })
 
             back()
             album("b")
+            phase("wait-b-details")
             waitText("Other album first")
             onNodeWithTag("yandexActiveAlbumTrack-0").assertDoesNotExist()
             track(0)
+            phase("wait-playing-other-album")
             waitPlaying(0, 3)
             assertEquals(3, paths.count { it == "/tracks/2/download-info" })
             assertEquals("Other album first", player.currentTrack?.title)
+            phase("capture-old-page")
             val stalePageClick = onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true)
                 .fetchSemanticsNode().config[SemanticsActions.OnClick].action
             track(1)
@@ -492,6 +516,7 @@ class YandexMusicPanelTest {
             back()
             album("a")
             waitText("Third occurrence")
+            phase("release-old-page")
             firstRelease.complete(Unit)
             waitForIdle()
             assertEquals(3, deck.loads.get())
@@ -507,12 +532,15 @@ class YandexMusicPanelTest {
                 onAllNodesWithTag("yandexAlbumTrack-1").fetchSemanticsNodes().isNotEmpty() &&
                     onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true).fetchSemanticsNode().config.contains(SemanticsActions.OnClick)
             }
+            phase("capture-old-owner")
             val staleOwnerClick = onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true)
                 .fetchSemanticsNode().config[SemanticsActions.OnClick].action
             track(1)
             waitUntil(timeoutMillis = 6_000) { secondLate.isCompleted }
+            phase("logout")
             onNodeWithText("Выйти").performScrollTo().performClick()
             waitUntil(timeoutMillis = 6_000) { onAllNodesWithTag("yandexSignInStart").fetchSemanticsNodes().isNotEmpty() }
+            phase("release-old-owner")
             secondRelease.complete(Unit)
             runOnIdle { staleOwnerClick?.invoke() }
             waitForIdle()
