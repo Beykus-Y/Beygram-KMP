@@ -88,78 +88,133 @@ internal sealed interface TelegramRecentRead {
     data object Unavailable : TelegramRecentRead
 }
 
+/** Journal and committed record are separate owner-scoped durable atomic values.
+ * The journal contains only the previous committed origin list, never a new candidate.
+ * A storage implementation must throw on unreadable/non-atomic operations. */
+internal interface TelegramRecentStorage : TelegramMusicStorage {
+    suspend fun readJournal(owner: Long): String?
+    suspend fun writeJournal(owner: Long,value: String)
+    suspend fun clearJournal(owner: Long)
+}
+
+// One process-wide disk fence, deliberately not keyed by storage object identity:
+// a remounted Android preference store or Desktop directory may be a new instance
+// referring to the same canonical record. No native identity lock is held for I/O.
+private val telegramRecentDiskLock = Mutex()
+private val telegramRecentDiskRevision = MutableStateFlow(0L)
+
 /**
  * Account-scoped private storage, separate from the resume queue. Only stable
  * origins and listen times go to disk; no title, artist, file ID, path or grant.
- * A malformed record is not silently treated as a fresh writable empty library.
+ * A malformed record or unrecoverable pending transaction is unavailable, not empty.
  */
-internal class TelegramRecentStore(private val storage: TelegramMusicStorage) {
-    private val lock = Mutex()
-    private val changed = MutableStateFlow(0L)
-    val revision = changed.asStateFlow()
+internal class TelegramRecentStore(private val storage: TelegramRecentStorage) {
+    val revision = telegramRecentDiskRevision.asStateFlow()
 
-    suspend fun load(owner: Long, stillWanted: () -> Boolean): TelegramRecentRead = lock.withLock {
+    suspend fun load(owner: Long, stillWanted: () -> Boolean): TelegramRecentRead = telegramRecentDiskLock.withLock {
         readLocked(owner, stillWanted)
+    }
+
+    private fun decode(owner: Long, raw: String): List<TelegramRecentEntry> {
+        require(raw.length <= 32 * 1024)
+        val obj = Json.parseToJsonElement(raw).jsonObject
+        require(obj.getValue("version").jsonPrimitive.int == 1 && obj.getValue("owner").jsonPrimitive.long == owner)
+        val items = obj.getValue("recent").jsonArray
+        require(items.size <= TELEGRAM_RECENT_LIMIT)
+        val entries = items.map {
+            val item = it.jsonObject
+            val origin = TelegramMusicOrigin(owner,item.getValue("chat").jsonPrimitive.long,
+                item.getValue("message").jsonPrimitive.long)
+            val at = item.getValue("played_at").jsonPrimitive.long
+            require(origin.valid && at > 0L)
+            TelegramRecentEntry(origin,at)
+        }
+        require(entries.map { it.origin }.distinct().size == entries.size)
+        return entries
+    }
+
+    private fun encode(owner: Long, entries: List<TelegramRecentEntry>): String = buildJsonObject {
+        put("version",1); put("owner",owner)
+        put("recent",buildJsonArray {
+            for (entry in entries) add(buildJsonObject {
+                put("chat",entry.origin.chat); put("message",entry.origin.message); put("played_at",entry.playedAt)
+            })
+        })
+    }.toString()
+
+    /** Recovery is idempotent. Never remove the journal until the previous
+     * committed record has been atomically restored. On any failure leave the
+     * marker authoritative, so a later process cannot mistake candidate data
+     * for a committed listen. */
+    private suspend fun recoverLocked(owner: Long, previous: String): Boolean {
+        return try {
+            decode(owner,previous)
+            storage.write(owner,previous)
+            storage.clearJournal(owner)
+            true
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
     }
 
     private suspend fun readLocked(owner: Long, stillWanted: () -> Boolean): TelegramRecentRead {
         if (owner <= 0L || !stillWanted()) return TelegramRecentRead.Unavailable
         return try {
-            val raw = storage.read(owner)
-            if (!stillWanted()) TelegramRecentRead.Unavailable
-            else if (raw == null) TelegramRecentRead.Ready(emptyList())
-            else {
-                require(raw.length <= 32 * 1024)
-                val obj = Json.parseToJsonElement(raw).jsonObject
-                require(obj.getValue("version").jsonPrimitive.int == 1 && obj.getValue("owner").jsonPrimitive.long == owner)
-                val items = obj.getValue("recent").jsonArray
-                require(items.size <= TELEGRAM_RECENT_LIMIT)
-                val entries = items.map {
-                    val item = it.jsonObject
-                    val origin = TelegramMusicOrigin(owner,item.getValue("chat").jsonPrimitive.long,
-                        item.getValue("message").jsonPrimitive.long)
-                    val at = item.getValue("played_at").jsonPrimitive.long
-                    require(origin.valid && at > 0L)
-                    TelegramRecentEntry(origin,at)
-                }
-                require(entries.map { it.origin }.distinct().size == entries.size)
-                if (stillWanted()) TelegramRecentRead.Ready(entries) else TelegramRecentRead.Unavailable
+            val journal = storage.readJournal(owner)
+            if (!stillWanted()) return TelegramRecentRead.Unavailable
+            if (journal != null) {
+                val previous = decode(owner,journal)
+                // Cancellation between the data restore and journal removal only
+                // leaves a recoverable marker. It never authorizes candidate data.
+                if (!recoverLocked(owner,journal) || !stillWanted()) TelegramRecentRead.Unavailable
+                else TelegramRecentRead.Ready(previous)
+            } else {
+                val raw = storage.read(owner)
+                if (!stillWanted()) TelegramRecentRead.Unavailable
+                else TelegramRecentRead.Ready(raw?.let { decode(owner,it) }.orEmpty())
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { TelegramRecentRead.Unavailable }
     }
 
-    private suspend fun writeLocked(owner: Long, entries: List<TelegramRecentEntry>, stillWanted: () -> Boolean): Boolean {
-        if (!stillWanted()) return false
-        val raw = buildJsonObject {
-            put("version",1); put("owner",owner)
-            put("recent",buildJsonArray {
-                for (entry in entries) add(buildJsonObject {
-                    put("chat",entry.origin.chat); put("message",entry.origin.message); put("played_at",entry.playedAt)
-                })
-            })
-        }.toString()
-        return try {
-            if (!stillWanted()) return false
-            storage.write(owner,raw)
-            changed.update { it + 1L }
-            true
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-    }
-
-    suspend fun record(origin: TelegramMusicOrigin, playedAt: Long, stillWanted: () -> Boolean): Boolean = lock.withLock {
+    suspend fun record(origin: TelegramMusicOrigin, playedAt: Long, stillWanted: () -> Boolean): Boolean = telegramRecentDiskLock.withLock {
         if (!origin.valid || playedAt <= 0L || !stillWanted()) return@withLock false
-        val old = (readLocked(origin.owner,stillWanted) as? TelegramRecentRead.Ready)?.entries ?: return@withLock false
+        val owner = origin.owner
+        val old = (readLocked(owner,stillWanted) as? TelegramRecentRead.Ready)?.entries ?: return@withLock false
         val next = (listOf(TelegramRecentEntry(origin,playedAt)) + old.filterNot { it.origin == origin })
             .take(TELEGRAM_RECENT_LIMIT)
-        // A commit can finish on the I/O dispatcher just as an account, probe or
-        // grant retires. Preserve the exact prior owner record in that case, even
-        // if the observer coroutine itself was cancelled during the atomic write.
+        val previous = encode(owner,old)
+        // The disk transaction is bounded and non-cancellable, but every authority
+        // check is live. A prior-state journal precedes the candidate write. The
+        // commit linearization is the live guard *after* candidate durability,
+        // before clearing the marker. Retirement before that check aborts; if
+        // rollback fails the marker remains and all reads recover or fail closed.
         withContext(NonCancellable) {
-            if (!writeLocked(origin.owner,next,stillWanted)) false
-            else if (stillWanted()) true
-            else {
-                writeLocked(origin.owner,old) { true }
+            if (!stillWanted()) return@withContext false
+            try {
+                storage.writeJournal(owner,previous)
+                if (!stillWanted()) {
+                    recoverLocked(owner,previous)
+                    return@withContext false
+                }
+                try {
+                    storage.write(owner,encode(owner,next))
+                } catch (_: Exception) {
+                    recoverLocked(owner,previous)
+                    return@withContext false
+                }
+                if (!stillWanted()) {
+                    recoverLocked(owner,previous)
+                    return@withContext false
+                }
+                // A failed/uncertain finalization leaves the marker for reopen
+                // recovery. If deletion actually completed, the prior guard was
+                // valid at the commit point; it was not an aborted listen.
+                storage.clearJournal(owner)
+                true
+            } catch (_: Exception) {
                 false
+            } finally {
+                // Even an unresolved rollback must reload as unavailable, rather
+                // than leave a currently visible snapshot pretending disk is OK.
+                telegramRecentDiskRevision.update { it + 1L }
             }
         }
     }
@@ -167,19 +222,26 @@ internal class TelegramRecentStore(private val storage: TelegramMusicStorage) {
     suspend fun removeDenied(denial: TelegramMusicDenial, stillWanted: () -> Boolean): Boolean =
         removeDeniedScopes(denial.identity,setOf(denial),stillWanted)
 
-    suspend fun removeDeniedScopes(identity: TelegramMusicIdentity, denials: Set<TelegramMusicDenial>, stillWanted: () -> Boolean): Boolean = lock.withLock {
+    suspend fun removeDeniedScopes(identity: TelegramMusicIdentity, denials: Set<TelegramMusicDenial>, stillWanted: () -> Boolean): Boolean = telegramRecentDiskLock.withLock {
         val scoped = denials.filter { it.identity == identity }
         if (scoped.isEmpty()) return@withLock true
         val owner = identity.owner
         val old = (readLocked(owner,stillWanted) as? TelegramRecentRead.Ready)?.entries ?: return@withLock false
         val kept = old.filterNot { entry -> scoped.any { it.matches(entry.origin) } }
         if (kept == old) return@withLock true
-        writeLocked(owner,kept,stillWanted)
+        if (!stillWanted()) return@withLock false
+        // A denial only removes previously stored refs. No candidate addition,
+        // so no rollback to a denied record is needed on authority retirement.
+        try {
+            storage.write(owner,encode(owner,kept))
+            telegramRecentDiskRevision.update { it + 1L }
+            true
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
     }
 }
 
 @Composable
-internal expect fun rememberTelegramRecentStorage(): TelegramMusicStorage?
+internal expect fun rememberTelegramRecentStorage(): TelegramRecentStorage?
 
 /** Hook at workspace lifetime. Only this store is exposed; the UI must resolve
  * every origin through the verified metadata-only gateway before displaying it. */
@@ -190,7 +252,7 @@ internal val LocalTelegramRecentStore = staticCompositionLocalOf<TelegramRecentS
 internal fun rememberTelegramRecentHistory(
     session: MusicSession,
     gateway: TelegramMusicGateway?,
-    storageOverride: TelegramMusicStorage? = null,
+    storageOverride: TelegramRecentStorage? = null,
     elapsedClockOverride: (() -> Long)? = null,
     onSampleObserved: ((TelegramRecentSample?) -> Unit)? = null,
 ): TelegramRecentStore? {

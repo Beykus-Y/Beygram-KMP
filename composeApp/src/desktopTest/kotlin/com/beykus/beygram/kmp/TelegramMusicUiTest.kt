@@ -214,10 +214,14 @@ class TelegramMusicUiTest {
             override suspend fun clear(owner: Long) {}
         }
         val recentRecords = mutableMapOf<Long,String>()
-        val recentStorage = object : TelegramMusicStorage {
+        val recentJournals = mutableMapOf<Long,String>()
+        val recentStorage = object : TelegramRecentStorage {
             override suspend fun read(owner: Long): String? = recentRecords[owner]
             override suspend fun write(owner: Long,value: String) { recentRecords[owner] = value }
             override suspend fun clear(owner: Long) { recentRecords.remove(owner) }
+            override suspend fun readJournal(owner: Long) = recentJournals[owner]
+            override suspend fun writeJournal(owner: Long,value: String) { recentJournals[owner] = value }
+            override suspend fun clearJournal(owner: Long) { recentJournals.remove(owner) }
         }
         val deck = object : MusicDeck {
             override val supportsCatalogStreams = false

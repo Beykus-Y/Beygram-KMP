@@ -513,17 +513,26 @@ class TelegramMusicTdDesktopTest {
     @Test fun recentOriginStoreReopensPrivateFileWithoutPlaybackMetadataOrForeignOwner() = runBlocking {
         val root = Files.createTempDirectory("telegram-music-recent-storage")
         try {
-            val storage = DesktopTelegramMusicStorage(root.resolve("recent"))
+            val storage = DesktopTelegramRecentStorage(root.resolve("recent"))
             val origin = TelegramMusicOrigin(99,42,8)
             val store = TelegramRecentStore(storage)
             assertTrue(store.record(origin,10_000L) { true })
-            val reopened = TelegramRecentStore(DesktopTelegramMusicStorage(root.resolve("recent")))
+            val reopened = TelegramRecentStore(DesktopTelegramRecentStorage(root.resolve("recent")))
             assertEquals(listOf(TelegramRecentEntry(origin,10_000L)),
                 assertIs<TelegramRecentRead.Ready>(reopened.load(99) { true }).entries)
             assertTrue(assertIs<TelegramRecentRead.Ready>(reopened.load(100) { true }).entries.isEmpty())
             val raw = Files.readString(root.resolve("recent").resolve("99.json"))
             assertFalse(raw.contains("title")); assertFalse(raw.contains("artist"))
             assertFalse(raw.contains("file")); assertFalse(raw.contains("path"))
+            // Simulate process death after candidate replacement but before
+            // marker finalization. A fresh storage instance must recover the
+            // journal, never expose the candidate as a committed listen.
+            storage.writeJournal(99,raw)
+            storage.write(99,raw.replace("\"message\":8","\"message\":9"))
+            val afterRestart = TelegramRecentStore(DesktopTelegramRecentStorage(root.resolve("recent")))
+            assertEquals(listOf(TelegramRecentEntry(origin,10_000L)),
+                assertIs<TelegramRecentRead.Ready>(afterRestart.load(99) { true }).entries)
+            assertNull(storage.readJournal(99))
             assertTrue(reopened.removeDenied(TelegramMusicDenial(TelegramMusicIdentity(99,1,1),42)) { true })
             assertTrue(assertIs<TelegramRecentRead.Ready>(store.load(99) { true }).entries.isEmpty())
         } finally { root.toFile().deleteRecursively() }

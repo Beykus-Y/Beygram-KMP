@@ -75,10 +75,60 @@ internal actual fun rememberTelegramMusicStorage(): TelegramMusicStorage? = reme
     DesktopTelegramMusicStorage(root.resolve("telegram-music-resume-v1"))
 }
 
+/** Recent records use a separate private, atomically replaced prior-state journal.
+ * POSIX directory sync orders journal publication, data replacement and marker
+ * deletion across process restart. Windows uses the existing atomic replacement
+ * and file force contract; no claim about sudden system-wide power loss. */
+internal class DesktopTelegramRecentStorage(private val dir: Path) : TelegramRecentStorage {
+    private val pendingDir = dir.resolve("pending")
+    private val data = DesktopTelegramMusicStorage(dir)
+    private val pending = DesktopTelegramMusicStorage(pendingDir)
+
+    private suspend fun syncDirectory(path: Path) = withContext(Dispatchers.IO) {
+        if (Files.exists(path,NOFOLLOW_LINKS)) {
+            require(Files.isDirectory(path,NOFOLLOW_LINKS))
+            if (Files.getFileStore(path).supportsFileAttributeView("posix"))
+                java.nio.channels.FileChannel.open(path,READ,NOFOLLOW_LINKS).use { it.force(true) }
+        }
+        Unit
+    }
+
+    override suspend fun read(owner: Long): String? = data.read(owner)
+    override suspend fun write(owner: Long,value: String) {
+        data.write(owner,value)
+        syncDirectory(dir)
+    }
+    override suspend fun clear(owner: Long) {
+        data.clear(owner)
+        syncDirectory(dir)
+    }
+    override suspend fun readJournal(owner: Long): String? {
+        withContext(Dispatchers.IO) { if (Files.exists(dir,NOFOLLOW_LINKS)) require(Files.isDirectory(dir,NOFOLLOW_LINKS)) }
+        return pending.read(owner)
+    }
+    override suspend fun writeJournal(owner: Long,value: String) {
+        withContext(Dispatchers.IO) {
+            Files.createDirectories(dir)
+            require(Files.isDirectory(dir,NOFOLLOW_LINKS))
+            if (Files.getFileStore(dir).supportsFileAttributeView("posix"))
+                Files.setPosixFilePermissions(dir,PosixFilePermissions.fromString("rwx------"))
+        }
+        pending.write(owner,value)
+        syncDirectory(pendingDir)
+        syncDirectory(dir)
+        dir.parent?.let { syncDirectory(it) }
+    }
+    override suspend fun clearJournal(owner: Long) {
+        pending.clear(owner)
+        check(pending.read(owner) == null)
+        syncDirectory(pendingDir)
+    }
+}
+
 @Composable
-internal actual fun rememberTelegramRecentStorage(): TelegramMusicStorage? = remember {
+internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? = remember {
     val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
     val root = if (appData != null) Path.of(appData,"BeyGram-KMP")
         else Path.of(System.getProperty("user.home"),".beygram-kmp")
-    DesktopTelegramMusicStorage(root.resolve("telegram-music-recent-v1"))
+    DesktopTelegramRecentStorage(root.resolve("telegram-music-recent-v1"))
 }

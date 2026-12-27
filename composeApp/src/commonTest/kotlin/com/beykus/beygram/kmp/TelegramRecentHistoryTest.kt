@@ -1,6 +1,8 @@
 package com.beykus.beygram.kmp
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -109,12 +111,16 @@ class TelegramRecentHistoryTest {
         assertNull(session.telegramRecentSample())
     }
 
-    private class Storage : TelegramMusicStorage {
+    private class Storage : TelegramRecentStorage {
         val values = mutableMapOf<Long,String>()
+        val journals = mutableMapOf<Long,String>()
         var writes = 0
         override suspend fun read(owner: Long) = values[owner]
         override suspend fun write(owner: Long,value: String) { writes++; values[owner] = value }
         override suspend fun clear(owner: Long) { values.remove(owner) }
+        override suspend fun readJournal(owner: Long) = journals[owner]
+        override suspend fun writeJournal(owner: Long,value: String) { journals[owner] = value }
+        override suspend fun clearJournal(owner: Long) { journals.remove(owner) }
     }
 
     @Test fun durableOriginsNewestFirstDeduplicateAndCapWithoutMetadataOrCrossOwner() = runTest {
@@ -145,13 +151,17 @@ class TelegramRecentHistoryTest {
         val values = mutableMapOf<Long,String>()
         var allowed = true
         var retireOnWrite = false
-        val storage = object : TelegramMusicStorage {
+        val journals = mutableMapOf<Long,String>()
+        val storage = object : TelegramRecentStorage {
             override suspend fun read(owner: Long) = values[owner]
             override suspend fun write(owner: Long,value: String) {
                 values[owner] = value
                 if (retireOnWrite) { retireOnWrite = false; allowed = false }
             }
             override suspend fun clear(owner: Long) { values.remove(owner) }
+            override suspend fun readJournal(owner: Long) = journals[owner]
+            override suspend fun writeJournal(owner: Long,value: String) { journals[owner] = value }
+            override suspend fun clearJournal(owner: Long) { journals.remove(owner) }
         }
         val store = TelegramRecentStore(storage)
         assertTrue(store.record(origin(1),100) { allowed })
@@ -159,6 +169,86 @@ class TelegramRecentHistoryTest {
         assertFalse(store.record(origin(2),200) { allowed })
         assertEquals(listOf(TelegramRecentEntry(origin(1),100L)),
             assertIs<TelegramRecentRead.Ready>(store.load(99) { true }).entries)
+    }
+
+    @Test fun failedRollbackLeavesDurableMarkerAndReopenFailsClosedUntilRecovered() = runTest {
+        val values = mutableMapOf<Long,String>()
+        val journals = mutableMapOf<Long,String>()
+        var allowed = true
+        var retireOnWrite = false
+        var failRecovery = false
+        fun storage() = object : TelegramRecentStorage {
+            override suspend fun read(owner: Long) = values[owner]
+            override suspend fun write(owner: Long,value: String) {
+                if (failRecovery) error("Injected rollback failure")
+                values[owner] = value
+                if (retireOnWrite) { retireOnWrite = false; allowed = false; failRecovery = true }
+            }
+            override suspend fun clear(owner: Long) { values.remove(owner) }
+            override suspend fun readJournal(owner: Long) = journals[owner]
+            override suspend fun writeJournal(owner: Long,value: String) { journals[owner] = value }
+            override suspend fun clearJournal(owner: Long) { journals.remove(owner) }
+        }
+        val original = TelegramRecentStore(storage())
+        assertTrue(original.record(origin(1),100) { allowed })
+        retireOnWrite = true
+        assertFalse(original.record(origin(2),200) { allowed })
+        assertTrue(values.getValue(99L).contains("\"message\":2"))
+        assertTrue(journals.containsKey(99L))
+        val reopened = TelegramRecentStore(storage())
+        assertEquals(TelegramRecentRead.Unavailable,reopened.load(99) { true })
+        assertFalse(reopened.record(origin(3),300) { true })
+        assertTrue(journals.containsKey(99L))
+        failRecovery = false
+        assertEquals(listOf(TelegramRecentEntry(origin(1),100L)),
+            assertIs<TelegramRecentRead.Ready>(reopened.load(99) { true }).entries)
+        assertFalse(journals.containsKey(99L))
+    }
+
+    @Test fun overlappingRemountedInstancesSerializeRollbackBeforeNewerCommit() = runTest {
+        val values = mutableMapOf<Long,String>()
+        val journals = mutableMapOf<Long,String>()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var hold = false
+        var failOnce = false
+        var allowed = true
+        var secondWrites = 0
+        fun storage(second: Boolean = false) = object : TelegramRecentStorage {
+            override suspend fun read(owner: Long) = values[owner]
+            override suspend fun write(owner: Long,value: String) {
+                if (second) secondWrites++
+                if (failOnce) { failOnce = false; error("First rollback fails") }
+                values[owner] = value
+                if (hold) {
+                    hold = false
+                    entered.complete(Unit)
+                    release.await()
+                    allowed = false
+                    failOnce = true
+                }
+            }
+            override suspend fun clear(owner: Long) { values.remove(owner) }
+            override suspend fun readJournal(owner: Long) = journals[owner]
+            override suspend fun writeJournal(owner: Long,value: String) { journals[owner] = value }
+            override suspend fun clearJournal(owner: Long) { journals.remove(owner) }
+        }
+        val first = TelegramRecentStore(storage())
+        val remounted = TelegramRecentStore(storage(true))
+        assertTrue(first.record(origin(1),100) { allowed })
+        hold = true
+        val oldWrite = async { first.record(origin(2),200) { allowed } }
+        entered.await()
+        val newWrite = async { remounted.record(origin(3),300) { true } }
+        runCurrent()
+        assertFalse(newWrite.isCompleted)
+        assertEquals(0,secondWrites)
+        release.complete(Unit)
+        assertFalse(oldWrite.await())
+        assertTrue(newWrite.await())
+        assertEquals(listOf(TelegramRecentEntry(origin(3),300L),TelegramRecentEntry(origin(1),100L)),
+            assertIs<TelegramRecentRead.Ready>(remounted.load(99) { true }).entries)
+        assertTrue(journals.isEmpty())
     }
 
     @Test fun invalidForeignOrMalformedRecordsAreNeverOverwrittenAsEmpty() = runTest {

@@ -7,4 +7,4 @@ import androidx.compose.runtime.Composable
 internal actual fun rememberTelegramMusicStorage(): TelegramMusicStorage? = null
 
 @Composable
-internal actual fun rememberTelegramRecentStorage(): TelegramMusicStorage? = null
+internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? = null
