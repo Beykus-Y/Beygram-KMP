@@ -4,7 +4,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.SemanticsActions
 import com.beykus.beygram.kmp.search.ChatSearchCriteria
 import com.beykus.beygram.kmp.search.ChatSearchGateway
 import com.beykus.beygram.kmp.search.ChatSearchHit
@@ -180,7 +179,7 @@ class DesktopAppTest {
             onNodeWithTag("attachmentSendBatch").assertDoesNotExist()
         }
 
-    @Test fun reorderedDraftSurvivesActualHistoricalRouteAndCannotBeChangedOrSentThroughStaleActions() =
+    @Test fun reorderedDraftSurvivesActualHistoricalRouteAndRejectsDisabledTouchesUntilLatest() =
         runDesktopComposeUiTest(1120,820) {
             val a = LocalDocument("/fixture/a.txt","first.txt")
             val b = LocalDocument("/fixture/b.txt","second.txt")
@@ -221,43 +220,37 @@ class DesktopAppTest {
                 val first = onNodeWithText("first.txt").fetchSemanticsNode().boundsInRoot.top
                 assertTrue(second < first, "Review order must remain second, first")
             }
-            fun action(tag: String): () -> Boolean = requireNotNull(
-                onNodeWithTag(tag,useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
-            )
             setContent { App(gateway,picker,enableNotifications = false) }
             onNodeWithText("Inbox fixture").performClick()
             onNodeWithText("Latest attachment fixture").assertIsDisplayed()
             onNodeWithContentDescription("Прикрепить файл").performClick()
             onNodeWithTag("attachmentEarlier-1").performClick()
             assertOrder()
-            val retainedMove = action("attachmentLater-0")
-            val retainedSend = action("attachmentSendBatch")
             runOnIdle { assertTrue(base.documents.isEmpty()) }
 
             onNodeWithContentDescription("Поиск по сообщениям").performClick()
             onNodeWithTag("chatSearchQuery").performTextInput("historical")
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithTag("chatSearchResult-20",useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithTag("chatSearchResult-20").performClick()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithTag("chatSearchLatest",useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("Historical attachment target").assertIsDisplayed()
-            onNodeWithTag("attachmentLater-0").assertIsNotEnabled()
-            onNodeWithTag("attachmentEarlier-1").assertIsNotEnabled()
-            onNodeWithTag("attachmentSendBatch").assertIsNotEnabled()
-            runOnIdle {
-                // Both accessibility callbacks were obtained in the live window.
-                // The latest action guard, not just disabled visuals, must reject them.
-                retainedMove()
-                retainedSend()
-                assertTrue(base.documents.isEmpty())
-            }
+            // Actual touches on the currently displayed disabled controls, not a stale
+            // Compose semantics action whose modifier node may already be detached.
+            onNodeWithTag("attachmentLater-0").assertIsDisplayed().assertIsNotEnabled()
+                .performTouchInput { click() }
+            onNodeWithTag("attachmentEarlier-1").assertIsDisplayed().assertIsNotEnabled()
+                .performTouchInput { click() }
+            onNodeWithTag("attachmentSendBatch").assertIsDisplayed().assertIsNotEnabled()
+                .performTouchInput { click() }
+            runOnIdle { assertTrue(base.documents.isEmpty()) }
             assertOrder()
 
             onNodeWithTag("chatSearchLatest").performClick()
-            waitUntil(6_000) {
+            waitUntil(timeoutMillis = 6_000) {
                 onAllNodesWithText("Latest attachment fixture").fetchSemanticsNodes().isNotEmpty() &&
                     onAllNodes(hasTestTag("attachmentSendBatch") and isEnabled(),useUnmergedTree = true)
                         .fetchSemanticsNodes().isNotEmpty()

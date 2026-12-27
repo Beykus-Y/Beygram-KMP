@@ -301,10 +301,13 @@ class AttachmentDraftTest {
         draft.move(c,-1)
         assertEquals(listOf(a,c,b), draft.entries.map { it.document })
         assertTrue(draft.canMove(a,1))
+        // These are the exact production draft operations called by the review's
+        // Move/Send callbacks. Keep the application operations, not a detached UI node.
         val retainedMove = { draft.move(a,1) }
         val retainedSend: suspend () -> Unit = { draft.sendAll { sent += it } }
 
         latest = false
+        assertFalse(draft.canSend)
         assertFalse(draft.canMove(a,1))
         assertFalse(draft.canMove(b,-1))
         retainedMove()
