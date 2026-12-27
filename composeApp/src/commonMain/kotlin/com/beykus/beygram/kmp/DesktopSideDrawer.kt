@@ -68,6 +68,10 @@ class DesktopDrawerNavigation {
     var contactsRequests by mutableIntStateOf(0)
         private set
 
+    var callsRequests by mutableIntStateOf(0)
+        private set
+
+    fun requestCalls() { callsRequests++ }
     fun requestSaved() { savedRequests++ }
     fun requestContacts() { contactsRequests++ }
 }
@@ -89,6 +93,7 @@ fun DesktopSideDrawer(
     onSettings: (() -> Unit)?,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onCalls: (() -> Unit)? = null,
 ) {
     val p = workspaceColors()
     val geometry = workspaceGeometry()
@@ -174,6 +179,7 @@ fun DesktopSideDrawer(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 DrawerMenuItem(DesktopGlyph.Saved, "Избранное", onSaved, Modifier.testTag("drawerItemSaved"))
+                if (onCalls != null) DrawerMenuItem(DesktopGlyph.Phone, "Звонки", onCalls, Modifier.testTag("drawerItemCalls"))
                 DrawerMenuItem(DesktopGlyph.Users, "Контакты", onContacts, Modifier.testTag("drawerItemContacts"))
                 DrawerMenuItem(DesktopGlyph.Music, "Музыка", onMusic, Modifier.testTag("drawerItemMusic"))
                 if (onAppearance != null) {

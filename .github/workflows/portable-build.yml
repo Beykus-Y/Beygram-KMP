@@ -14,6 +14,7 @@ on:
       - '*.gradle.kts'
       - 'gradle.properties'
       - '.github/workflows/portable-build.yml'
+      - '.github/scripts/kmp_build.py'
       - '.github/scripts/package-windows.ps1'
       - '.github/scripts/package-linux.sh'
       - '.github/scripts/prove-ota-launcher-version.ps1'
@@ -22,6 +23,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/portable-build.yml
+      - .github/scripts/kmp_build.py
       - .github/scripts/package-windows.ps1
       - .github/scripts/package-linux.sh
       - .github/scripts/prove-ota-launcher-version.ps1
@@ -32,13 +34,16 @@ on:
       - androidApp/build.gradle.kts
 permissions:
   contents: read
+env:
+  PUBLIC_APPLICATION_BUILD: ${{ github.repository == 'Beykus-Y/Beygram-KMP' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) && '1' || '0' }}
+  PYTHONDONTWRITEBYTECODE: '1'
 concurrency:
   group: portable-test-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   windows-portable:
     runs-on: windows-latest
-    timeout-minutes: 28
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -46,10 +51,23 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - name: Build install-independent Windows image
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
+      - name: Build anonymous install-independent Windows image
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
         env:
           BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
         run: .\gradlew.bat :composeApp:createDistributable --stacktrace
+      - name: Build trusted public Windows image with application configuration
+        if: env.PUBLIC_APPLICATION_BUILD == '1'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          MP3_SALT: ${{ secrets.MP3_SALT }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        shell: bash
+        run: python .github/scripts/kmp_build.py public-application-build --target windows --commit "$GITHUB_SHA"
       - name: Zip, extract and launch the packaged Windows executable
         shell: pwsh
         run: .github/scripts/package-windows.ps1
@@ -58,13 +76,13 @@ jobs:
         run: .github/scripts/prove-ota-launcher-version.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: BeyGram-KMP-Windows-Portable
+          name: BeyGram-KMP-Windows-Portable${{ env.PUBLIC_APPLICATION_BUILD == '1' && '-AppConfig' || '' }}
           path: out/windows/
           retention-days: 7
           if-no-files-found: error
   linux-portable:
     runs-on: ubuntu-latest
-    timeout-minutes: 28
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -72,21 +90,33 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - name: Build install-independent Linux x64 image
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
+      - name: Build anonymous install-independent Linux x64 image
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
         env:
           BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
         run: bash gradlew :composeApp:createDistributable --stacktrace
+      - name: Build trusted public Linux x64 image with application configuration
+        if: env.PUBLIC_APPLICATION_BUILD == '1'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          MP3_SALT: ${{ secrets.MP3_SALT }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        run: python3 .github/scripts/kmp_build.py public-application-build --target linux --commit "$GITHUB_SHA"
       - name: Archive, extract and launch the actual Linux native package without network or host Java
         run: bash .github/scripts/package-linux.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: BeyGram-KMP-Linux-x64-Portable
+          name: BeyGram-KMP-Linux-x64-Portable${{ env.PUBLIC_APPLICATION_BUILD == '1' && '-AppConfig' || '' }}
           path: out/linux/
           retention-days: 7
           if-no-files-found: error
   android-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -94,6 +124,7 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        if: env.PUBLIC_APPLICATION_BUILD == '0'
       - name: Build debug and unsigned release APKs
         env:
           BEYGRAM_EMBED_TELEGRAM_APP_IDENTITY: '0'
@@ -110,12 +141,24 @@ jobs:
           arch: x86_64
           target: default
           script: bash .github/scripts/launch-android.sh && bash .github/scripts/prove-ota-android.sh
-      - name: Stage the exact tested debug APK plus unsigned APK and hashes
+      - name: Rebuild downloadable Android APKs with application configuration after anonymous emulator checks
+        if: env.PUBLIC_APPLICATION_BUILD == '1'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.OAUTH_CLIENT_SECRET }}
+          MP3_SALT: ${{ secrets.MP3_SALT }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        run: python3 .github/scripts/kmp_build.py public-application-build --target android --commit "$GITHUB_SHA"
+      - name: Stage debug APK plus unsigned APK and hashes
         run: |
           set -euo pipefail
           mkdir -p out/android
           cp androidApp/build/outputs/apk/debug/androidApp-debug.apk out/android/BeyGram-KMP-debug.apk
           cp androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk out/android/BeyGram-KMP-release-unsigned.apk
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then sdkmanager 'build-tools;36.0.0'; fi
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify out/android/BeyGram-KMP-debug.apk
           cp docs/portable-builds.md out/android/SETUP.md
           git rev-parse HEAD > out/android/BUILD-COMMIT.txt
           (
@@ -125,7 +168,7 @@ jobs:
           )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: BeyGram-KMP-Android-APKs
+          name: BeyGram-KMP-Android-APKs${{ env.PUBLIC_APPLICATION_BUILD == '1' && '-AppConfig' || '' }}
           path: out/android/
           retention-days: 7
           if-no-files-found: error

@@ -52,7 +52,10 @@ internal class TdGlobalSearchController(
     private val tdProvider: () -> TdClient,
     private val onChatLoaded: (Chat) -> Unit,
     private val issueAvatar: (Chat) -> ChatMediaRef?,
+    private val loadChat: suspend (TdClient, Long) -> Chat,
 ) : GlobalSearchGateway {
+    constructor(tdProvider: () -> TdClient, onChatLoaded: (Chat) -> Unit, issueAvatar: (Chat) -> ChatMediaRef?) :
+        this(tdProvider, onChatLoaded, issueAvatar, { client, id -> client.send(GetChat(chatId = id)) })
     private val td: TdClient get() = tdProvider()
 
     override suspend fun searchGlobalChats(query: String, limit: Int): Result<GlobalSearchPage<GlobalSearchChatItem>> =
@@ -143,7 +146,7 @@ internal class TdGlobalSearchController(
             val batch = chunk.map { id ->
                 async {
                     try {
-                        val chat = td.send(GetChat(chatId = id))
+                        val chat = loadChat(td, id)
                         onChatLoaded(chat)
                         val isBot = (chat.type as? ChatTypePrivate)?.let { priv ->
                             try {
@@ -204,7 +207,7 @@ internal class TdGlobalSearchController(
             chunk.map { chatId ->
                 chatId to async {
                     try {
-                        td.send(GetChat(chatId = chatId)).title
+                        loadChat(td, chatId).title
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {

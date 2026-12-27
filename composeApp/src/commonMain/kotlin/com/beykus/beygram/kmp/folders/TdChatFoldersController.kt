@@ -269,7 +269,10 @@ internal class TdChatFoldersController(
                     access.requireCurrent()
                     if (generation != epoch) throw ArchiveOwnerChanged()
                     updateLoadState(target) {
-                        it.copy(loading = false, hasMore = hasMore, loadedOnce = true, error = false)
+                        // The presentation window cannot grow beyond MAX_CHAT_WINDOW.
+                        // Like Archive, stop pagination after a successful capped read even
+                        // if TDLib still reports more; native position updates remain independent.
+                        it.copy(loading = false, hasMore = hasMore && window < MAX_CHAT_WINDOW, loadedOnce = true, error = false)
                     }
                 }
             } catch (e: Throwable) {

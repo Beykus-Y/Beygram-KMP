@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 /** Runtime ReplyQuote from Android 0.0.9.0, without a fake jump affordance.
  * A caller may display only already verified, read-only metadata. */
 @Composable
-fun TimelineReplyQuote(title: String, text: String, modifier: Modifier = Modifier) {
+fun TimelineReplyQuote(title: String, text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
     val p = workspaceColors()
     val g = workspaceGeometry()
     val radius = if (g.classic) 4.dp else if (g.tonal) 12.dp else 14.dp
@@ -37,8 +37,8 @@ fun TimelineReplyQuote(title: String, text: String, modifier: Modifier = Modifie
             .padding(start = 11.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
     ) {
         Text(title, Modifier.fillMaxWidth().testTag("timelineReplyTitle"), color = p.accentInk,
-            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = workspaceChatTextStyle(compact), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(text, Modifier.fillMaxWidth().testTag("timelineReplyText"), color = p.muted,
-            fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            fontSize = 13.sp, lineHeight = 17.sp, style = workspaceChatTextStyle(compact), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

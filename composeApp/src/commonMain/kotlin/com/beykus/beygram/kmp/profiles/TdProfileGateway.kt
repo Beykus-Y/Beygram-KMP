@@ -23,7 +23,16 @@ internal class TdProfileGateway(
     private val avatarRef: (Long, File?) -> ChatMediaRef? = { _, _ -> null },
     private val scopeMedia: (Long, Message) -> ChatMediaSummary? = { _, _ -> null },
     private val selfAvatarRef: (File?) -> ChatMediaRef? = { null },
+    private val loadChat: suspend (TdClient, Long) -> Chat,
 ) : ProfileGateway {
+    constructor(
+        tdProvider: () -> TdClient,
+        onChatSeen: (Chat) -> Unit = {},
+        avatarRef: (Long, File?) -> ChatMediaRef? = { _, _ -> null },
+        scopeMedia: (Long, Message) -> ChatMediaSummary? = { _, _ -> null },
+        selfAvatarRef: (File?) -> ChatMediaRef? = { null },
+    ) : this(tdProvider, onChatSeen, avatarRef, scopeMedia, selfAvatarRef,
+        { client, id -> client.send(GetChat(chatId = id)) })
     constructor(
         td: TdClient,
         onChatSeen: (Chat) -> Unit = {},
@@ -92,7 +101,7 @@ internal class TdProfileGateway(
     }
 
     override suspend fun chatProfile(chatId: Long): ProfileInfo {
-        val chat = td.send(GetChat(chatId = chatId))
+        val chat = loadChat(td, chatId)
         onChatSeen(chat)
         return when (val type = chat.type) {
             is ChatTypePrivate -> userProfile(chatId, chat, type.userId)
@@ -197,7 +206,7 @@ internal class TdProfileGateway(
 
     override suspend fun loadMembers(chatId: Long, offset: Int, limit: Int): List<ProfileMember> {
         if (offset < 0 || limit !in 1..200) return emptyList()
-        val chat = td.send(GetChat(chatId = chatId))
+        val chat = loadChat(td, chatId)
         onChatSeen(chat)
         return when (val type = chat.type) {
             is ChatTypeBasicGroup -> {

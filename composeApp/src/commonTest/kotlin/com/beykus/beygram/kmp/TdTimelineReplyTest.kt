@@ -176,6 +176,122 @@ class TdTimelineReplyTest {
         } }
     }
 
+    @Test fun sharedFreshChatPrivacyFromMusicRevokesBothViewsButNonAudioAndUnrelatedDoNot(): Unit = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val call = callFixtureRow(80, 42)
+            val native = fixture().apply {
+                chatIds += 88L
+                chatHistories.getValue(42).add(call)
+                callSearchPages.value = mapOf("" to EngineTdFixture.CallSearchFixturePage(listOf(call)))
+            }
+            val gateway = TdGateway("fixture-shared-chat-privacy", native, GhostModeController())
+            try {
+                // iOS currently does not expose a Telegram music-file gateway.
+                // Android/Desktop run the cross-authority native regression.
+                val music = gateway.telegramMusicGateway
+                if (!music.supported) return@withTimeout
+                loginEngineGatewayToReady(gateway)
+                val reply = open(gateway)
+                val calls = assertNotNull(gateway.openCallHistory(gateway.callHistoryProbe.value))
+                try {
+                    val quote = assertIs<ReplyPreviewFetch.Found>(reply.preview(101, 100)).quote
+                    calls.loadMore()
+                    assertEquals(listOf(80L), calls.state.value.rows.map { it.messageId })
+                    val identity = assertNotNull(music.identity.first { it != null })
+                    // A true fresh GetMessage which is not audio denies only the music origin,
+                    // not the chat, timeline quote, or existing call metadata.
+                    for (id in listOf(100L, 80L)) {
+                        assertEquals(TelegramMusicLookup.Denied, music.inspect(TelegramMusicOrigin(99, 42, id), identity))
+                        assertTrue(reply.retains(quote))
+                        assertTrue(calls.isCurrent())
+                    }
+                    native.chatProtected += 88L
+                    gateway.chats()
+                    assertTrue(reply.retains(quote))
+                    assertTrue(calls.isCurrent())
+                    // The shared observer must discover fresh chat privacy from a real existing
+                    // music gateway GetChat RPC, without another native update or extra read.
+                    native.chatAutoDelete[42] = 60
+                    val reads = native.requestsOf("getChat").size
+                    assertEquals(TelegramMusicLookup.Denied, music.inspect(TelegramMusicOrigin(99, 42, 101), identity))
+                    assertEquals(reads + 1, native.requestsOf("getChat").size)
+                    assertFalse(reply.retains(quote))
+                    assertFalse(calls.isCurrent())
+                } finally { reply.close(); calls.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
+    @Test fun sharedGetChatReceiptSignalsCannotExposeOtherPublishedPrivateView(): Unit = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val call = callFixtureRow(80, 42)
+            val native = fixture().apply {
+                chatHistories.getValue(42).add(call)
+                callSearchPages.value = mapOf("" to EngineTdFixture.CallSearchFixturePage(listOf(call)))
+            }
+            val gateway = TdGateway("fixture-shared-chat-signal-order", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val reply = open(gateway)
+                val calls = assertNotNull(gateway.openCallHistory(gateway.callHistoryProbe.value))
+                try {
+                    val quote = assertIs<ReplyPreviewFetch.Found>(reply.preview(101, 100)).quote
+                    calls.loadMore()
+                    assertEquals(listOf(80L), calls.state.value.rows.map { it.messageId })
+                    assertTrue(reply.retains(quote))
+                    // Unconfined observers check the opposite view at the actual
+                    // publication signal, not after the native read returns.
+                    val beforeCall = gateway.callHistoryRevision.value
+                    val beforeReply = reply.revisionNow().receipt
+                    val replyValidAtCallSignal = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        gateway.callHistoryRevision.first { it > beforeCall }
+                        reply.retains(quote)
+                    }
+                    val callsValidAtReplySignal = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        reply.changes.first { it.receipt > beforeReply }
+                        calls.isCurrent()
+                    }
+                    // Metadata is discovered through the actual existing chat-list
+                    // GetChat; no native update or music denial can hide the race.
+                    native.chatProtected += 42L
+                    gateway.chats()
+                    assertFalse(replyValidAtCallSignal.await())
+                    assertFalse(callsValidAtReplySignal.await())
+                    assertFalse(reply.retains(quote))
+                    assertFalse(calls.isCurrent())
+                } finally { reply.close(); calls.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
+    @Test fun ownCallPageGetChat404RevokesQuoteWithoutRetiringUnpublishedCallPage(): Unit = runTest {
+        withContext(Dispatchers.Default) { withTimeout(15_000) {
+            val call = callFixtureRow(80, 42)
+            val native = fixture().apply {
+                chatHistories.getValue(42).add(call)
+                callSearchPages.value = mapOf("" to EngineTdFixture.CallSearchFixturePage(listOf(call)))
+            }
+            val gateway = TdGateway("fixture-shared-chat-404", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val reply = open(gateway)
+                val calls = assertNotNull(gateway.openCallHistory(gateway.callHistoryProbe.value))
+                try {
+                    val quote = assertIs<ReplyPreviewFetch.Found>(reply.preview(101, 100)).quote
+                    native.failGetChatIds += 42L
+                    val reads = native.requestsOf("getChat").size
+                    calls.loadMore()
+                    assertEquals(reads + 1, native.requestsOf("getChat").size)
+                    assertTrue(calls.isCurrent(), "An own in-flight denial may omit an unpublished row without retiring the view")
+                    assertTrue(calls.state.value.loadedOnce)
+                    assertFalse(calls.state.value.failed)
+                    assertTrue(calls.state.value.rows.isEmpty())
+                    assertFalse(reply.retains(quote))
+                } finally { reply.close(); calls.close() }
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun delayedSourceCannotPublishAcrossDeletionOrReadyHold(): Unit = runTest {
         withContext(Dispatchers.Default) { withTimeout(15_000) {
             val native = fixture()

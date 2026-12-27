@@ -77,6 +77,8 @@ data class ChatWorkspaceState(
     val selectedChat: UiChat? = null,
     /** True only when the loaded history has a proven native beginning, not merely a disabled paging button. */
     val historyStartKnown: Boolean = false,
+    /** Opaque current Main/custom list and verified-owner scope for automatic page deduplication. */
+    val chatListPagingKey: Any? = null,
 )
 
 data class ChatWorkspaceActions(
@@ -147,7 +149,9 @@ data class ChatWorkspaceHooks(
     val compactContactsSelected: Boolean = false,
     val onCompactChats: (() -> Unit)? = null,
     /** Read-only in-message reply preview; separate from the composer reply/edit strip. */
-    val messageReplySlot: (@Composable (UiMessage) -> Unit)? = null,
+    val messageReplySlot: (@Composable (UiMessage, Boolean) -> Unit)? = null,
+    val compactCallsAvailable: Boolean = false,
+    val compactCallsSelected: Boolean = false,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */
@@ -163,7 +167,7 @@ data class DesktopChromeSlots(
     val compactNavigation: (@Composable () -> Unit)? = null,
     /** Header actions are separate from the bottom navigation on narrow screens. */
     val compactHeaderActions: (@Composable () -> Unit)? = null,
-    val compactListNavigation: (@Composable (contactsAvailable: Boolean, contactsSelected: Boolean, onChats: () -> Unit) -> Unit)? = null,
+    val compactListNavigation: (@Composable (contactsAvailable: Boolean, contactsSelected: Boolean, callsAvailable: Boolean, callsSelected: Boolean, onChats: () -> Unit) -> Unit)? = null,
     val compactLayout: Boolean = false,
     /** A visible host overlay owns system Back instead of the covered chat. */
     val chatBackEnabled: Boolean = true,

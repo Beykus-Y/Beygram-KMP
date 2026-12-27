@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun rememberTimelineReplySlot(
     gateway: TimelineReplyGateway?, chatId: Long?, windowRevision: Long,
-): (@Composable (UiMessage) -> Unit)? {
+): (@Composable (UiMessage, Boolean) -> Unit)? {
     if (gateway == null || chatId == null) return null
     val owner by gateway.replyOwner.collectAsState()
     val probe by gateway.replyProbe.collectAsState()
@@ -39,18 +39,18 @@ internal fun rememberTimelineReplySlot(
         }
     }
     val active = session?.takeIf { it.isCurrent() } ?: return null
-    return { message ->
+    return { message, compact ->
         val target = message.replyTargetId
         if (!message.deleted && target != null) {
             key(active, message.id, target) {
-                TimelineReplyRow(active, message.id, target)
+                TimelineReplyRow(active, message.id, target, compact)
             }
         }
     }
 }
 
 @Composable
-private fun TimelineReplyRow(session: TimelineReplySession, source: Long, target: Long) {
+private fun TimelineReplyRow(session: TimelineReplySession, source: Long, target: Long, compact: Boolean) {
     val revision by session.changes.collectAsState(initial = session.revisionNow())
     var cached by remember(session, source, target) { mutableStateOf<TimelineReplyQuote?>(null) }
     var terminal by remember(session, source, target) { mutableStateOf(false) }
@@ -83,7 +83,7 @@ private fun TimelineReplyRow(session: TimelineReplySession, source: Long, target
     // during the pending barrier, even before its final denial facts commit.
     val shown = cached?.takeIf { session.isStable() && session.retains(it) }
     if (shown != null && revision == session.revisionNow()) {
-        ReplyQuoteSurface(shown.title, shown.text)
+        ReplyQuoteSurface(shown.title, shown.text, compact = compact)
         Spacer(Modifier.height(4.dp))
     }
 }

@@ -2,12 +2,18 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ui.AppearanceStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.awt.image.BufferedImage
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,7 +32,7 @@ class TimelineReplyAppTest {
             contactUsers[5] = Triple("Анна", "", "")
             chatHistories[42] = mutableListOf(
                 tdMessageBase(100, 42, tdTextContent(REPLY_FIXTURE_INCOMING)),
-                localReplyFixture(101, 42, 100),
+                JsonObject(localReplyFixture(101, 42, 100) + ("date" to JsonPrimitive(1_700_086_400))),
             )
         }
         val gateway = TdGateway("fixture-compact-timeline-reply", native, GhostModeController())
@@ -49,6 +55,27 @@ class TimelineReplyAppTest {
             waitUntil(timeoutMillis = 8_000) { exists("timelineReplyQuote") }
             onNodeWithTag("timelineReplyTitle", useUnmergedTree = true).assertTextEquals("Анна")
             onNodeWithTag("timelineReplyText", useUnmergedTree = true).assertTextEquals(REPLY_FIXTURE_QUOTE)
+            // The compact M3 source style is applied to the real native-verified
+            // quote; explicit 13sp/17sp overrides stay intact.
+            fun quoteLayout(tag: String): TextLayoutResult {
+                val layouts = mutableListOf<TextLayoutResult>()
+                onNodeWithTag(tag, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+                return layouts.single()
+            }
+            for (tag in listOf("timelineReplyTitle", "timelineReplyText")) {
+                val style = quoteLayout(tag).layoutInput.style
+                assertEquals(FontFamily.Default, style.fontFamily)
+                assertEquals(0.5.sp, style.letterSpacing)
+                assertEquals(13.sp, style.fontSize)
+            }
+            assertEquals(17.sp, quoteLayout("timelineReplyText").layoutInput.style.lineHeight)
+            // Native timestamps cross a real message-day boundary. The actual
+            // compact date and quote must use the same source typography.
+            val chapter = quoteLayout("historyDateLabel-101").layoutInput.style
+            assertEquals(FontFamily.Default, chapter.fontFamily)
+            assertEquals(0.5.sp, chapter.letterSpacing)
+            assertEquals(13.sp, chapter.fontSize)
             onNodeWithText("RAW_CACHED_REPLY_MUST_NOT_LEAK").assertDoesNotExist()
             onNodeWithTag("timelineReplyQuote", useUnmergedTree = true).assertIsDisplayed().assertHasNoClickAction()
             val quote = onNodeWithTag("timelineReplyQuote", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
@@ -57,6 +84,8 @@ class TimelineReplyAppTest {
             fun compactBounds(tag: String) = onNodeWithTag(tag, useUnmergedTree = true)
                 .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val bubble = compactBounds("compactMessageBubble-101")
+            val chapterBounds = compactBounds("historyDate-101")
+            assertTrue(chapterBounds.bottom <= bubble.top + 1f, "Day chapter precedes its reply bubble")
             val body = compactBounds("compactMessageText-101")
             val meta = compactBounds("compactMessageMeta-101")
             assertEquals(346f, bubble.right, 1f)
