@@ -1,8 +1,10 @@
 package com.beykus.beygram.kmp
 
-import androidx.compose.material.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Color as UiColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
@@ -57,8 +59,12 @@ class AttachmentReviewDesktopTest {
                     override suspend fun choose(): LocalDocument? = null
                     override suspend fun choosePhotos() = files
                 }
+                var flipTheme: (() -> Unit)? = null
                 setContent {
-                    BeyGramTheme { MaterialTheme {
+                    // The same AppearanceHost as App (Dark/LiquidGlass by default).
+                    AppearanceHost {
+                        val toggle = LocalAppearanceNightToggle.current
+                        SideEffect { flipTheme = toggle }
                         val binding = rememberAttachmentActions(42L, chooser) { row, caption, _, dispatch ->
                             check(dispatch())
                             calls += Triple(row.document.displayName, row.asPhoto, caption)
@@ -77,7 +83,7 @@ class AttachmentReviewDesktopTest {
                                     }),
                             )
                         }
-                    } }
+                    }
                 }
                 onNodeWithContentDescription("Прикрепить файл").performClick()
                 onNodeWithTag("attachmentPickPhoto").performClick()
@@ -102,11 +108,54 @@ class AttachmentReviewDesktopTest {
                 val tile = onNodeWithTag("attachmentActions-0").fetchSemanticsNode().boundsInRoot
                 assertTrue(review.height <= tile.height + 16f, "Review must stay a single compact horizontal tray")
                 assertTrue(review.left >= timeline.left && review.right <= player.left + 1f)
-                val capture = File("build/reports/chat-media-frames/attachment-review-wide.png")
-                capture.parentFile.mkdirs()
-                org.jetbrains.skia.Image.makeFromBitmap(onAllNodes(isRoot()).onLast().captureToImage().asSkiaBitmap()).use { image ->
-                    checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { capture.writeBytes(it.bytes) }
+                fun capture(name: String) {
+                    val capture = File("build/reports/chat-media-frames/$name.png")
+                    capture.parentFile.mkdirs()
+                    org.jetbrains.skia.Image.makeFromBitmap(onAllNodes(isRoot()).onLast().captureToImage().asSkiaBitmap()).use { image ->
+                        checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { capture.writeBytes(it.bytes) }
+                    }
                 }
+                // Compare actual pixels, not theme constants or a mock of the tray.
+                fun colors(tag: String): Pair<ImageBitmap, IntArray> =
+                    onNodeWithTag(tag, useUnmergedTree = true).captureToImage().let { frame ->
+                        frame to IntArray(frame.width * frame.height).also { frame.readPixels(it) }
+                    }
+                fun luminanceAt(frame: ImageBitmap, pixels: IntArray, x: Int, y: Int) =
+                    UiColor(pixels[y * frame.width + x]).luminance()
+                fun background(tag: String): Float {
+                    val (frame, pixels) = colors(tag)
+                    return luminanceAt(frame, pixels, frame.width * 9 / 10, frame.height / 2)
+                }
+                fun iconContrast(tag: String) {
+                    val (frame, pixels) = colors(tag)
+                    val bg = luminanceAt(frame, pixels, frame.width / 10, frame.height / 2)
+                    var contrasting = 0
+                    for (y in frame.height / 4 until frame.height * 3 / 4) {
+                        for (x in frame.width / 4 until frame.width * 3 / 4) {
+                            val fg = luminanceAt(frame, pixels, x, y)
+                            val ratio = (maxOf(bg, fg) + 0.05f) / (minOf(bg, fg) + 0.05f)
+                            if (ratio >= 3f) contrasting++
+                        }
+                    }
+                    assertTrue(contrasting >= 5, "$tag must render a visible icon with >=3:1 contrast")
+                }
+                fun themePixels(dark: Boolean) {
+                    for (tag in listOf("attachmentActions-1", "attachmentAddMore")) {
+                        val lum = background(tag)
+                        assertTrue(if (dark) lum < 0.25f else lum > 0.65f,
+                            "$tag must use the active theme's secondary surface; dark=$dark luminance=$lum")
+                    }
+                    iconContrast("attachmentAddMore")
+                    iconContrast("attachmentClearAll")
+                }
+                themePixels(dark = true)
+                capture("attachment-review-wide")
+                runOnIdle { checkNotNull(flipTheme).invoke() }
+                onNodeWithTag("attachmentPhoto-0", useUnmergedTree = true).assertIsDisplayed()
+                onNodeWithText("first.png").assertIsDisplayed()
+                runOnIdle { assertTrue(calls.isEmpty()) }
+                themePixels(dark = false)
+                capture("attachment-review-wide-light")
                 onNodeWithTag("composerField").performTextInput("A caption")
                 onNodeWithTag("attachmentSendBatch").performClick()
                 runOnIdle { assertEquals(listOf(Triple("second.png", true, "A caption"), Triple("first.png", false, "")), calls) }

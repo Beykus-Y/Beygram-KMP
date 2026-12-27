@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
@@ -8,12 +9,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -26,6 +31,10 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import com.beykus.beygram.kmp.ui.workspaceColors
+import com.beykus.beygram.kmp.ui.DesktopGlyph
+import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
 import com.beykus.beygram.kmp.accounts.GuardSerialAccountWork
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -344,7 +353,10 @@ internal fun rememberAttachmentActions(
     val review: @Composable () -> Unit = {
         if (current()) {
             if (menu || state.entries.isNotEmpty() || state.error != null || state.pending) {
-                val p = MaterialTheme.colors
+                // Original CompactVisualAttachmentTray uses palette.surface2, accentInk,
+                // textPrimary and textSecondary. The production AppearanceHost supplies
+                // BeyGramTheme's workspace tokens + Material3, not Material2 defaults.
+                val p = workspaceColors()
                 Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
                     .testTag("attachmentReview")) {
                     if (menu) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,7 +373,7 @@ internal fun rememberAttachmentActions(
                                     val document = row.document
                                     val actionsEnabled = state.canSend
                                     Box(Modifier.size(100.dp, 80.dp).clip(RoundedCornerShape(12.dp))
-                                        .background(p.surface).testTag("attachmentActions-$index")
+                                        .background(p.soft).testTag("attachmentActions-$index")
                                         .combinedClickable(enabled = actionsEnabled, role = Role.Button,
                                             onClickLabel = "Действия с вложением",
                                             onLongClickLabel = "Действия с вложением",
@@ -401,63 +413,85 @@ internal fun rememberAttachmentActions(
                                         } else {
                                             Column(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 7.dp),
                                                 verticalArrangement = Arrangement.SpaceBetween) {
-                                                Text("Файл", color = p.primary, fontSize = 12.sp)
+                                                DesktopGlyphIcon(DesktopGlyph.File, p.accentInk, Modifier.size(24.dp))
                                                 Column {
-                                                    Text(document.displayName, color = p.onSurface, fontSize = 11.sp,
-                                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                    Text(document.displayName, color = p.text, fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                     document.sizeBytes?.takeIf { it > 0L }?.let {
                                                         Text(if (it < 1024) "$it Б" else "${it / 1024} КБ",
-                                                            color = p.onSurface.copy(alpha = 0.65f), fontSize = 10.sp, maxLines = 1)
+                                                            color = p.muted, fontSize = 10.sp, maxLines = 1)
                                                     }
                                                 }
                                             }
                                         }
                                         if (row.submission == AttachmentSubmission.Uncertain) {
-                                            Text("Проверьте чат", color = MaterialTheme.colors.error, fontSize = 10.sp,
-                                                modifier = Modifier.align(Alignment.BottomStart).background(p.surface).padding(2.dp))
+                                            Text("Проверьте чат", color = MaterialTheme.colorScheme.error, fontSize = 10.sp,
+                                                modifier = Modifier.align(Alignment.BottomStart).background(p.soft).padding(2.dp))
                                         }
                                         IconButton(onClick = { actionItem = null; state.remove(document) }, enabled = !state.pending,
                                             modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
                                                 .testTag("attachmentRemove-$index").semantics {
                                                     contentDescription = "Убрать файл"
                                                 }) {
-                                            Box(Modifier.size(24.dp).background(p.background, RoundedCornerShape(12.dp)),
-                                                contentAlignment = Alignment.Center) { Text("×", color = p.onSurface) }
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                                                Box(Modifier.padding(3.dp).size(24.dp)
+                                                    .background(Color.Black.copy(alpha = 0.70f), CircleShape),
+                                                    contentAlignment = Alignment.Center) {
+                                                    DesktopGlyphIcon(DesktopGlyph.Close, Color.White, Modifier.size(16.dp))
+                                                }
+                                            }
                                         }
                                         DropdownMenu(expanded = actionItem === document && actionsEnabled, onDismissRequest = { actionItem = null }) {
                                             if (document.photo != null) DropdownMenuItem(
+                                                text = { Text(if (row.asPhoto) "Как файл" else "Как фото") },
                                                 modifier = Modifier.testTag("attachmentMode-$index"),
                                                 onClick = { actionItem = null; state.setPhotoMode(document, !row.asPhoto) },
-                                            ) { Text(if (row.asPhoto) "Как файл" else "Как фото") }
+                                            )
                                             if (state.entries.size > 1) {
-                                                DropdownMenuItem(enabled = state.canMove(document, -1),
+                                                DropdownMenuItem(
+                                                    text = { Text("Переместить раньше") },
+                                                    enabled = state.canMove(document, -1),
                                                     modifier = Modifier.testTag("attachmentEarlier-$index"),
                                                     onClick = { actionItem = null; state.move(document, -1) },
-                                                ) { Text("Переместить раньше") }
-                                                DropdownMenuItem(enabled = state.canMove(document, 1),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Переместить позже") },
+                                                    enabled = state.canMove(document, 1),
                                                     modifier = Modifier.testTag("attachmentLater-$index"),
                                                     onClick = { actionItem = null; state.move(document, 1) },
-                                                ) { Text("Переместить позже") }
+                                                )
                                             }
                                         }
                                     }
                                 }
                                 if (state.canChoose) item {
-                                    Box(Modifier.size(52.dp, 80.dp).clip(RoundedCornerShape(12.dp)).background(p.surface)
+                                    Box(Modifier.size(52.dp, 80.dp).clip(RoundedCornerShape(12.dp)).background(p.soft)
+                                        .testTag("attachmentAddMore")
                                         .combinedClickable(role = Role.Button, onClick = { if (supportsPhotos) pick(true) else pick(false) })
                                         .semantics { contentDescription = "Добавить вложение" },
-                                        contentAlignment = Alignment.Center) { Text("+", fontSize = 30.sp, color = p.primary) }
+                                        contentAlignment = Alignment.Center) {
+                                        Canvas(Modifier.size(32.dp)) {
+                                            val stroke = 2.5.dp.toPx()
+                                            drawLine(p.accentInk, Offset(size.width / 2f, size.height * 0.22f),
+                                                Offset(size.width / 2f, size.height * 0.78f), strokeWidth = stroke, cap = StrokeCap.Round)
+                                            drawLine(p.accentInk, Offset(size.width * 0.22f, size.height / 2f),
+                                                Offset(size.width * 0.78f, size.height / 2f), strokeWidth = stroke, cap = StrokeCap.Round)
+                                        }
+                                    }
                                 }
 
                             }
                             IconButton(enabled = !state.pending,
                                 onClick = { requestLeave {} },
-                                modifier = Modifier.size(48.dp).semantics { contentDescription = "Очистить вложения" }) { Text("×") }
+                                modifier = Modifier.size(48.dp).testTag("attachmentClearAll")
+                                    .semantics { contentDescription = "Очистить вложения" }) {
+                                DesktopGlyphIcon(DesktopGlyph.Close, if (state.pending) p.disabled else p.muted, Modifier.size(24.dp))
+                            }
                         }
 
                     }
-                    if (state.pending) Text("Подготовка или отправка вложений…", color = p.onSurface.copy(alpha = 0.65f), fontSize = 12.sp)
-                    state.error?.let { Text(it, color = MaterialTheme.colors.error) }
+                    if (state.pending) Text("Подготовка или отправка вложений…", color = p.muted, fontSize = 12.sp)
+                    state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
             leave?.let { action ->

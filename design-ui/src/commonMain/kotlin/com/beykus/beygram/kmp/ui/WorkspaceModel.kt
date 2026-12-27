@@ -44,6 +44,7 @@ data class UiMessage(
     val originalText: String? = null,
     val reactions: List<UiReaction> = emptyList(),
     val day: UiMessageDay? = null,
+    val replyTargetId: Long? = null,
 )
 
 data class UiTrack(
@@ -171,6 +172,8 @@ data class ChatWorkspaceHooks(
     val compactContactsAvailable: Boolean = false,
     val compactContactsSelected: Boolean = false,
     val onCompactChats: (() -> Unit)? = null,
+    /** Read-only in-message reply preview; separate from the composer reply/edit strip. */
+    val messageReplySlot: (@Composable (UiMessage, Boolean) -> Unit)? = null,
     val compactCallsAvailable: Boolean = false,
     val compactCallsSelected: Boolean = false,
 )

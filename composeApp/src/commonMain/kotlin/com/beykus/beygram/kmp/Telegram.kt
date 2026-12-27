@@ -38,6 +38,8 @@ data class TextRow(
     val edited: Boolean = false,
     /** Ghost Mode archive: the first remembered text before edits, when edited versions are preserved. */
     val originalBody: String? = null,
+    /** Same-chat native reply target; no copied quote content or sender. */
+    val replyTargetId: Long? = null,
 )
 
 data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id),

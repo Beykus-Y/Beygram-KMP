@@ -1121,6 +1121,7 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
         val handledCustom = hooks.messageCustomMedia?.invoke(msg) ?: false
         val media = msg.media
         if (!handledCustom && media != null) WorkspaceMediaBubble(media)
+        hooks.messageReplySlot?.invoke(msg, compact)
         val showText = msg.text.isNotBlank() && (!handledCustom || msg.text != "[Media]")
         val hasAttachment = media != null || handledCustom
         if (hasAttachment && showText) Spacer(Modifier.height(4.dp))

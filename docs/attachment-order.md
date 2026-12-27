@@ -69,3 +69,11 @@ Windows выбирает реальные локальные файлы чере
 только временную копию. Android использует visual picker и существующий outbox.
 Desktop JPEG EXIF-ориентация не проверена и может отличаться от Android ImageDecoder. Прямой
 drag-and-drop/clipboard не добавлялся. Тесты CI ещё не выполнены.
+
+Цвета плиток совпадают с активным оформлением, а не с независимой Material2:
+оригинальный MediaComposer.kt:1955–1985, 2120–2159 использует surface2,
+accentInk, textPrimary/textSecondary и белую иконку на чёрной 70% подложке
+для удаления. KMP использует соответствующие токены workspaceColors
+(soft/accentInk/text/muted) и Material3 AppearanceHost. Desktop fixture
+переключает реальный Dark/LiquidGlass → Light/LiquidGlass без сброса вложений;
+проверяет пиксели плиток, контраст плюс/крестик и сохраняет оба скриншота.
