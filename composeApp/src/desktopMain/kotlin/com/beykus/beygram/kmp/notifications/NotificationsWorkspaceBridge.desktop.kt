@@ -10,6 +10,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import com.beykus.beygram.kmp.Telegram
 import com.beykus.beygram.kmp.ChatMediaGateway
+import com.beykus.beygram.kmp.TdGateway
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 @Composable
 actual fun NotificationsWorkspaceHost(
@@ -41,6 +45,34 @@ actual fun NotificationsWorkspaceHost(
     val presentation by controller.notificationPresentation.collectAsState()
     val verified by controller.notificationIdentityVerified?.collectAsState()
         ?: remember { mutableStateOf(true) }
+
+    val triggerGateway = controller as? TdGateway
+    val triggers = triggerGateway?.triggerWords
+    val triggerState by triggers?.state?.collectAsState() ?: remember { mutableStateOf(TriggerWordsState()) }
+    val triggerChanges by triggerGateway?.triggerMetadataChanges?.collectAsState()
+        ?: remember { mutableStateOf(0L) }
+    val latestTriggerPreferences by rememberUpdatedState(preferences)
+    val latestTriggerAuthorized by rememberUpdatedState(authorized)
+    val latestTriggerVerified by rememberUpdatedState(verified)
+    val latestTriggerEpoch by rememberUpdatedState(authEpoch)
+    LaunchedEffect(triggerState.pending,triggerState.identity,triggerState.revision,triggerChanges,
+        preferences,presentation,authorized,verified,authEpoch) {
+        val owner = triggerState.identity ?: return@LaunchedEffect
+        if (triggerGateway == null || triggers == null) return@LaunchedEffect
+        val job = currentCoroutineContext()[Job]
+        fun active(alert: TriggerAlert) = job?.isActive == true && latestTriggerAuthorized &&
+            latestTriggerVerified && alert.identity.epoch == latestTriggerEpoch
+        val pending = triggers.takePending(owner)
+        for (alert in pending) {
+            currentCoroutineContext().ensureActive()
+            trayController.postTriggerAlert(alert,latestTriggerPreferences,triggerGateway.notificationPresentation.value,active(alert)) {
+                mayDeliverTrigger(alert,latestTriggerPreferences,triggerGateway.notificationPresentation.value,active(alert)) {
+                    triggerGateway.triggerAlertStillAllowed(alert)
+                }
+            }
+        }
+        // Already posted AWT/notify-send toasts cannot be recalled here.
+    }
 
     LaunchedEffect(state, preferences, presentation, authorized, verified, authEpoch) {
         trayController.render(
