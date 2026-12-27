@@ -3,7 +3,6 @@ package com.beykus.beygram.kmp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
@@ -187,7 +186,7 @@ class ChatArchiveAppTest {
             // The accessibility direct action shares the actual guarded menu
             // dispatch, but is safe to invoke after the Compose click node detaches.
             val retainedMove = onNodeWithTag("archiveMove-43", useUnmergedTree = true)
-                .fetchSemanticsNode().config[SemanticsProperties.CustomActions]
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
                 .single { it.label == "Вернуть" }.action
             assertEquals(com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder(10), gateway.activeChatList.value)
             val epoch = gateway.authEpoch.value

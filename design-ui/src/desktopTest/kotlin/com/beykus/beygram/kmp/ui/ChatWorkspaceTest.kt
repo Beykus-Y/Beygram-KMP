@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
@@ -565,7 +564,7 @@ class ChatWorkspaceTest {
         onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).assertIsEnabled().assertIsDisplayed()
         runOnIdle { assertTrue(moves.isEmpty() && opens.isEmpty()) }
         val retained = onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true)
-            .fetchSemanticsNode().config[SemanticsProperties.CustomActions]
+            .fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .single { it.label == "В архив" }.action
         runOnIdle { actionScope = Any() }
         onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()
