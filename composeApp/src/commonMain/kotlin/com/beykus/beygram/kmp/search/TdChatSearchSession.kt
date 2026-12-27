@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.search
 
 import com.beykus.beygram.kmp.previewText
 import io.xbot.tdlib.api.*
+import kotlinx.coroutines.flow.StateFlow
 
 internal const val CHAT_SEARCH_PAGE_SIZE = 50
 internal const val CHAT_SEARCH_CONTEXT_LIMIT = 40
@@ -34,11 +35,14 @@ internal class TdChatSearchSession(
     private val stillVisible: (Message, Long) -> Boolean,
     private val contextWindow: suspend (Long) -> ChatSearchWindow?,
     private val windowCurrent: suspend (ChatSearchWindow) -> Boolean = { true },
+    override val privacyRevoked: StateFlow<Boolean>? = null,
+    private val releaseGlobalContext: () -> Unit = {},
 ) : ChatSearchSession {
     override fun isCurrent(): Boolean = current()
+    override fun closeGlobalContext() = releaseGlobalContext()
     private fun assertCurrent() { if (!current()) throw ChatSearchOwnerChanged() }
 
-    override val supportsHistoricalPaging = true
+    override val supportsHistoricalPaging: Boolean get() = privacyRevoked?.value != true
     override suspend fun olderPage(before: Long): com.beykus.beygram.kmp.HistoryPage {
         assertCurrent(); require(before > 0)
         return historicalOlder(before).also { assertCurrent() }

@@ -285,6 +285,7 @@ private fun TelegramSurface(
     var globalReturn by remember(gateway) { mutableStateOf<GlobalHistoricalJump?>(null) }
     fun cancelGlobalJump(jump: GlobalHistoricalJump) {
         if (globalJump !== jump) return
+        jump.nativeSession.closeGlobalContext()
         globalJump = null
         if (selected?.id == jump.target.id) {
             if (!jump.ownerCurrent()) { selected = null; messages = emptyList(); searchOpen = false }
@@ -298,7 +299,9 @@ private fun TelegramSurface(
         if (!searchIdentityVerified) searchOpen = false
     }
     LaunchedEffect(selected?.id, searchSession) {
-        globalReturn?.let { if (selected?.id != it.target.id || !it.ownerCurrent()) globalReturn = null }
+        globalReturn?.let { if (selected?.id != it.target.id || !it.ownerCurrent()) {
+            it.nativeSession.closeGlobalContext(); globalReturn = null
+        } }
     }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
     var profileRouteToken by remember(gateway) { mutableStateOf(Any()) }
@@ -368,12 +371,15 @@ private fun TelegramSurface(
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
 
     fun returnToLatest(resumeDraft: Boolean = true) {
+        globalReturn?.takeIf { it.nativeSession.privacyRevoked?.value == true }?.search?.invalidateMessageRows()
         val transition = ++historyRoute.transition
         val resume = draftSession?.takeIf { resumeDraft && it.isCurrent() }
         draftResumePending = resume != null
         historyRoute.preparing = false
         historyRoute.anchorId = null
+        val retiredSession = historyRoute.session
         historyRoute.session = null
+        retiredSession?.closeGlobalContext()
         historyRoute.ownerRevision = -1L
         historyScrollRevision++
         jumpToMessageId = null
@@ -389,8 +395,28 @@ private fun TelegramSurface(
         }
     }
 
+    val mountedGlobalSession = historyRoute.session?.takeIf { globalReturn?.nativeSession === it }
+    val globalPrivacyRevoked = mountedGlobalSession?.privacyRevoked?.collectAsState()?.value == true
+    DisposableEffect(mountedGlobalSession) {
+        onDispose { mountedGlobalSession?.closeGlobalContext() }
+    }
+    LaunchedEffect(mountedGlobalSession, globalPrivacyRevoked) {
+        if (globalPrivacyRevoked && mountedGlobalSession != null && historyRoute.session === mountedGlobalSession &&
+            historyRoute.anchorId != null) {
+            // Preserve the anchored route and its draft hold. Do not silently
+            // fetch latest or restore previously cached text after revocation.
+            historyScrollRevision++
+            jumpToMessageId = null
+            timeline.resetWindow()
+            messages = emptyList()
+            paging = false; canPage = false; pageError = false; loading = false
+            globalReturn?.search?.invalidateMessageRows()
+        }
+    }
+
     LaunchedEffect(chatSearchGateway, searchIdentityVerified, searchOwnerRevision, selected?.id) {
-        if (historyRoute.anchorId != null && historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) {
+        if (historyRoute.anchorId != null && historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision) &&
+            !(mountedGlobalSession?.privacyRevoked?.value == true && searchIdentityVerified && historyRoute.ownerRevision == searchOwnerRevision)) {
             historyRoute.holdLatestForIdentity = !searchIdentityVerified
             returnToLatest(resumeDraft = false)
         }
@@ -593,7 +619,7 @@ private fun TelegramSurface(
         fun currentComposerWindow() = chat != null && selected?.id == chat.id && visibleTimeline === timeline && liveComposerAction() && historyScrollRevision == composerWindowRevision
         val globalContextOnly = globalJump != null ||
             (historyRoute.anchorId != null && globalReturn?.nativeSession === historyRoute.session)
-        val shownMessages = if (globalJump != null || historyRoute.anchorId != null &&
+        val shownMessages = if (globalJump != null || globalPrivacyRevoked || historyRoute.anchorId != null &&
             historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else messages
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
         // A new native list or authorization probe gets a fresh automatic paging guard.
@@ -738,6 +764,7 @@ private fun TelegramSurface(
                     return
                 }
                 leaveAttachmentReview {
+                    globalReturn?.takeIf { it.nativeSession.privacyRevoked?.value == true }?.search?.invalidateMessageRows()
                     val backToSearch = globalReturn?.let { it.target.id == selected?.id &&
                         it.search === currentGlobalSearch && it.ownerCurrent() } == true
                     globalReturn = null
@@ -833,8 +860,10 @@ private fun TelegramSurface(
                     globalOpening = token
                     error = ""
                     scope.launch {
+                        var candidateSession: com.beykus.beygram.kmp.search.ChatSearchSession? = null
+                        var transferred = false
                         try {
-                            val nativeSession = search.openGlobalMessageSearch(chatId, sourceProbe)
+                            val nativeSession = search.openGlobalMessageSearch(chatId, sourceProbe).also { candidateSession = it }
                             val window = nativeSession?.window(messageId)
                             currentCoroutineContext().ensureActive()
                             if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id ||
@@ -852,6 +881,7 @@ private fun TelegramSurface(
                                 ::ownerCurrent, ::sourceCurrent)
                             workspaceFocus.clearFocus(force = true)
                             globalJump = jump
+                            transferred = true
                             globalReturn = null
                             if (!jump.sameChat) {
                                 archiveOpen = false
@@ -864,7 +894,10 @@ private fun TelegramSurface(
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) {
                             if (globalOpening === token && sourceCurrent()) error = "Не удалось загрузить сообщение"
-                        } finally { if (globalOpening === token) globalOpening = null }
+                        } finally {
+                            if (!transferred) candidateSession?.closeGlobalContext()
+                            if (globalOpening === token) globalOpening = null
+                        }
                     }
                 }
                 if (previous?.id == chatId) start() else leaveAttachmentReview(::start)
@@ -1223,7 +1256,7 @@ private fun TelegramSurface(
                     clearReply = { replyTarget = null },
                     refresh = { reload++ },
                 ),
-                historyContextSlot = workspaceHistoricalBanner(historyRoute.anchorId != null) {
+                historyContextSlot = workspaceHistoricalBanner(historyRoute.anchorId != null, revoked = globalPrivacyRevoked) {
                     if (chat != null && selected?.id == chat.id && visibleTimeline === timeline &&
                         historyScrollRevision == composerWindowRevision && historyRoute.anchorId != null)
                         returnToLatest()
@@ -1252,7 +1285,7 @@ private fun TelegramSurface(
                             historyScrollRevision = historyScrollRevision,
                             loading = if (foldersGateway != null) !activeLoadState.loadedOnce && activeFolderChats.isEmpty() else loading,
                             errorText = error.takeIf { it.isNotEmpty() },
-                            canLoadOlder = canPage && globalJump == null,
+                            canLoadOlder = canPage && globalJump == null && !globalPrivacyRevoked,
                             historyStartKnown = gateway.supportsOlderHistory && timeline.oldestBoundaryKnown,
                             loadingOlder = paging,
                             paginationError = pageError,

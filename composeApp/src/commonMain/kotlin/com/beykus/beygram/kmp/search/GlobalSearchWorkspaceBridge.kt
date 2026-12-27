@@ -61,6 +61,8 @@ class GlobalSearchSessionState(initialQuery: String = "") {
     // including leave-and-return to the identical text/filter.
     internal var messageRequestVersion by mutableLongStateOf(0L)
     internal var publishedMessageVersion by mutableLongStateOf(-1L)
+    internal var messagePublication by mutableLongStateOf(0L)
+        private set
     var messageHits by mutableStateOf<List<GlobalSearchMessageHit>>(emptyList())
     var messageChats by mutableStateOf<Map<Long, GlobalSearchChatItem>>(emptyMap())
     var messagesNextOffset by mutableStateOf("")
@@ -77,21 +79,33 @@ class GlobalSearchSessionState(initialQuery: String = "") {
         messagesMoreJob?.cancel()
         messageRequestVersion++
         publishedMessageVersion = -1L
+        messagePublication++
         messageHits = emptyList()
         messageChats = emptyMap()
         messagesNextOffset = ""
     }
 
-    internal fun selectMessage(chatId: Long, messageId: Long): GlobalSearchSelection? {
-        if (chatId == 0L || messageId <= 0L || publishedMessageVersion != messageRequestVersion) return null
+    internal fun publishMessages(page: GlobalMessageSearchPage, requestVersion: Long, append: Boolean = false) {
+        if (requestVersion != messageRequestVersion) return
+        if (!append) { messagesMoreJob?.cancel(); messagesLoadingMore = false; messagesMoreFailed = false }
+        messageHits = if (append) appendDistinctBy(messageHits, page.messages) { it.chatId to it.messageId } else page.messages
+        messageChats = if (append) messageChats + page.chats else page.chats
+        messagesNextOffset = page.nextOffset
+        publishedMessageVersion = requestVersion
+        messagePublication++
+    }
+
+    internal fun selectMessage(chatId: Long, messageId: Long, publication: Long = messagePublication): GlobalSearchSelection? {
+        if (chatId == 0L || messageId <= 0L || publication != messagePublication || publishedMessageVersion != messageRequestVersion) return null
         val chat = messageChats[chatId]?.takeIf { it.id == chatId && !it.isSecret } ?: return null
         val hit = messageHits.firstOrNull { it.chatId == chatId && it.messageId == messageId } ?: return null
-        return GlobalSearchSelection(hit, chat, generation, query, filter, messageRequestVersion)
+        return GlobalSearchSelection(hit, chat, generation, query, filter, messageRequestVersion, messagePublication)
     }
 
     internal fun isCurrent(selection: GlobalSearchSelection): Boolean =
         generation == selection.generation && query == selection.query && filter == selection.filter &&
             selection.version == messageRequestVersion && publishedMessageVersion == selection.version &&
+            selection.publication == messagePublication &&
             messageHits.any { it == selection.hit } && messageChats[selection.hit.chatId] == selection.chat
 
     fun reset(newQuery: String = "") {
@@ -125,7 +139,7 @@ class GlobalSearchSessionState(initialQuery: String = "") {
 
 internal data class GlobalSearchSelection(
     val hit: GlobalSearchMessageHit, val chat: GlobalSearchChatItem,
-    val generation: Long, val query: String, val filter: GlobalSearchFilter, val version: Long,
+    val generation: Long, val query: String, val filter: GlobalSearchFilter, val version: Long, val publication: Long,
 )
 
 /**
@@ -235,10 +249,7 @@ fun GlobalSearchWorkspaceHost(
             gateway.searchGlobalMessages(reqQuery, offset = "", filter = reqFilter, limit = SEARCH_PAGE_SIZE)
                 .onSuccess { page ->
                     if (isCurrent()) {
-                        session.messageHits = page.messages
-                        session.messageChats = page.chats
-                        session.messagesNextOffset = page.nextOffset
-                        session.publishedMessageVersion = reqVersion
+                        session.publishMessages(page, reqVersion)
                     }
                 }
                 .onFailure { if (isCurrent()) session.messagesFailed = true }
@@ -304,7 +315,7 @@ fun GlobalSearchWorkspaceHost(
         (immediateLocalChats + session.publicChats).associateBy { it.id }
     }
 
-    val displayedMessageVersion = session.publishedMessageVersion
+    val displayedMessagePublication = session.messagePublication
     val actions = UiGlobalSearchActions(
         onQueryChange = {
             if (session.query != it) { session.invalidateMessageRows(); session.query = it }
@@ -324,8 +335,7 @@ fun GlobalSearchWorkspaceHost(
             if (match != null) onOpenPublicChat(match)
         },
         onOpenMessage = { chatId, messageId ->
-            if (displayedMessageVersion == session.publishedMessageVersion &&
-                session.selectMessage(chatId, messageId) != null) onOpenMessage(chatId, messageId)
+            if (session.selectMessage(chatId, messageId, displayedMessagePublication) != null) onOpenMessage(chatId, messageId)
         },
         onLoadMoreChats = {
             if (!session.chatsLoadingMore && session.chatsHasMore) {
@@ -366,6 +376,7 @@ fun GlobalSearchWorkspaceHost(
                 val reqFilter = session.filter
                 val reqGen = session.generation
                 val reqVersion = session.messageRequestVersion
+                val reqPublication = session.messagePublication
                 val reqOffset = session.messagesNextOffset
                 session.messagesLoadingMore = true
                 session.messagesMoreFailed = false
@@ -376,22 +387,18 @@ fun GlobalSearchWorkspaceHost(
                             .onSuccess { page ->
                                 val same = !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
                                     session.filter == reqFilter && session.messageRequestVersion == reqVersion &&
-                                    session.publishedMessageVersion == reqVersion
-                                if (same) {
-                                    session.messageHits = appendDistinctBy(session.messageHits, page.messages) { it.chatId to it.messageId }
-                                    session.messageChats = session.messageChats + page.chats
-                                    session.messagesNextOffset = page.nextOffset
-                                }
+                                    session.publishedMessageVersion == reqVersion && session.messagePublication == reqPublication
+                                if (same) { session.messagesLoadingMore = false; session.publishMessages(page, reqVersion, append = true) }
                             }
                             .onFailure {
                                 if (!isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
-                                    session.filter == reqFilter && session.messageRequestVersion == reqVersion && session.publishedMessageVersion == reqVersion) {
+                                    session.filter == reqFilter && session.messageRequestVersion == reqVersion && session.publishedMessageVersion == reqVersion && session.messagePublication == reqPublication) {
                                     session.messagesMoreFailed = true
                                 }
                             }
                     } finally {
                         if (!isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
-                                    session.filter == reqFilter && session.messageRequestVersion == reqVersion && session.publishedMessageVersion == reqVersion) {
+                                    session.filter == reqFilter && session.messageRequestVersion == reqVersion && session.publishedMessageVersion == reqVersion && session.messagePublication == reqPublication) {
                             session.messagesLoadingMore = false
                         }
                     }
@@ -432,10 +439,7 @@ fun GlobalSearchWorkspaceHost(
                             hit.messageId > 0L && messagePage.chats[hit.chatId]?.let { it.id == hit.chatId && !it.isSecret } == true
                         }
                         if (firstMessage != null) {
-                            session.messageHits = messagePage.messages
-                            session.messageChats = messagePage.chats
-                            session.messagesNextOffset = messagePage.nextOffset
-                            session.publishedMessageVersion = reqVersion
+                            session.publishMessages(messagePage, reqVersion)
                             if (session.selectMessage(firstMessage.chatId, firstMessage.messageId) != null)
                                 onOpenMessage(firstMessage.chatId, firstMessage.messageId)
                             return@launch

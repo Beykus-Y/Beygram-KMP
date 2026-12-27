@@ -33,6 +33,9 @@ interface ChatSearchSession {
     /** A cross-chat handoff may wait for a route/draft transition after the read. */
     suspend fun isWindowCurrent(window: ChatSearchWindow): Boolean =
         isCurrent() && window.chatId == chatId && window.page.rows.any { it.id == window.targetId }
+    /** Sticky native revocation for an admitted global historical context. */
+    val privacyRevoked: StateFlow<Boolean>? get() = null
+    fun closeGlobalContext() {}
     val supportsHistoricalPaging: Boolean get() = false
     suspend fun olderPage(before: Long): HistoryPage = HistoryPage(emptyList())
     suspend fun refreshRow(messageId: Long): com.beykus.beygram.kmp.TextRow? = null

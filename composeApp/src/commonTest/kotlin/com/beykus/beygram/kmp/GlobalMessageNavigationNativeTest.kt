@@ -36,6 +36,13 @@ class GlobalMessageNavigationNativeTest {
         session.publishedMessageVersion = session.messageRequestVersion
         assertNotNull(session.selectMessage(42, 20))
         assertFalse(session.isCurrent(selection))
+        val oldPublication = session.messagePublication
+        val oldSelection = assertNotNull(session.selectMessage(42, 20, oldPublication))
+        val updated = hit.copy(text = "new same-query payload")
+        session.publishMessages(GlobalMessageSearchPage(listOf(updated), mapOf(42L to chat.copy(title = "new metadata")), ""), session.messageRequestVersion)
+        assertFalse(session.isCurrent(oldSelection))
+        assertNull(session.selectMessage(42, 20, oldPublication), "retained rendered callback cannot resolve replacement page")
+        assertEquals(updated, assertNotNull(session.selectMessage(42, 20)).hit)
     }
 
     @Test fun exactGlobalNativeContextDeniesForeignProtectedTimedAndStaleHitsWithoutMediaOrMemory() = runTest {
@@ -68,17 +75,25 @@ class GlobalMessageNavigationNativeTest {
                 assertTrue(route.isWindowCurrent(window))
                 assertTrue(route.olderPage(20).rows.all { it.media == null })
                 assertNull(assertNotNull(route.refreshRow(21)).media)
+                val abandoned = assertNotNull(gateway.openGlobalMessageSearch(42, probe))
+                assertNotNull(abandoned.window(19))
+                abandoned.closeGlobalContext()
+                assertTrue(route.isCurrent(), "abandoning another prepared result cannot retire the mounted receipt")
+                assertTrue(route.isWindowCurrent(window))
                 val history = native.requestsOf("getChatHistory").first()
                 assertEquals(42L, history.getValue("chat_id").jsonPrimitive.long)
                 assertEquals(20L, history.getValue("from_message_id").jsonPrimitive.long)
                 assertEquals(-15, history.getValue("offset").jsonPrimitive.int)
                 assertEquals(40, history.getValue("limit").jsonPrimitive.int)
+                val beforeDenials = native.requestsOf("getChatHistory").size
                 assertNull(route.window(22), "foreign exact GetMessage cannot become the target")
                 assertNull(route.window(23), "timer-bearing target is not a global read grant")
                 assertNull(route.window(999))
                 for (id in 43L..45L) {
                     assertNull(assertNotNull(gateway.openGlobalMessageSearch(id, probe)).window(20))
                 }
+
+                assertEquals(beforeDenials, native.requestsOf("getChatHistory").size, "denied metadata/target must not fetch context")
 
                 // Re-read and delete the prepared target. The cached window is
                 // invalid, even if a different selected chat missed its UI event.
@@ -95,24 +110,88 @@ class GlobalMessageNavigationNativeTest {
                 // No Ghost retention was created by the global read-only page.
                 assertTrue(gateway.history(42).none { it.id == 20L })
 
+                assertTrue(route.privacyRevoked?.value == true)
+                val nextRoute = assertNotNull(gateway.openGlobalMessageSearch(42, probe))
                 native.deferNextContextHistory = true
-                val held = async { runCatching { route.window(19) } }
+                val held = async { runCatching { nextRoute.window(19) } }
                 withTimeout(4_000) { while (native.deferredContextHistory == null) delay(10) }
                 val epoch = gateway.authEpoch.value
                 native.selfUserId = 101L
                 native.deferNextGetMe = true
                 native.emitAuth("authorizationStateReady")
-                withTimeout(4_000) { while (native.deferredGetMe == null || route.isCurrent()) delay(10) }
+                withTimeout(4_000) { while (native.deferredGetMe == null || nextRoute.isCurrent()) delay(10) }
                 native.answerDeferredContextHistory()
                 assertTrue(held.await().isFailure)
                 native.answerDeferredGetMe()
                 gateway.authEpoch.first { it > epoch }
                 gateway.verifiedDocumentOwner.first { it == 101L }
                 assertNull(gateway.openGlobalMessageSearch(42, probe))
-                assertFalse(route.isCurrent())
+                assertFalse(nextRoute.isCurrent())
                 for (rpc in listOf("viewMessages", "openMessageContent", "downloadFile", "sendMessage", "setChatDraftMessage", "openChat"))
                     assertTrue(native.requestsOf(rpc).isEmpty(), "Unexpected global read-only RPC: $rpc")
             } finally { gateway.shutdown(); native.finish() }
         } }
+    }
+    @Test fun mountedNativePrivacyReceiptIsStickyAndUnrelatedChatDoesNotRetire() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(40_000) {
+            for (event in listOf("protected", "ttl", "ephemeral", "fresh-chat-denial")) {
+                val target = tdMessageBase(20, 42, tdTextContent("revoked target"))
+                val native = EngineTdFixture().apply {
+                    chatTitles[42] = "Privacy fixture"
+                    chatHistories[42] = mutableListOf(target, tdMessageBase(19, 42, tdTextContent("neighbor")))
+                    musicSearchPages["needle" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(target))
+                }
+                val gateway = TdGateway("fixture-global-revocation-$event", native, GhostModeController())
+                try {
+                    loginEngineGatewayToReady(gateway)
+                    gateway.verifiedDocumentOwner.first { it != null }
+                    val probe = gateway.chatSearchOwnerRevision.value
+                    val route = assertNotNull(gateway.openGlobalMessageSearch(42, probe))
+                    val window = assertNotNull(route.window(20))
+                    assertTrue(route.isWindowCurrent(window))
+                    val revoked = assertNotNull(route.privacyRevoked)
+                    native.emitUpdate(buildJsonObject {
+                        put("@type", "updateMessageEphemeralContent"); put("chat_id", 43L); put("message_id", 20L)
+                    })
+                    native.emitConnectionState("connectionStateConnecting")
+                    gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                    assertFalse(revoked.value)
+                    assertTrue(route.isCurrent())
+                    if (event == "fresh-chat-denial") {
+                        native.chatProtected += 42L
+                        assertTrue(gateway.searchGlobalMessages("needle").getOrThrow().messages.isEmpty())
+                        native.chatProtected -= 42L // stale native metadata after the definitive denial
+                    } else native.emitUpdate(globalMessagePrivacyEvent(event, 42, 20))
+                    revoked.first { it }
+                    native.emitConnectionState("connectionStateReady")
+                    gateway.connectionState.first { it == TdConnectionStatus.Ready }
+                    native.emitConnectionState("connectionStateConnecting")
+                    gateway.connectionState.first { it == TdConnectionStatus.Connecting }
+                    assertFalse(route.isCurrent())
+                    assertFalse(route.isWindowCurrent(window))
+                    val before = native.requestsOf("getChatHistory").size
+                    assertTrue(runCatching { route.olderPage(19) }.isFailure)
+                    assertTrue(runCatching { route.refreshRow(20) }.isFailure)
+                    // Deliberately retain stale ordinary native GetChat/GetMessage
+                    // fixtures; the authoritative receipt must dominate both.
+                    val reopened = assertNotNull(gateway.openGlobalMessageSearch(42, probe))
+                    assertNull(reopened.window(20))
+                    assertEquals(before, native.requestsOf("getChatHistory").size)
+                    assertTrue(gateway.searchGlobalMessages("needle").getOrThrow().messages.isEmpty())
+                    for (rpc in listOf("viewMessages", "openMessageContent", "downloadFile", "sendMessage", "setChatDraftMessage"))
+                        assertTrue(native.requestsOf(rpc).isEmpty(), "Unexpected privacy-revoked RPC: $rpc")
+                } finally { gateway.shutdown(); native.finish() }
+            }
+        } }
+    }
+
+}
+
+internal fun globalMessagePrivacyEvent(event: String, chat: Long, message: Long): JsonObject = buildJsonObject {
+    when (event) {
+        "protected" -> { put("@type", "updateChatHasProtectedContent"); put("chat_id", chat); put("has_protected_content", true) }
+        "ttl" -> { put("@type", "updateChatMessageAutoDeleteTime"); put("chat_id", chat); put("message_auto_delete_time", 60) }
+        "ephemeral" -> { put("@type", "updateMessageEphemeralContent"); put("chat_id", chat); put("message_id", message) }
+        else -> error("Unknown fixture event")
     }
 }

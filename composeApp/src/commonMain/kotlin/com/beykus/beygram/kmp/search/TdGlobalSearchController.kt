@@ -53,6 +53,8 @@ internal class TdGlobalSearchController(
     private val onChatLoaded: (Chat) -> Unit,
     private val issueAvatar: (Chat) -> ChatMediaRef?,
     private val loadChat: suspend (TdClient, Long) -> Chat,
+    private val messageChatAllowed: ((Chat) -> Boolean)? = null,
+    private val messageRowAllowed: ((Message) -> Boolean)? = null,
 ) : GlobalSearchGateway {
     constructor(tdProvider: () -> TdClient, onChatLoaded: (Chat) -> Unit, issueAvatar: (Chat) -> ChatMediaRef?) :
         this(tdProvider, onChatLoaded, issueAvatar, { client, id -> client.send(GetChat(chatId = id)) })
@@ -120,10 +122,11 @@ internal class TdGlobalSearchController(
         )
         val rawMessages = found.messages
         val chatIds = rawMessages.map { it.chatId }.distinct()
-        val chatMap = loadChats(chatIds, isPublic = false).associateBy { it.id }
-        val visibleMessages = rawMessages.filter { chatMap[it.chatId]?.isSecret != true }
+        val chatMap = loadChats(chatIds, isPublic = false, forMessages = true).associateBy { it.id }
+        val visibleMessages = rawMessages.filter { chatMap[it.chatId]?.isSecret != true &&
+            (messageChatAllowed == null || chatMap[it.chatId] != null) && messageRowAllowed?.invoke(it) != false }
         val senderNames = resolveSenders(visibleMessages, chatMap)
-        val hits = visibleMessages.map { msg ->
+        val hits = visibleMessages.filter { messageRowAllowed?.invoke(it) != false }.map { msg ->
             GlobalSearchMessageHit(
                 chatId = msg.chatId,
                 messageId = msg.id,
@@ -140,13 +143,14 @@ internal class TdGlobalSearchController(
         )
     }
 
-    private suspend fun loadChats(ids: List<Long>, isPublic: Boolean): List<GlobalSearchChatItem> = coroutineScope {
+    private suspend fun loadChats(ids: List<Long>, isPublic: Boolean, forMessages: Boolean = false): List<GlobalSearchChatItem> = coroutineScope {
         val result = mutableListOf<GlobalSearchChatItem>()
         for (chunk in ids.distinct().chunked(SEARCH_RPC_CONCURRENCY)) {
             val batch = chunk.map { id ->
                 async {
                     try {
                         val chat = loadChat(td, id)
+                        if (forMessages && messageChatAllowed != null && (chat.id != id || !messageChatAllowed.invoke(chat))) return@async null
                         onChatLoaded(chat)
                         val isBot = (chat.type as? ChatTypePrivate)?.let { priv ->
                             try {

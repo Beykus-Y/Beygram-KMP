@@ -196,6 +196,47 @@ class TdGateway internal constructor(
     private data class PinAuthority(val source: TdClient, val owner: Long, val epoch: Long, val facts: PinReceiptFacts)
     private data class HeldPinFacts(val source: TdClient, val epoch: Long, val facts: PinReceiptFacts)
     private data class PinReceipt(val source: TdClient, val owner: Long?, val epoch: Long, val probe: Long, val generation: Long)
+    private class GlobalContextWatch(val receipt: PinReceipt, val chat: Long) {
+        val revoked = MutableStateFlow(false)
+        val closed = MutableStateFlow(false)
+    }
+    // Bounded prepared/mounted receipts. A stale prepared result cannot revoke
+    // an unrelated mounted window. No message content is kept in this registry.
+    private val activeGlobalContexts = MutableStateFlow<Set<GlobalContextWatch>>(emptySet())
+    private fun releaseGlobalContext(watch: GlobalContextWatch) {
+        watch.closed.value = true
+        activeGlobalContexts.update { it - watch }
+    }
+    private fun retireGlobalContext(watch: GlobalContextWatch) {
+        watch.revoked.value = true
+        releaseGlobalContext(watch)
+    }
+    private fun retireGlobalContext() { activeGlobalContexts.value.forEach(::retireGlobalContext) }
+    // Caller holds identityLock in the existing receipt transaction. A privacy-
+    // sensitive event anywhere in the same chat retires even an in-flight older
+    // page; unrelated chats and ordinary incoming messages are not affected.
+    private fun invalidateGlobalContextLocked(receipt: PinReceipt, update: Update, all: Boolean) {
+        if (!callPrivacyCurrent(receipt)) return
+        val matching = activeGlobalContexts.value.filter { it.receipt.source === receipt.source && it.receipt == receipt }
+        matching.forEach { watch ->
+        val chat = watch.chat
+        if (all || when (update) {
+            is UpdateMessageContent -> update.chatId == chat
+            is UpdateMessageEdited -> update.chatId == chat
+            is UpdateMessageEphemeralContent -> update.chatId == chat
+            is UpdateDeleteMessages -> !update.fromCache && update.chatId == chat
+            is UpdateChatHasProtectedContent -> update.chatId == chat && update.hasProtectedContent
+            is UpdateChatMessageAutoDeleteTime -> update.chatId == chat && update.messageAutoDeleteTime != 0
+            is UpdateNewChat -> update.chat.id == chat && !update.chat.canEnterGhostArchive()
+            is UpdateNewMessage -> update.message.chatId == chat && isPrivacySensitivePinReceipt(update.message)
+            else -> false
+        }) retireGlobalContext(watch)
+        }
+    }
+    private fun globalPrivacyFacts(receipt: PinReceipt, chat: Long): PinReceiptFacts? =
+        pinAuthority.value?.takeIf { it.source === receipt.source && it.owner == receipt.owner && it.epoch == receipt.epoch }
+            ?.facts?.takeIf { callPrivacyCurrent(receipt) && !pendingPinFor(receipt.source, chat) &&
+                it.allowsReplyChat(chat) && chat !in revokedMediaChats.value }
     private data class SharedChatDenial(val receipt: PinReceipt, val chat: Long)
     // Only the single native receipt being committed under identityLock.
     // This is a transient publication barrier, not another retained ledger.
@@ -275,6 +316,7 @@ class TdGateway internal constructor(
         // Only a receipt that can change the active call metadata invalidates
         // that view. Another chat's edits and pin changes must not clear it.
         invalidateCallHistoryReceiptLocked(receipt, update, global = all)
+        invalidateGlobalContextLocked(receipt, update, all)
         val watches = live.filter { all || it.chat == chat }
         watches.forEach { it.version.update { value -> value + 1L } }
         if (authority != null && facts != null) {
@@ -413,6 +455,7 @@ class TdGateway internal constructor(
         // Either ledger can synchronously wake a lock-free UI observer. Both
         // views must already fail closed before either notification is emitted.
         sharedChatDenialInProgress.value = SharedChatDenial(receipt, chatId)
+        activeGlobalContexts.value.filter { it.receipt.source === receipt.source && it.receipt == receipt && it.chat == chatId }.forEach(::retireGlobalContext)
         try {
             recordCallDenialLocked(receipt, chatId, fromWatch = fromWatch)
             recordReplyDenialLocked(receipt, chatId)
@@ -707,6 +750,7 @@ class TdGateway internal constructor(
     private fun searchController(
         generation: Long, capturedClient: TdClient? = null,
         current: () -> Boolean = { currentMediaAccount(generation) },
+        globalReceipt: PinReceipt? = null,
     ) = TdGlobalSearchController(
         tdProvider = { capturedClient ?: td },
         onChatLoaded = { chat -> if (current()) rememberChat(chat) },
@@ -718,6 +762,14 @@ class TdGateway internal constructor(
             if (!current()) throw ChatSearchOwnerChanged()
             privacyObservedChat(client, id, generation)
         },
+        messageChatAllowed = globalReceipt?.let { receipt -> { chat: Chat ->
+            current() && chat.canEnterGhostArchive() && globalPrivacyFacts(receipt, chat.id) != null
+        } },
+        messageRowAllowed = globalReceipt?.let { receipt -> { message: Message ->
+            current() && message.id > 0L && message.canEnterGlobalSearchContext() &&
+                !isDeletedMessage(message.chatId, message.id) &&
+                globalPrivacyFacts(receipt, message.chatId)?.allowsPrivacyKey(message.chatId, message.id) == true
+        } },
     )
     private val stickerAndVideoNoteController = TdStickerAndVideoNoteController(
         databaseDirectory = databaseDirectory,
@@ -1677,6 +1729,7 @@ class TdGateway internal constructor(
         try {
             // Keep the authority floor monotonic even when native numeric ids are reused.
             mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
+            retireGlobalContext()
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             musicFactsRevision.update { it+1L }
@@ -2282,6 +2335,7 @@ class TdGateway internal constructor(
         val current: () -> Boolean,
         val dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
         val globalReadOnly: Boolean = false,
+        val globalRowAllowed: (Message) -> Boolean = { true },
     )
 
     private suspend fun historicalMediaChat(chat: Long, access: HistoricalReadAccess): Chat {
@@ -2331,7 +2385,7 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val globalReadOnly = historical?.globalReadOnly == true
-        val currentRows = messages.filter { !globalReadOnly || it.canEnterGlobalSearchContext() }
+        val currentRows = messages.filter { !globalReadOnly || (it.canEnterGlobalSearchContext() && historical?.globalRowAllowed?.invoke(it) == true) }
             .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, includeMedia = !globalReadOnly) }.asReversed()
         if (globalReadOnly) {
             // Search navigation has no authority to remember Ghost snapshots
@@ -2405,7 +2459,7 @@ class TdGateway internal constructor(
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
         if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
-        if (globalReadOnly && !message.canEnterGlobalSearchContext()) return null
+        if (globalReadOnly && (!message.canEnterGlobalSearchContext() || historical?.globalRowAllowed?.invoke(message) != true)) return null
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return null
         if (globalReadOnly && !archiveLock.withLock {
@@ -2648,21 +2702,33 @@ class TdGateway internal constructor(
         val ownerProbe = identityProbeVersion.value
         val generation = mediaAccountRevision.value
         val privacyReceipt = PinReceipt(ownerClient, documentOwner.value, ownerEpoch, ownerProbe, generation)
+        val globalWatch = if (globalReadOnly) GlobalContextWatch(privacyReceipt, chatId) else null
         fun current(): Boolean = !shuttingDown && ownerClient === td &&
             ownerEpoch == _authEpoch.value && ownerProbe == identityProbeVersion.value &&
             currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady &&
             (!globalReadOnly || (documentOwner.value == globalOwner && !retiringAccount &&
-                ownerClient.authorizationState.value is AuthorizationStateReady))
+                ownerClient.authorizationState.value is AuthorizationStateReady && globalWatch?.let { !it.revoked.value && !it.closed.value } == true))
         suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = supervisorScope {
             val pending = identityLock.withLock {
                 if (!current()) throw ChatSearchOwnerChanged()
+                if (globalReadOnly) {
+                    val facts = globalPrivacyFacts(privacyReceipt, chatId) ?: throw ChatSearchOwnerChanged()
+                    val exactId = when (request) {
+                        is GetMessage -> request.messageId
+                        is GetChatHistory -> request.fromMessageId
+                        else -> 0L
+                    }
+                    if (exactId > 0L && !facts.allowsPrivacyKey(chatId, exactId)) throw ChatSearchOwnerChanged()
+                }
                 async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
             }
             observeChatPrivacyResponse(privacyReceipt, request, pending).also {
                 if (!current()) throw ChatSearchOwnerChanged()
             }
         }
-        val historical = HistoricalReadAccess(generation, ::current, ::dispatch, globalReadOnly)
+        val historical = HistoricalReadAccess(generation, ::current, ::dispatch, globalReadOnly) { message ->
+            !globalReadOnly || globalPrivacyFacts(privacyReceipt, chatId)?.allowsPrivacyKey(chatId, message.id) == true
+        }
         // The global handoff uses exactly one prepared window. Keep its
         // privacy receipt until the selected route installs that same object.
         var globalWindowProof: Pair<ChatSearchWindow, Long>? = null
@@ -2674,18 +2740,33 @@ class TdGateway internal constructor(
             contextWindow = window@{ targetId ->
                 val requestedAt = mediaRevision.value
                 val archiveAt = archiveLock.withLock { archiveRevision }
-                // Verify the exact selected message still exists. Do not silently jump
-                // to a nearby row when a search result was deleted or became unavailable.
-                val page = dispatch(GetChatHistory(chatId = chatId, fromMessageId = targetId,
-                    offset = CHAT_SEARCH_CONTEXT_OFFSET, limit = CHAT_SEARCH_CONTEXT_LIMIT, onlyLocal = false)) as Messages
+                // Global admission is metadata-first. A denied chat or missing
+                // exact target never triggers a full GetChatHistory request.
+                val nativeChat = if (globalReadOnly) {
+                    if (globalPrivacyFacts(privacyReceipt, chatId) == null) return@window null
+                    val chat = try { dispatch(GetChat(chatId = chatId)) as Chat }
+                    catch (e: TdException) { if (e.code == 404) return@window null else throw e }
+                    if (chat.id != chatId || !chat.canEnterGhostArchive() ||
+                        globalPrivacyFacts(privacyReceipt, chatId) == null || !archiveLock.withLock {
+                            archiveRevision == archiveAt && chatId !in archiveProtectedChats &&
+                                chatId !in archiveAutoDeleteChats && chatId !in revokedMediaChats.value
+                        }) return@window null
+                    chat
+                } else null
+                if (globalReadOnly && globalPrivacyFacts(privacyReceipt, chatId)?.allowsPrivacyKey(chatId, targetId) != true) return@window null
+                val scopedPage = if (!globalReadOnly) dispatch(GetChatHistory(chatId = chatId, fromMessageId = targetId,
+                    offset = CHAT_SEARCH_CONTEXT_OFFSET, limit = CHAT_SEARCH_CONTEXT_LIMIT, onlyLocal = false)) as Messages else null
                 val target = try { dispatch(GetMessage(chatId = chatId, messageId = targetId)) as Message }
                 catch (e: TdException) { if (e.code == 404) null else throw e }
                 if (target == null || target.id != targetId || target.chatId != chatId ||
-                    isDeletedMessage(chatId, targetId) || (globalReadOnly && !target.canEnterGlobalSearchContext())) null
+                    isDeletedMessage(chatId, targetId) || (globalReadOnly && (!target.canEnterGlobalSearchContext() ||
+                        globalPrivacyFacts(privacyReceipt, chatId)?.allowsPrivacyKey(chatId, targetId) != true))) null
                 else {
-                    val nativeChat = dispatch(GetChat(chatId = chatId)) as Chat
-                    if (nativeChat.id != chatId || !current()) throw ChatSearchOwnerChanged()
-                    if (globalReadOnly && (!nativeChat.canEnterGhostArchive() || !archiveLock.withLock {
+                    val page = scopedPage ?: dispatch(GetChatHistory(chatId = chatId, fromMessageId = targetId,
+                        offset = CHAT_SEARCH_CONTEXT_OFFSET, limit = CHAT_SEARCH_CONTEXT_LIMIT, onlyLocal = false)) as Messages
+                    val contextChat = nativeChat ?: dispatch(GetChat(chatId = chatId)) as Chat
+                    if (contextChat.id != chatId || !current()) throw ChatSearchOwnerChanged()
+                    if (globalReadOnly && (!contextChat.canEnterGhostArchive() || !archiveLock.withLock {
                             archiveRevision == archiveAt && chatId !in archiveProtectedChats &&
                                 chatId !in archiveAutoDeleteChats && chatId !in revokedMediaChats.value
                         })) return@window null
@@ -2693,26 +2774,48 @@ class TdGateway internal constructor(
                     // chat policy is not relaxed to display a search context.
                     identityLock.withLock {
                         if (!current()) throw ChatSearchOwnerChanged()
-                        rememberChat(nativeChat)
+                        rememberChat(contextChat)
                     }
-                    val readThrough = nativeChat.lastReadOutboxMessageId.takeIf { it > 0 }
+                    val readThrough = contextChat.lastReadOutboxMessageId.takeIf { it > 0 }
                     val nativeMessages = (listOf(target) + page.messages.filterNotNull())
                         .filter { it.chatId == chatId && it.id > 0 }.distinctBy { it.id }.sortedBy { it.id }
                     // Historical search is read-only and does not issue a music-playback grant.
-                    val rows = nativeMessages.filter { !globalReadOnly || it.canEnterGlobalSearchContext() }
+                    val rows = nativeMessages.filter { !globalReadOnly || (it.canEnterGlobalSearchContext() &&
+                        globalPrivacyFacts(privacyReceipt, chatId)?.allowsPrivacyKey(chatId, it.id) == true) }
                         .mapNotNull { toTextRow(it, requestedAt, readThrough, generation, musicProbe = null,
                             includeMedia = !globalReadOnly) }
                     if (!current()) throw ChatSearchOwnerChanged()
                     if (rows.none { it.id == targetId }) null
-                    else ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size)).also {
-                        if (globalReadOnly) globalWindowProof = it to archiveAt
+                    else {
+                        val window = ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size))
+                        if (globalWatch != null) {
+                            val admitted = identityLock.withLock {
+                                val facts = globalPrivacyFacts(privacyReceipt, chatId)
+                                if (!current() || facts == null || rows.any { !facts.allowsPrivacyKey(chatId, it.id) ||
+                                        isDeletedMessage(chatId, it.id) || messageRevisionOf(chatId, it.id) != it.contentRevision } ||
+                                    !archiveLock.withLock { archiveRevision == archiveAt &&
+                                        chatId !in archiveProtectedChats && chatId !in archiveAutoDeleteChats }) false
+                                else {
+                                    val live = activeGlobalContexts.value.filter { !it.closed.value && callPrivacyCurrent(it.receipt) }.toSet()
+                                    if (globalWatch !in live && live.size >= 8) false
+                                    else {
+                                        activeGlobalContexts.update { old -> old.filter { !it.closed.value && callPrivacyCurrent(it.receipt) }.toSet() + globalWatch }
+                                        globalWindowProof = window to archiveAt
+                                        true
+                                    }
+                                }
+                            }
+                            if (!admitted) return@window null
+                        }
+                        window
                     }
                 }
             },
             windowCurrent = { window ->
                 if (!globalReadOnly) true else {
                     val proof = globalWindowProof
-                    proof != null && proof.first === window && archiveLock.withLock {
+                    proof != null && proof.first === window && globalWatch != null && globalWatch in activeGlobalContexts.value &&
+                        globalPrivacyFacts(privacyReceipt, chatId) != null && archiveLock.withLock {
                         current() && archiveRevision == proof.second && chatId !in archiveProtectedChats &&
                             chatId !in archiveAutoDeleteChats && chatId !in revokedMediaChats.value
                     } && current() && window.page.rows.all {
@@ -2720,6 +2823,8 @@ class TdGateway internal constructor(
                     }
                 }
             },
+            privacyRevoked = globalWatch?.revoked?.asStateFlow(),
+            releaseGlobalContext = { globalWatch?.let(::releaseGlobalContext) },
         )
     }
 
@@ -2743,7 +2848,8 @@ class TdGateway internal constructor(
             documentOwner.value == owner && _authorizationState.value is AuthorizationStateReady &&
             !shuttingDown && !retiringAccount
         if (!current()) return Result.failure(ChatSearchOwnerChanged())
-        val page = searchController(generation, client, ::current).searchGlobalMessages(query, offset, filter, limit)
+        val page = searchController(generation, client, ::current, PinReceipt(client, owner, epoch, probe, generation))
+            .searchGlobalMessages(query, offset, filter, limit)
         return if (current()) page else Result.failure(ChatSearchOwnerChanged())
     }
 
@@ -2943,6 +3049,7 @@ class TdGateway internal constructor(
                 }
             retiringAccount = true
             shuttingDown = true
+            retireGlobalContext()
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             _notificationOwner.value = null
@@ -2976,6 +3083,7 @@ class TdGateway internal constructor(
     override suspend fun shutdown() {
         identityLock.withLock {
             shuttingDown = true
+            retireGlobalContext()
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             callHistoryChanges.update { it + 1L }
@@ -2994,6 +3102,7 @@ class TdGateway internal constructor(
 
     override fun close() {
         shuttingDown = true
+        retireGlobalContext()
         activeCallWatch.value = null
         callHistoryAuthority.value = null
         callHistoryChanges.update { it + 1L }

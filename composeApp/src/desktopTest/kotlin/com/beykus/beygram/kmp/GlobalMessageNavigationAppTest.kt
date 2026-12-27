@@ -18,7 +18,11 @@ class GlobalMessageNavigationAppTest {
     @Test fun wideGlobalHitOpensDistantContextAndRetainsDraft() = exercise(1280)
     @Test fun compactGlobalHitOpensDistantContextAndBackReturnsLatestThenSearch() = exercise(430)
 
-    private fun exercise(width: Int) = runDesktopComposeUiTest(width, 800) {
+    @Test fun mountedProtectedContextIsRetiredWithoutLatestOrDraftMutation() = exercise(430, "protected")
+    @Test fun mountedTtlContextIsRetiredWithoutLatestOrDraftMutation() = exercise(430, "ttl")
+    @Test fun mountedEphemeralContextIsRetiredWithoutLatestOrDraftMutation() = exercise(430, "ephemeral")
+
+    private fun exercise(width: Int, revokeEvent: String? = null) = runDesktopComposeUiTest(width, 800) {
         val history = (1L..100L).map { id -> tdMessageBase(id, 43, tdTextContent(when (id) {
             20L -> "global target"
             19L -> "global neighbor"
@@ -101,12 +105,39 @@ class GlobalMessageNavigationAppTest {
             assertTrue(native.requestsOf("getMessage").any {
                 it["chat_id"]?.jsonPrimitive?.long == 43L && it["message_id"]?.jsonPrimitive?.long == 20L
             })
-            val imageFile = File("build/reports/chat-media-frames/global-message-${if (width < 600) "compact" else "wide"}.png")
+            val imageFile = File("build/reports/chat-media-frames/global-message-${revokeEvent ?: if (width < 600) "compact" else "wide"}.png")
             imageFile.parentFile.mkdirs()
             org.jetbrains.skia.Image.makeFromBitmap(onRoot(useUnmergedTree = true).captureToImage().asSkiaBitmap()).use { image ->
                 checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { imageFile.writeBytes(it.bytes) }
             }
             assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+            if (revokeEvent != null) {
+                val before = targetLatestCalls()
+                native.emitUpdate(globalMessagePrivacyEvent("ephemeral", 42, 20))
+                native.emitConnectionState("connectionStateConnecting")
+                waitUntil(timeoutMillis = 8_000) { gateway.connectionState.value == TdConnectionStatus.Connecting }
+                onNodeWithText("global target").assertIsDisplayed()
+                onNodeWithTag("globalMessageRevoked").assertDoesNotExist()
+                native.emitUpdate(globalMessagePrivacyEvent(revokeEvent, 43, 20))
+                waitUntil(timeoutMillis = 8_000) { exists("globalMessageRevoked") && !hasText("global target") && !hasText("global neighbor") }
+                onNodeWithTag("chatSearchLatest").assertExists()
+                onNodeWithTag("composerField").assertIsNotEnabled()
+                onNodeWithText("target latest fixture").assertDoesNotExist()
+                assertEquals(before, targetLatestCalls())
+                assertEquals(tdPlainDraftFixture("source cloud draft"), native.draftMessages.value.getValue(42L))
+                assertEquals(tdPlainDraftFixture("target cloud draft"), native.draftMessages.value.getValue(43L))
+                assertTrue(native.requestsOf("setChatDraftMessage").isEmpty())
+                assertTrue(native.requestsOf("sendMessage").isEmpty())
+                assertTrue(native.requestsOf("viewMessages").isEmpty())
+                // Explicit Latest is still an intentional user action. A cached
+                // search result must not reappear after going back from it.
+                onNodeWithTag("chatSearchLatest").performClick()
+                waitUntil(timeoutMillis = 8_000) { !exists("chatSearchLatest") && targetLatestCalls() > before }
+                onNodeWithContentDescription("Назад").performClick()
+                waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
+                onNodeWithTag("globalMessageResult-43-20").assertDoesNotExist()
+                return@runDesktopComposeUiTest
+            }
             if (width < 600) onNodeWithContentDescription("Назад").performClick()
             else onNodeWithTag("chatSearchLatest").performClick()
             waitUntil(timeoutMillis = 8_000) {

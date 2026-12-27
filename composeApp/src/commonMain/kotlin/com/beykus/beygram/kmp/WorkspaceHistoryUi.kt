@@ -141,10 +141,11 @@ internal fun buildWorkspaceDraftBinding(
     )
 }
 
-internal fun workspaceHistoricalBanner(active: Boolean, onLatest: () -> Unit): (@Composable () -> Unit)? =
+internal fun workspaceHistoricalBanner(active: Boolean, revoked: Boolean = false, onLatest: () -> Unit): (@Composable () -> Unit)? =
     if (!active) null else ({
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Найденное сообщение\nДля отправки вернитесь к последним", modifier = Modifier.weight(1f))
+            Text(if (revoked) "Контекст больше недоступен. Доступ изменился." else "Найденное сообщение\nДля отправки вернитесь к последним",
+                modifier = Modifier.weight(1f).then(if (revoked) Modifier.testTag("globalMessageRevoked") else Modifier))
             TextButton(onClick = onLatest, modifier = Modifier.testTag("chatSearchLatest")) {
                 Text("К последним сообщениям")
             }
