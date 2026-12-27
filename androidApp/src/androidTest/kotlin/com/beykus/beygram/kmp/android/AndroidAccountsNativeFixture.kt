@@ -21,6 +21,7 @@ internal class AndroidAccountsNativeFixture(
     private val events = Channel<String>(Channel.UNLIMITED)
     val requests = CopyOnWriteArrayList<Pair<Int,JSONObject>>()
     private val startedClients = ConcurrentHashMap.newKeySet<Int>()
+    private val loadedMainLists = ConcurrentHashMap.newKeySet<Int>()
     private val pathByClient = ConcurrentHashMap<Int,String>()
     private val pendingOwner = ConcurrentHashMap<Int,Long>()
     private val drafts = ConcurrentHashMap<String,JSONObject>()
@@ -120,7 +121,13 @@ internal class AndroidAccountsNativeFixture(
                     "status" to td("userStatusEmpty"),"type" to td("userTypeRegular")))
             }
             "getUserFullInfo", "getUser", "getSecretChat" -> answer(missing())
-            "loadChats" -> if (json.optJSONObject("chat_list")?.optString("@type") == "chatListArchive") answer(missing()) else answer(ok())
+            "loadChats" -> {
+                // GetChats exposes exactly one finite Main row per client.
+                // TDLib signals an exhausted list with 404, not endless OK
+                // responses with an unchanged window (which re-arm UI paging).
+                val archive = json.optJSONObject("chat_list")?.optString("@type") == "chatListArchive"
+                if (archive || !loadedMainLists.add(clientId)) answer(missing()) else answer(ok())
+            }
             "getChats" -> {
                 val archive = json.optJSONObject("chat_list")?.optString("@type") == "chatListArchive"
                 answer(td("chats","total_count" to if (archive) 0 else 1,"chat_ids" to if (archive) JSONArray() else JSONArray().put(42L)))

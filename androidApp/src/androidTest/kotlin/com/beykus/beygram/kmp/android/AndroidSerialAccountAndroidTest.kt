@@ -231,6 +231,15 @@ class AndroidSerialAccountAndroidTest {
             File(secondOutbox,"secondary-only").writeText("second outbox")
             assertFalse(File(secondOutbox,"primary-only").exists())
             assertFalse(File(legacyOutbox,"secondary-only").exists())
+            // The one-row native list must terminate auto-pagination. A fake
+            // server that kept returning OK here previously kept Compose busy.
+            waitUntil(timeoutMillis = 12_000) {
+                second.mainLoadState.value.let { it.loadedOnce && !it.hasMore && !it.loading }
+            }
+            assertEquals(2,fake.requestsOf("loadChats").count {
+                it.first == fake.currentClientId &&
+                    it.second.optJSONObject("chat_list")?.optString("@type") != "chatListArchive"
+            })
 
             openPicker()
             onNodeWithTag("androidAccountSlot-0").performClick()
