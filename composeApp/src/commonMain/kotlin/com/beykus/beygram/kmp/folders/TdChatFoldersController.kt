@@ -26,6 +26,7 @@ import io.xbot.tdlib.api.GetChats
 import io.xbot.tdlib.api.LoadChats
 import io.xbot.tdlib.api.Message
 import io.xbot.tdlib.api.Update
+import io.xbot.tdlib.api.ToggleChatIsPinned
 import io.xbot.tdlib.api.UpdateChatDraftMessage
 import io.xbot.tdlib.api.UpdateChatFolders
 import io.xbot.tdlib.api.UpdateChatLastMessage
@@ -114,6 +115,9 @@ internal class TdChatFoldersController(
     val archiveReconciliationError: StateFlow<Boolean> = _archiveReconciliationError.asStateFlow()
     private val _archivePendingMoves = MutableStateFlow<Set<Long>>(emptySet())
     val archivePendingMoves: StateFlow<Set<Long>> = _archivePendingMoves.asStateFlow()
+    private val pinRequests = mutableMapOf<Long, Any>()
+    private val _chatListPinPending = MutableStateFlow<Set<Long>>(emptySet())
+    val chatListPinPending: StateFlow<Set<Long>> = _chatListPinPending.asStateFlow()
 
     private val cacheLock = Mutex()
     private val publishLock = Mutex()
@@ -137,6 +141,8 @@ internal class TdChatFoldersController(
     private val interruptedDuringHold = mutableSetOf<ChatListFilterTarget>()
 
     private var epoch = 0L
+    // Changes even when a user leaves and later revisits the same folder.
+    private var selectionVersion = 0L
     private var backgroundScope = newBackgroundScope()
 
     private fun newBackgroundScope(): CoroutineScope =
@@ -175,7 +181,10 @@ internal class TdChatFoldersController(
                 require(valid != null) { "Chat folder ${target.folderId} does not exist" }
                 ChatListFilterTarget.Folder(valid)
             }
-            }.also { _activeChatList.value = it }
+            }.also {
+                if (_activeChatList.value != it) selectionVersion++
+                _activeChatList.value = it
+            }
         }
         access.requireCurrent()
         publishListsNow(fullRebuild = false)
@@ -387,7 +396,7 @@ internal class TdChatFoldersController(
             val move = cacheLock.withLock {
                 access.requireCurrent()
                 val item = chatCache[chatId] ?: error("Положение чата изменилось")
-                require(chatId != 0L && chatId !in moves && chatId !in reconcilingMoves &&
+                require(chatId != 0L && chatId !in moves && chatId !in reconcilingMoves && chatId !in pinRequests &&
                     (if (archived) item.order > 0L && !item.isArchived() else item.isArchived())) {
                     "Положение чата изменилось или перенос уже выполняется"
                 }
@@ -436,6 +445,123 @@ internal class TdChatFoldersController(
             }
             task.await()
         }
+
+    /** Explicit absolute pin/unpin, never optimistic. A superseded or held
+     * request cannot mutate a new list/account; the native RPC is sent once. */
+    internal suspend fun changePin(
+        access: ArchiveAccess, target: ChatListFilterTarget, chatId: Long,
+        expectedPinned: Boolean, canDispatch: () -> Boolean,
+    ): Result<Unit> = runCatchingExceptCancellation {
+        fun selected() = _activeChatList.value == target &&
+            (target !is ChatListFilterTarget.Folder || _chatFolders.value.folders.any { it.id == target.folderId })
+        val token = Any()
+        val (generation, selectedVersion) = cacheLock.withLock {
+            access.requireCurrent()
+            require(canDispatch() && selected() && chatId != 0L && chatId !in pinRequests &&
+                chatId !in moves && chatId !in reconcilingMoves &&
+                chatCache[chatId]?.pinPosition(target)?.pinned == expectedPinned) {
+                "Состояние списка изменилось"
+            }
+            pinRequests[chatId] = token
+            _chatListPinPending.value = pinRequests.keys.toSet()
+            epoch to selectionVersion
+        }
+        // Keep reservation if the menu/view coroutine is canceled after
+        // dispatch. Auth invalidation cancels the account-scoped task.
+        val task = backgroundScope.async {
+            try {
+                val before = readPinState(access, target, chatId, generation, token)
+                    ?: error("Не удалось проверить закрепление")
+                require(before.pinned == expectedPinned) { "Состояние закрепления изменилось" }
+                // Compare native positions again under the identity dispatch
+                // lock, immediately before starting the only write.
+                val desired = !expectedPinned
+                var attempted = false
+                val response = withTimeoutOrNull(ARCHIVE_MOVE_RPC_TIMEOUT_MS) {
+                    runCatchingExceptCancellation {
+                        access.dispatchChecked(ToggleChatIsPinned(
+                            chatList = target.toChatList(), chatId = chatId, isPinned = desired,
+                        )) {
+                            cacheLock.withLock {
+                                val valid = access.current() && generation == epoch &&
+                                    pinRequests[chatId] === token && canDispatch() && selected() &&
+                                    selectionVersion == selectedVersion &&
+                                    chatId !in moves && chatId !in reconcilingMoves &&
+                                    (chatVersions[chatId] ?: 0L) == before.version &&
+                                    chatCache[chatId]?.pinPosition(target)?.pinned == expectedPinned
+                                if (valid) attempted = true
+                                valid
+                            }
+                        }
+                    }
+                }
+                access.requireCurrent()
+                // Ack alone is not order or membership. Re-read authoritative
+                // positions after success, timeout or error; never retry the write.
+                if (!attempted) {
+                    response?.getOrThrow()
+                    error("Состояние списка изменилось")
+                }
+                val after = readPinState(access, target, chatId, generation, token, acceptNewer = true)
+                check(after?.pinned == desired) { "Telegram не подтвердил закрепление чата" }
+                access.requireCurrent()
+            } finally {
+                withContext(NonCancellable) {
+                    cacheLock.withLock {
+                        if (pinRequests[chatId] === token) {
+                            pinRequests.remove(chatId)
+                            _chatListPinPending.value = pinRequests.keys.toSet()
+                        }
+                    }
+                }
+            }
+        }
+        task.await()
+    }
+
+    private data class PinState(val pinned: Boolean?, val version: Long)
+
+    private fun FolderChatItem.pinPosition(target: ChatListFilterTarget): FolderChatPosition? = when (target) {
+        ChatListFilterTarget.Main -> FolderChatPosition(order, isPinned).takeIf { it.order > 0L }
+        is ChatListFilterTarget.Folder -> folderPositions[target.folderId]?.takeIf { it.order > 0L }
+    }
+
+    /** Native GetChat carries full positions. A newer native update wins a
+     * concurrent read; a fresh snapshot updates ordering, not other fields. */
+    private suspend fun readPinState(
+        access: ArchiveAccess, target: ChatListFilterTarget, chatId: Long,
+        generation: Long, token: Any, acceptNewer: Boolean = false,
+    ): PinState? {
+        val start = cacheLock.withLock {
+            access.requireCurrent()
+            if (generation != epoch || pinRequests[chatId] !== token) throw ArchiveOwnerChanged()
+            chatVersions[chatId] ?: 0L
+        }
+        val chat = withTimeoutOrNull(ARCHIVE_RECONCILE_TIMEOUT_MS) {
+            access.dispatch(GetChat(chatId = chatId)) as Chat
+        } ?: return null
+        if (chat.id != chatId || chat.positions.count { it.list == target.toChatList() } > 1) return null
+        val confirmed = cacheLock.withLock {
+            access.requireCurrent()
+            if (generation != epoch || pinRequests[chatId] !== token) throw ArchiveOwnerChanged()
+            // Never install a stale full snapshot over newer chat positions.
+            val version = chatVersions[chatId] ?: 0L
+            val previous = chatCache[chatId] ?: return@withLock null
+            if (version != start) return@withLock if (acceptNewer)
+                PinState(previous.pinPosition(target)?.pinned, version) else null
+            val updated = previous.withPositions(chat.positions)
+            if (updated != previous) {
+                chatCache[chatId] = updated
+                chatVersions[chatId] = start + 1
+                pendingChangedIds += chatId
+            }
+            PinState(updated.pinPosition(target)?.pinned, chatVersions[chatId] ?: start)
+        }
+        access.requireCurrent()
+        publishListsNow(fullRebuild = false)
+        access.requireCurrent()
+        return confirmed
+    }
 
     private suspend fun reconcileArchiveMove(access: ArchiveAccess, chatId: Long) {
         val (generation, startVersion) = cacheLock.withLock {
@@ -585,6 +711,7 @@ internal class TdChatFoldersController(
             _folderLoadStates.update { states -> activeIds.associateWith { id -> states[id] ?: ChatFolderLoadState() } }
             val active = _activeChatList.value
             if (active is ChatListFilterTarget.Folder && active.folderId !in activeIds) {
+                selectionVersion++
                 _activeChatList.value = ChatListFilterTarget.Main
             }
             activeIds - oldIds
@@ -917,6 +1044,8 @@ internal class TdChatFoldersController(
             archiveWindow = 0
             pendingChatLoads.clear()
             clearMovesLocked(keepForReconciliation = true)
+            pinRequests.clear()
+            _chatListPinPending.value = emptySet()
             _archiveLoadState.value = ChatFolderLoadState()
             val oldIds = chatCache.values.filter { it.isArchived() }.map { it.id }
             for (id in oldIds) {
@@ -1047,6 +1176,8 @@ internal class TdChatFoldersController(
                 pendingChatLoads.clear()
                 interruptedDuringHold.clear()
                 clearMovesLocked()
+                pinRequests.clear()
+                _chatListPinPending.value = emptySet()
                 pendingChangedIds.clear()
                 pendingFullRebuild = true
             }

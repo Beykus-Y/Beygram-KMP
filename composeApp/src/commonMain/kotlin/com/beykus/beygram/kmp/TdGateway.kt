@@ -14,6 +14,7 @@ import com.beykus.beygram.kmp.folders.ChatFolderLoadState
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
 import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
 import com.beykus.beygram.kmp.folders.ChatListFilterTarget
+import com.beykus.beygram.kmp.folders.ChatListPinGateway
 import com.beykus.beygram.kmp.folders.FolderChatItem
 import com.beykus.beygram.kmp.folders.TdChatFoldersController
 import com.beykus.beygram.kmp.ghost.*
@@ -85,7 +86,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -2599,22 +2600,42 @@ class TdGateway internal constructor(
             currentMediaAccount(generation) && _authorizationState.value is AuthorizationStateReady &&
             (!confirmedOwnerRequired || (archiveIdentity.value && documentOwner.value == owner))
         if (!current()) return null
-        suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = supervisorScope {
+        suspend fun dispatchChecked(
+            request: TdFunction<out TdObject>, guard: suspend () -> Boolean,
+        ): TdObject = supervisorScope {
             val pending = identityLock.withLock {
-                if (!current()) throw ArchiveOwnerChanged()
+                if (!current() || !guard() || !current()) throw ArchiveOwnerChanged()
                 async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
             }
             observeChatPrivacyResponse(privacyReceipt, request, pending).also {
                 if (!current()) throw ArchiveOwnerChanged()
             }
         }
+        suspend fun dispatch(request: TdFunction<out TdObject>): TdObject =
+            dispatchChecked(request) { true }
         return ArchiveAccess(::current, ::dispatch, acceptChat = { chat ->
             identityLock.withLock {
                 if (!current()) throw ArchiveOwnerChanged()
                 rememberChat(chat)
                 issued(chat.avatarRef()?.copy(revision = effectiveRevision(chat.id, null)), generation)
             }
-        })
+        }, dispatchChecked = ::dispatchChecked)
+    }
+
+    override val chatListPinPending: StateFlow<Set<Long>> get() = foldersController.chatListPinPending
+
+    override suspend fun setChatListPinned(
+        ownerRevision: Long, target: ChatListFilterTarget, chatId: Long,
+        expectedPinned: Boolean, canDispatch: () -> Boolean,
+    ): Result<Unit> {
+        val client = td
+        if ((documentOwner.value ?: 0L) <= 0L || client.authorizationState.value !is AuthorizationStateReady)
+            return Result.failure(ArchiveOwnerChanged())
+        val access = captureFolderAccess(client, ownerRevision, confirmedOwnerRequired = true)
+            ?: return Result.failure(ArchiveOwnerChanged())
+        return foldersController.changePin(access, target, chatId, expectedPinned) {
+            client === td && client.authorizationState.value is AuthorizationStateReady && canDispatch()
+        }
     }
 
     override val archivePendingMoves: StateFlow<Set<Long>> get() = foldersController.archivePendingMoves

@@ -605,7 +605,7 @@ private fun ChatList(
             }
             items(state.chats, key = { it.id }, contentType = { "chat" }) { chat ->
                 if (compact) {
-                    CompactChatListRow(chat, chat.id == state.selectedChatId, shortCompact, labels, open, hooks.chatRowTrailingSlot)
+                    CompactChatListRow(chat, chat.id == state.selectedChatId, shortCompact, labels, open, hooks.chatRowTrailingSlot, menuScope)
                     return@items
                 }
                 val active = chat.id == state.selectedChatId

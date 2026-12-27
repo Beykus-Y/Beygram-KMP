@@ -261,6 +261,8 @@ private fun TelegramSurface(
     val mainLoadStateState = foldersGateway?.mainLoadState?.collectAsState()
     val folderLoadStatesState = foldersGateway?.folderLoadStates?.collectAsState()
     val archiveGateway = remember(gateway) { gateway as? ChatArchiveGateway }
+    val chatListPinGateway = remember(gateway) { gateway as? com.beykus.beygram.kmp.folders.ChatListPinGateway }
+    val nativeChatPinPending = chatListPinGateway?.chatListPinPending?.collectAsState()?.value.orEmpty()
     val archivedChatsState = archiveGateway?.archivedChats?.collectAsState()
     val archiveLoadStateState = archiveGateway?.archiveLoadState?.collectAsState()
     val nativeArchivePending = archiveGateway?.archivePendingMoves?.collectAsState()?.value.orEmpty()
@@ -269,6 +271,7 @@ private fun TelegramSurface(
     val archiveRevision = archiveGateway?.archiveOwnerRevision?.collectAsState()?.value ?: -1L
     var archiveOpen by remember(gateway) { mutableStateOf(false) }
     var archivePending by remember(gateway, archiveRevision) { mutableStateOf<Set<Long>>(emptySet()) }
+    var chatPinPending by remember(gateway, archiveRevision) { mutableStateOf<Set<Long>>(emptySet()) }
 
     LaunchedEffect(foldersGateway, login) {
         if (foldersGateway != null && login == LoginStep.Ready) {
@@ -597,6 +600,9 @@ private fun TelegramSurface(
         val pagingArchive = archiveOpen
         val chatListScopeKey = remember(foldersGateway, activeChatList, pagingArchive, searchOwnerRevision, archiveRevision) { Any() }
         val chatListPagingKey = chatListScopeKey.takeIf { foldersGateway != null && !pagingArchive }
+        val currentListScope by rememberUpdatedState(chatListScopeKey)
+        val pinViewMounted = remember(chatListScopeKey) { mutableStateOf(true) }
+        DisposableEffect(pinViewMounted) { onDispose { pinViewMounted.value = false } }
         val activeFolderChats = if (archiveOpen) {
             if (archiveVerified) archivedChatsState?.value.orEmpty() else emptyList()
         } else activeFolderChatsState?.value.orEmpty()
@@ -834,9 +840,44 @@ private fun TelegramSurface(
                 }) else null,
                 chatRowMenuScope = remember(chatListScopeKey, selected?.id) { Any() },
                 chatRowTrailingSlot = if (archiveGateway != null && archiveVerified &&
-                    (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main)) ({ ui ->
+                    (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main ||
+                        chatListPinGateway != null)) ({ ui ->
                     val item = activeFolderChats.firstOrNull { it.id == ui.id }
                     if (item != null) {
+                        if (!archiveOpen && chatListPinGateway != null) {
+                            val viewList = activeChatList
+                            val expectedPinned = item.isPinned
+                            fun pinViewCurrent(): Boolean {
+                                val folders = foldersGateway ?: return false
+                                return pinViewMounted.value && archiveOwnerCurrent() && !archiveOpen && currentListScope === chatListScopeKey &&
+                                    folders.activeChatList.value == viewList &&
+                                    folders.activeChats.value.any { it.id == ui.id && it.isPinned == expectedPinned }
+                            }
+                            fun pinAvailable(): Boolean = pinViewCurrent() &&
+                                ui.id !in archivePending && ui.id !in archiveGateway.archivePendingMoves.value
+                            DesktopIconButton(
+                                glyph = DesktopGlyph.Pin,
+                                contentDescription = if (expectedPinned) "Открепить чат" else "Закрепить чат",
+                                enabled = pinAvailable() && ui.id !in chatPinPending && ui.id !in nativeChatPinPending,
+                                onClick = {
+                                    if (pinAvailable() && ui.id !in chatPinPending &&
+                                        ui.id !in chatListPinGateway.chatListPinPending.value) {
+                                        chatPinPending += ui.id
+                                        scope.launch {
+                                            try {
+                                                val result = chatListPinGateway.setChatListPinned(
+                                                    archiveRevision, viewList, ui.id, expectedPinned, ::pinAvailable,
+                                                )
+                                                if (archiveOwnerCurrent() && result.isFailure)
+                                                    error = "Не удалось изменить закрепление чата"
+                                            } finally { chatPinPending -= ui.id }
+                                        }
+                                    }
+                                },
+                                size = 48.dp, glyphSize = 18.dp, modifier = Modifier.testTag("chatListPin-${ui.id}"),
+                            )
+                        }
+                        if (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main) {
                         val moveToArchive = !item.isArchived()
                         val viewWasArchive = archiveOpen
                         val viewList = activeChatList
@@ -851,10 +892,13 @@ private fun TelegramSurface(
                             return currentRows.any { it.id == ui.id && (!it.isArchived()) == moveToArchive }
                         }
                         val canMove = ui.id !in archivePending && ui.id !in nativeArchivePending &&
+                            ui.id !in chatPinPending && ui.id !in nativeChatPinPending &&
                             (ui.id != selected?.id || attachment?.hasWork() != true)
                         val move: () -> Unit = {
                                 if (moveViewCurrent() && ui.id !in archivePending &&
-                                    ui.id !in archiveGateway.archivePendingMoves.value && (ui.id != selected?.id || attachment?.hasWork() != true)) {
+                                    ui.id !in archiveGateway.archivePendingMoves.value && ui.id !in chatPinPending &&
+                                    ui.id !in chatListPinGateway?.chatListPinPending?.value.orEmpty() &&
+                                    (ui.id != selected?.id || attachment?.hasWork() != true)) {
                                     archivePending += ui.id
                                     scope.launch {
                                         try {
@@ -879,6 +923,7 @@ private fun TelegramSurface(
                             enabled = canMove, onClick = move, size = 48.dp, glyphSize = 18.dp,
                             modifier = Modifier.testTag("archiveMove-${ui.id}"),
                         )
+                        }
                     }
                 }) else null,
                 compactContactsAvailable = contactsGateway != null,

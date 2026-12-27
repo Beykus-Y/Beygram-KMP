@@ -144,3 +144,13 @@ interface ChatFoldersGateway {
     suspend fun chatsInList(target: ChatListFilterTarget, limit: Int = 50): List<FolderChatItem> =
         emptyList()
 }
+
+/** Optional actual native pin capability. Main and custom folders are independent;
+ * the reference ArchiveScreen intentionally has no pin action. */
+interface ChatListPinGateway {
+    val chatListPinPending: StateFlow<Set<Long>>
+    suspend fun setChatListPinned(
+        ownerRevision: Long, target: ChatListFilterTarget, chatId: Long,
+        expectedPinned: Boolean, canDispatch: () -> Boolean,
+    ): Result<Unit>
+}
