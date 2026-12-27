@@ -30,6 +30,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -320,7 +322,12 @@ internal fun CompactMusicHomeMiniPlayer(session: MusicSession, onExpand: () -> U
                 size = 48.dp, glyphSize = 19.dp, tooltip = null, modifier = Modifier.testTag("musicHomeMiniClose"),
             )
         }
-        Box(Modifier.fillMaxWidth().height(2.dp).background(p.line)) {
+        Box(
+            Modifier.fillMaxWidth().height(2.dp).background(p.line)
+                .testTag("musicHomeProgress").semantics {
+                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                },
+        ) {
             if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction).height(2.dp).background(p.accent))
         }
     }

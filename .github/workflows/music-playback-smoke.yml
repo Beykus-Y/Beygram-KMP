@@ -3,6 +3,11 @@ on:
   pull_request:
     paths:
       - 'composeApp/src/**/Music*.kt'
+      - 'composeApp/src/**/CompactMusic*.kt'
+      - 'composeApp/src/**/SoundCloudPanel.kt'
+      - 'composeApp/src/**/YandexMusicPanel.kt'
+      - 'design-ui/src/commonMain/**/CompactWarmWorkspace.kt'
+      - '.github/scripts/music-native-smoke.sh'
       - 'composeApp/src/**/music/**'
       - 'composeApp/src/**/DesktopAudioDeck.kt'
       - 'composeApp/src/**/DesktopAppTest.kt'
@@ -16,6 +21,11 @@ on:
     branches: [main]
     paths:
       - 'composeApp/src/**/Music*.kt'
+      - 'composeApp/src/**/CompactMusic*.kt'
+      - 'composeApp/src/**/SoundCloudPanel.kt'
+      - 'composeApp/src/**/YandexMusicPanel.kt'
+      - 'design-ui/src/commonMain/**/CompactWarmWorkspace.kt'
+      - '.github/scripts/music-native-smoke.sh'
       - 'composeApp/src/**/music/**'
       - 'composeApp/src/**/DesktopAudioDeck.kt'
       - 'composeApp/src/**/DesktopAppTest.kt'

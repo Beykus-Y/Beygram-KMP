@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.MaterialTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -17,6 +19,8 @@ import com.beykus.beygram.kmp.music.YandexMusicConfig
 import com.beykus.beygram.kmp.music.YandexTokens
 import com.beykus.beygram.kmp.ui.BeyGramStyle
 import com.beykus.beygram.kmp.ui.BeyGramTheme
+import com.beykus.beygram.kmp.ui.BeyGramThemeMode
+import com.beykus.beygram.kmp.ui.workspaceColors
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -83,8 +87,9 @@ class CompactMusicHomeTest {
         val config = YandexMusicConfig(clientId = "fixture-client", clientSecret = "fixture-secret")
         try {
             var style by mutableStateOf(BeyGramStyle.Material)
+            var mode by mutableStateOf(BeyGramThemeMode.Dark)
             setContent {
-                BeyGramTheme(style = style) {
+                BeyGramTheme(style = style, mode = mode) {
                     MaterialTheme {
                         MusicLibraryScreen(session = session, onBack = {}) {
                             YandexMusicPanel(
@@ -107,10 +112,21 @@ class CompactMusicHomeTest {
             val wave = onNodeWithTag("yandexWavePrimary").fetchSemanticsNode().boundsInRoot
             assertTrue(search.bottom <= wave.top)
             assertTrue(search.width >= 280f)
-            capture("compact-music-yandex-material", onRoot().captureToImage())
+            val dark = onRoot().captureToImage()
+            assertCanvas(dark, 0xFF161417.toInt())
+            capture("compact-music-yandex-material", dark)
             runOnIdle { style = BeyGramStyle.LiquidGlass }
             onNodeWithTag("yandexWavePrimary").assertIsDisplayed()
-            capture("compact-music-yandex-glass", onRoot().captureToImage())
+            val glass = onRoot().captureToImage()
+            assertCanvas(glass, 0xFF161417.toInt())
+            capture("compact-music-yandex-glass", glass)
+            runOnIdle { mode = BeyGramThemeMode.Light }
+            val light = onRoot().captureToImage()
+            assertCanvas(light, 0xFFFAF8F5.toInt())
+            capture("compact-music-yandex-light", light)
+            runOnIdle { mode = BeyGramThemeMode.Amoled }
+            assertCanvas(onRoot().captureToImage(), 0xFF000000.toInt())
+            runOnIdle { mode = BeyGramThemeMode.Dark }
 
             onNodeWithTag("yandexWavePrimary").performClick()
             waitUntil(6_000) {
@@ -149,6 +165,7 @@ class CompactMusicHomeTest {
         var width by mutableStateOf(320.dp)
         var expanded by mutableStateOf(false)
         var backCount = 0
+        var observedCanvas: Color? = null
         try {
             setContent {
                 BeyGramTheme {
@@ -157,12 +174,16 @@ class CompactMusicHomeTest {
                             MusicLibraryScreen(
                                 session, onBack = { backCount++ },
                                 onOpenPlayer = { expanded = true },
-                            ) {}
+                            ) {
+                                val canvas = workspaceColors().background
+                                SideEffect { observedCanvas = canvas }
+                            }
                         }
                     }
                 }
             }
             onNodeWithTag("compactMusicHome").assertExists()
+            runOnIdle { assertEquals(Color(0xFF161417), observedCanvas) }
             onNodeWithTag("musicHomeMiniPlayer").assertIsDisplayed()
             onNodeWithTag("musicHomeMiniNext").assertIsDisplayed()
             waitUntil(4_000) { !session.busy && deck.playing }
@@ -181,7 +202,10 @@ class CompactMusicHomeTest {
             onNodeWithTag("compactMusicHome").assertDoesNotExist()
             onNodeWithTag("musicHomeMiniPlayer").assertDoesNotExist()
             onNodeWithText("Библиотека").assertIsDisplayed()
-            runOnIdle { assertEquals("Synthetic B", session.title) }
+            runOnIdle {
+                assertEquals(Color(0xFF101216), observedCanvas)
+                assertEquals("Synthetic B", session.title)
+            }
             runOnIdle { width = 320.dp }
             onNodeWithTag("musicHomeMiniPlayer").assertIsDisplayed()
             onNodeWithTag("musicBackToChats").performClick()
@@ -189,6 +213,73 @@ class CompactMusicHomeTest {
             onNodeWithTag("musicHomeMiniClose").performClick()
             onNodeWithTag("musicHomeMiniPlayer").assertDoesNotExist()
         } finally { session.stop(); scope.cancel() }
+    }
+
+    @Test
+    fun compactSoundCloudSearchClickAndImeShowRealResultsAndError() = runDesktopComposeUiTest(320, 640) {
+        val calls = CopyOnWriteArrayList<Pair<String, String>>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val query = request.url.parameters["q"].orEmpty()
+            fun json(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
+                respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
+            when {
+                request.url.host == "soundcloud.com" -> respond(
+                    """<html><script>{"hydratable":"apiClient","data":{"id":"FixtureClient_12345"}}</script></html>""",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/html"),
+                )
+                request.url.host == "api-v2.soundcloud.com" -> {
+                    calls += path to query
+                    when {
+                        query == "failure" -> json("{}", HttpStatusCode.ServiceUnavailable)
+                        path == "/search/tracks" -> json(
+                            """{"collection":[{"id":11,"title":"SC fixture result","policy":"ALLOW","streamable":true,"state":"finished","duration":1000,"sharing":"public","user":{"username":"Fixture Artist"}}]}""",
+                        )
+                        path == "/search/playlists" -> json("""{"collection":[]}""")
+                        else -> error("Unexpected SC fixture path $path")
+                    }
+                }
+                else -> error("Unexpected SC fixture host")
+            }
+        }
+        val transport = MusicTransport(engine)
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val session = MusicSession(null, scope)
+        try {
+            setContent {
+                BeyGramTheme {
+                    MaterialTheme {
+                        MusicLibraryScreen(session, onBack = {}) {
+                            SoundCloudPanel(session, transportOverride = transport)
+                        }
+                    }
+                }
+            }
+            onNodeWithTag("soundCloudQuery").assertIsDisplayed().performTextInput("success")
+            onNodeWithTag("soundCloudQuerySubmit", useUnmergedTree = true).assertIsEnabled().performClick()
+            waitUntil(6_000) {
+                onAllNodesWithText("SC fixture result").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(listOf("/search/tracks" to "success", "/search/playlists" to "success"), calls.toList())
+            onNodeWithTag("soundCloudQuery").assertIsEnabled().performTextClearance()
+            onNodeWithTag("soundCloudQuery").performTextInput("failure")
+            onNodeWithTag("soundCloudQuery").performImeAction()
+            waitUntil(6_000) {
+                onAllNodesWithText("SoundCloud временно недоступен. Попробуйте позже.").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("SC fixture result").assertDoesNotExist()
+            assertEquals(listOf("/search/tracks" to "success", "/search/playlists" to "success",
+                "/search/tracks" to "failure", "/search/playlists" to "failure"), calls.toList())
+        } finally {
+            scope.cancel()
+            transport.close()
+        }
+    }
+
+    private fun assertCanvas(frame: ImageBitmap, expected: Int) {
+        val pixels = IntArray(frame.width * frame.height)
+        frame.readPixels(pixels)
+        assertEquals(expected, pixels[frame.width + 1], "Compact music canvas must use the source Warm role or explicit AMOLED")
     }
 
     private fun capture(name: String, frame: ImageBitmap) {
