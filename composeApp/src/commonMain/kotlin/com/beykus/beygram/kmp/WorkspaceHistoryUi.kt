@@ -122,6 +122,7 @@ internal fun buildWorkspaceDraftBinding(
             }
         },
         retry = retry,
+        consumeAttachmentCaption = { revision, text -> session.consumeAcceptedAttachmentCaption(revision, text) },
     )
 }
 

@@ -107,9 +107,30 @@ class UiTextDraftBinding(
     val edit: (String) -> Unit,
     val submit: suspend (Long, String) -> Unit,
     val retry: (() -> Unit)? = null,
+    val consumeAttachmentCaption: (suspend (Long, String) -> Boolean)? = null,
 ) {
     override fun toString() = "UiTextDraftBinding(chatId=$chatId, revision=$revision)"
 }
+
+/** The same composer action sends either text or the reviewed attachment snapshot. */
+class UiAttachmentComposerBinding(
+    val active: Boolean,
+    val canSend: Boolean,
+    val submit: suspend (String, () -> Boolean, suspend () -> Unit) -> Unit,
+)
+
+fun attachmentCaptionLength(text: String): Int {
+    var count = 0
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i++]
+        if (ch.isHighSurrogate() && i < text.length && text[i].isLowSurrogate()) i++
+        count++
+    }
+    return count
+}
+
+const val ATTACHMENT_CAPTION_LIMIT = 1024
 
 data class ChatWorkspaceHooks(
     val chatListHeaderTrailing: (@Composable () -> Unit)? = null,
@@ -120,6 +141,9 @@ data class ChatWorkspaceHooks(
     val messageCustomMedia: (@Composable (UiMessage) -> Boolean)? = null,
     val messageFooterSlot: (@Composable (UiMessage) -> Unit)? = null,
     val composerTopSlot: (@Composable () -> Unit)? = null,
+    /** Review is rendered only inside the selected thread composer, never above the workspace. */
+    val attachmentReviewSlot: (@Composable () -> Unit)? = null,
+    val attachmentComposer: UiAttachmentComposerBinding? = null,
     val voiceRecorderSlot: (@Composable () -> Unit)? = null,
     /** True while the inline voice recorder replaces the composer contents. */
     val composerVoiceActive: Boolean = false,

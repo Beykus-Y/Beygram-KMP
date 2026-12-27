@@ -254,22 +254,38 @@ internal class TextDraftController(private val parent: CoroutineScope, private v
                         val old = entry.state.value
                         old.editor === token && !old.historicalHold && old.historyFence == invocation.historyFence && old.revision == revision && old.text == text
                     }
-                    var queuedClear = false
-                    access.commit {
-                        val old = entry.state.value
-                        if (old.revision != revision || old.text != text) return@commit
-                        val nextRevision = old.revision + 1
-                        val expected = old.origin?.takeIf { old.authoritative == it && !old.suspect && it.text == text }
-                        // Do not turn accepted send into a blind empty draft write.
-                        // Fresh GetChat must prove the exact displayed/own-ack value.
-                        val intent = if (old.mode == Mode.Secret || old.mode == Mode.Unsupported) null
-                            else AcceptedClear(revision, nextRevision, text, expected)
-                        entry.state.value = old.copy(text = "", revision = nextRevision, dirty = false,
-                            origin = null, clear = intent, edited = old.editor != null, error = false)
-                        queuedClear = intent != null
-                    }
-                    if (queuedClear) entry.signals.trySend(access to 0L)
+                    clearAcceptedSnapshot(revision, text)
                 } finally { releaseIngress() }
+            }
+
+            /** Attachment transport already accepted exactly one media item.
+             * Use the same authoritative draft-clear proof as normal submit.
+             */
+            override suspend fun consumeAcceptedAttachmentCaption(revision: Long, text: String): Boolean {
+                if (text.isEmpty()) return true
+                if (!reserveIngress()) return false
+                return try { clearAcceptedSnapshot(revision, text) } finally { releaseIngress() }
+            }
+
+            private suspend fun clearAcceptedSnapshot(revision: Long, text: String): Boolean {
+                var queuedClear = false
+                var consumed = false
+                access.commit {
+                    val old = entry.state.value
+                    if (old.revision != revision || old.text != text) return@commit
+                    consumed = true
+                    val nextRevision = old.revision + 1
+                    val expected = old.origin?.takeIf { old.authoritative == it && !old.suspect && it.text == text }
+                    // Do not turn accepted send into a blind empty draft write.
+                    // Fresh GetChat must prove the exact displayed/own-ack value.
+                    val intent = if (old.mode == Mode.Secret || old.mode == Mode.Unsupported) null
+                        else AcceptedClear(revision, nextRevision, text, expected)
+                    entry.state.value = old.copy(text = "", revision = nextRevision, dirty = false,
+                        origin = null, clear = intent, edited = old.editor != null, error = false)
+                    queuedClear = intent != null
+                }
+                if (queuedClear) entry.signals.trySend(access to 0L)
+                return consumed
             }
 
             override fun retry() {

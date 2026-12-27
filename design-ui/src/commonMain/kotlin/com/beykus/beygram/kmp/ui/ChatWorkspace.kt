@@ -373,15 +373,29 @@ private fun ChatThreadSlot(
     val draft = if (hooks.draftManaged) controlled?.text.orEmpty() else drafts[id].orEmpty()
     val enabled = actionAllowed() && state.sendEnabled && pending[id] != true &&
         (!hooks.draftManaged || controlled?.isCurrent() == true)
+    val attachment = hooks.attachmentComposer?.takeIf { it.active }
     fun submit() {
-        if (!actionAllowed() || !canSubmit(draft, enabled) || pending[id] == true ||
+        val valid = if (attachment != null) enabled && attachment.canSend && attachmentCaptionLength(draft) <= ATTACHMENT_CAPTION_LIMIT
+            else canSubmit(draft, enabled)
+        if (!actionAllowed() || !valid || pending[id] == true ||
             (hooks.draftManaged && controlled?.isCurrent() != true)) return
         pending[id] = true
         failed.remove(id)
         scope.launch {
             try {
                 if (!actionAllowed() || (hooks.draftManaged && controlled?.isCurrent() != true)) return@launch
-                if (controlled != null) controlled.submit(controlled.revision, draft)
+                if (attachment != null) {
+                    val stillMatches = { actionAllowed() && if (controlled != null) controlled.isCurrent() && controlled.isUnchanged()
+                        else drafts[id].orEmpty() == draft }
+                    if (!stillMatches()) return@launch
+                    attachment.submit(draft, stillMatches) {
+                        if (controlled != null) {
+                            // False means another revision/owner owns the editor now. Never clear it.
+                            val consumed = controlled.consumeAttachmentCaption?.invoke(controlled.revision, draft) == true
+                            if (!consumed && controlled.isUnchanged()) error("Attachment caption remains unconfirmed locally")
+                        } else if (drafts[id].orEmpty() == draft) drafts.remove(id)
+                    }
+                } else if (controlled != null) controlled.submit(controlled.revision, draft)
                 else {
                     actions.sendMessage(id, draft)
                     if (drafts[id] == draft) drafts.remove(id)
@@ -844,6 +858,9 @@ private fun ThreadPane(
             attach = attach,
             startVoice = startVoice,
             send = send,
+            attachmentReview = hooks.attachmentReviewSlot,
+            attachmentActive = hooks.attachmentComposer?.active == true,
+            attachmentCanSend = hooks.attachmentComposer?.canSend == true,
             voiceActive = hooks.composerVoiceActive,
             voiceSlot = hooks.voiceRecorderSlot,
             voiceError = hooks.composerVoiceError,
@@ -1194,6 +1211,9 @@ private fun MessageComposer(
     attach: (() -> Unit)?,
     startVoice: (() -> Unit)?,
     send: () -> Unit,
+    attachmentReview: (@Composable () -> Unit)? = null,
+    attachmentActive: Boolean = false,
+    attachmentCanSend: Boolean = false,
     voiceActive: Boolean = false,
     voiceSlot: (@Composable () -> Unit)? = null,
     voiceError: String? = null,
@@ -1204,6 +1224,9 @@ private fun MessageComposer(
     val geometry = workspaceGeometry()
     Column(Modifier.fillMaxWidth().background(p.panel)) {
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
+        attachmentReview?.invoke()
+        val validSend = if (attachmentActive) enabled && attachmentCanSend && attachmentCaptionLength(draft) <= ATTACHMENT_CAPTION_LIMIT
+            else canSubmit(draft, enabled)
         if (voiceActive && voiceSlot != null) {
             // Recording replaces the composer contents in place inside the same panel.
             Box(
@@ -1227,7 +1250,7 @@ private fun MessageComposer(
                         .padding(start = if (compact) 16.dp else 6.dp, end = if (compact) 12.dp else 6.dp)
                         .onPreviewKeyEvent {
                             if (it.type == KeyEventType.KeyDown && it.key == Key.Enter &&
-                                (it.isCtrlPressed || it.isMetaPressed) && canSubmit(draft, enabled)
+                                (it.isCtrlPressed || it.isMetaPressed) && validSend
                             ) {
                                 send(); true
                             } else false
@@ -1243,7 +1266,7 @@ private fun MessageComposer(
                     decorationBox = { innerTextField ->
                         Box(Modifier.fillMaxWidth().padding(vertical = if (compact) 12.dp else 6.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
-                                Text(labels.message, color = p.muted, fontSize = if (compact) 16.sp else 14.sp,
+                                Text(if (attachmentActive) "Подпись" else labels.message, color = p.muted, fontSize = if (compact) 16.sp else 14.sp,
                                     lineHeight = if (compact) 24.sp else 19.sp, maxLines = 1,
                                     style = workspaceChatTextStyle(compact))
                             }
@@ -1270,18 +1293,18 @@ private fun MessageComposer(
                 }
             }
             val action: @Composable () -> Unit = {
-                if (draft.isNotEmpty()) {
+                if (draft.isNotEmpty() || attachmentActive) {
                     DesktopIconButton(
                         glyph = DesktopGlyph.Send,
                         contentDescription = labels.send,
                         onClick = send,
-                        enabled = canSubmit(draft, enabled),
-                        filled = !compact || canSubmit(draft, enabled),
+                        enabled = validSend,
+                        filled = !compact || validSend,
                         size = if (compact) 48.dp else 34.dp,
                         glyphSize = if (compact) 24.dp else 16.dp,
                         tooltip = labels.send,
                         shape = if (compact) CircleShape else null,
-                        modifier = Modifier.testTag("composerSend"),
+                        modifier = Modifier.testTag(if (attachmentActive) "attachmentSendBatch" else "composerSend"),
                     )
                 } else {
                     DesktopIconButton(
@@ -1323,6 +1346,11 @@ private fun MessageComposer(
                 }
                 action()
             }
+        }
+        if (attachmentActive && attachmentCaptionLength(draft) * 10 >= ATTACHMENT_CAPTION_LIMIT * 9) {
+            Text("${attachmentCaptionLength(draft)} / $ATTACHMENT_CAPTION_LIMIT", modifier = Modifier.padding(horizontal = 12.dp),
+                color = if (attachmentCaptionLength(draft) > ATTACHMENT_CAPTION_LIMIT) MaterialTheme.colorScheme.error else p.muted,
+                fontSize = 11.sp)
         }
         if (failed) {
             Text(

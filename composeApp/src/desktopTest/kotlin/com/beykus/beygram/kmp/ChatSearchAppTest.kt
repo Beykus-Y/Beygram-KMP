@@ -280,9 +280,9 @@ class ChatSearchAppTest {
             pickedDocument.complete(LocalDocument("synthetic-document.txt", "synthetic-document.txt",
                 started = { submissions++ }, discardCopy = { discards++ }))
             waitUntil(conditionDescription = "late selected document shown as a retained draft", timeoutMillis = 8_000) {
-                hasText("synthetic-document.txt") && hasText("Отправить файл")
+                hasText("synthetic-document.txt") && exists("attachmentSendBatch")
             }
-            onNodeWithText("Отправить файл").assertIsNotEnabled()
+            onNodeWithTag("attachmentSendBatch").assertIsNotEnabled()
             assertEquals(0, submissions)
             assertEquals(0, discards)
             assertTrue(native.requestsOf("sendMessage").isEmpty())
@@ -302,7 +302,7 @@ class ChatSearchAppTest {
             assertTrue(latestCalls() > before)
             onNodeWithText("synthetic-document.txt").assertIsDisplayed()
             trace.phase("explicit send in latest")
-            onNodeWithText("Отправить файл").assertIsEnabled().performClick()
+            onNodeWithTag("attachmentSendBatch").assertIsEnabled().performClick()
             waitUntil(conditionDescription = "explicit submission in latest view returned its native rejection", timeoutMillis = 8_000) {
                 hasText("Файл не поставлен в очередь. Можно повторить отправку или убрать его.")
             }
@@ -310,9 +310,11 @@ class ChatSearchAppTest {
             assertEquals(42L, sent.getValue("chat_id").jsonPrimitive.long)
             assertEquals("inputMessageDocument", sent.getValue("input_message_content").jsonObject
                 .getValue("@type").jsonPrimitive.content)
+            assertEquals("local historical draft", sent.getValue("input_message_content").jsonObject.getValue("caption").jsonObject.getValue("text").jsonPrimitive.content)
+            onNodeWithTag("composerField").assertTextContains("local historical draft")
             assertEquals(1, submissions)
             assertEquals(0, discards)
-            onNodeWithText("Убрать файл").performClick()
+            onNodeWithTag("attachmentRemove-0").performClick()
             assertEquals(1, discards)
             trace.phase("all assertions passed")
         } finally {

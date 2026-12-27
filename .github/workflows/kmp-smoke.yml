@@ -77,11 +77,22 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: attachment-review-proof-windows
+          path: |
+            composeApp/build/reports/chat-media-frames/attachment-review-wide.png
+            composeApp/build/reports/chat-media-frames/attachment-review-wide-light.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: synthetic-regression-xml-windows
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentDraftTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
@@ -207,11 +218,22 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
+          name: attachment-review-proof-linux
+          path: |
+            composeApp/build/reports/chat-media-frames/attachment-review-wide.png
+            composeApp/build/reports/chat-media-frames/attachment-review-wide-light.png
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
           name: synthetic-regression-xml-linux
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentDraftTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
