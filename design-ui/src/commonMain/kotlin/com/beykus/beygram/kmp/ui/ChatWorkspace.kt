@@ -115,6 +115,7 @@ fun ChatWorkspace(
         // For genuinely narrow or accessibility-sized headers, give identity its
         // own row instead of stealing the space needed by the three 48dp actions.
         val stackedHeader = maxWidth < 300.dp || fontScale >= 1.6f
+        val shortCompact = maxHeight < 480.dp
         CompositionLocalProvider(workspacePalette provides p) {
         if (split && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize().background(p.feed))
@@ -191,7 +192,7 @@ fun ChatWorkspace(
                                 hooks = hooks,
                                 showFolderTabs = !showRail,
                                 compact = !split && !showRail,
-                                shortCompact = maxHeight < 480.dp,
+                                shortCompact = shortCompact,
                                 compactHeaderActions = localChrome.compactHeaderActions,
                             )
                         }
