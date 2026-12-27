@@ -34,6 +34,74 @@ class AttachmentDraftTest {
         assertEquals(listOf("two.mp4"), discarded, "Accepted copies stay with the native upload owner")
     }
 
+    @Test fun reorderChangesActualSendOrderAndPreservesDuplicateNamesAndCopies() = runTest {
+        val discarded = mutableListOf<String>()
+        val a = file("same.pdf", discarded)
+        val b = file("same.pdf", discarded)
+        val c = file("other.txt", discarded)
+        val draft = AttachmentDraft { true }
+        draft.pick(chooser(a,b,c))
+        draft.move(b,-1)
+        assertEquals(listOf(b,a,c),draft.entries.map { it.document })
+        draft.move(a,1)
+        assertEquals(listOf(b,c,a),draft.entries.map { it.document })
+        draft.move(b,-1)
+        draft.move(a,1)
+        draft.move(c,0)
+        draft.move(c,2)
+        draft.move(file("same.pdf", discarded),-1)
+        assertEquals(listOf(b,c,a),draft.entries.map { it.document })
+        assertTrue(discarded.isEmpty())
+        val sent = mutableListOf<LocalDocument>()
+        draft.sendAll { sent += it }
+        assertEquals(listOf(b,c,a),sent)
+        assertTrue(discarded.isEmpty())
+    }
+
+    @Test fun cannotReorderWhileSendingUncertainOrStaleButCanReorderKnownRemainingTail() = runTest {
+        val discarded = mutableListOf<String>()
+        val a = file("a", discarded)
+        val b = file("b", discarded)
+        val c = file("c", discarded)
+        var current = true
+        val draft = AttachmentDraft { current }
+        draft.pick(chooser(a,b,c))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = mutableListOf<LocalDocument>()
+        val task = async {
+            draft.sendAll {
+                calls += it
+                if (it === a) { entered.complete(Unit); release.await() }
+                if (it === b) throw DocumentNotQueuedException()
+            }
+        }
+        entered.await()
+        assertFalse(draft.canMove(c,-1))
+        draft.move(c,-1)
+        assertEquals(listOf(a,b,c),draft.entries.map { it.document })
+        release.complete(Unit)
+        task.await()
+        assertEquals(listOf(a,b),calls)
+        assertEquals(listOf(b,c),draft.entries.map { it.document })
+        draft.move(c,-1)
+        assertEquals(listOf(c,b),draft.entries.map { it.document })
+        current = false
+        assertFalse(draft.canMove(b,-1))
+        draft.move(b,-1)
+        assertEquals(listOf(c,b),draft.entries.map { it.document })
+        current = true
+        draft.sendAll { error("Uncertain fixture submission") }
+        assertEquals(AttachmentSubmission.Uncertain,draft.entries.first().submission)
+        assertFalse(draft.canMove(b,-1))
+        draft.move(b,-1)
+        assertEquals(listOf(c,b),draft.entries.map { it.document })
+        draft.remove(c)
+        assertTrue(discarded.isEmpty())
+        draft.sendAll { calls += it }
+        assertEquals(listOf(a,b,b),calls)
+    }
+
     @Test fun cancelAndStalePickerDoNotUploadOrRetainUnsubmittedCopies() = runTest {
         val discarded = mutableListOf<String>()
         var current = true
@@ -217,6 +285,43 @@ class AttachmentDraftTest {
         latest = true
         draft.sendAll { sent += it.displayName }
         assertEquals(listOf("a", "b", "c"), sent)
+        assertTrue(draft.entries.isEmpty())
+        assertTrue(discarded.isEmpty())
+    }
+
+    @Test fun reorderIsDisabledDuringSameOwnerHistoricalHoldEvenForRetainedAction() = runTest {
+        val discarded = mutableListOf<String>()
+        val sent = mutableListOf<LocalDocument>()
+        val a = file("a", discarded)
+        val b = file("b", discarded)
+        val c = file("c", discarded)
+        var latest = true
+        val draft = AttachmentDraft(canAct = { latest }) { true }
+        draft.pick(chooser(a,b,c))
+        draft.move(c,-1)
+        assertEquals(listOf(a,c,b), draft.entries.map { it.document })
+        assertTrue(draft.canMove(a,1))
+        val retainedMove = { draft.move(a,1) }
+        val retainedSend: suspend () -> Unit = { draft.sendAll { sent += it } }
+
+        latest = false
+        assertFalse(draft.canMove(a,1))
+        assertFalse(draft.canMove(b,-1))
+        retainedMove()
+        draft.move(b,-1)
+        retainedSend()
+        assertEquals(listOf(a,c,b), draft.entries.map { it.document })
+        assertTrue(sent.isEmpty())
+        assertTrue(discarded.isEmpty(), "History is not owner loss")
+
+        latest = true
+        assertTrue(draft.canMove(a,1))
+        assertEquals(listOf(a,c,b), draft.entries.map { it.document })
+        assertTrue(sent.isEmpty(), "Returning to latest cannot submit the batch")
+        retainedMove()
+        assertEquals(listOf(c,a,b), draft.entries.map { it.document })
+        retainedSend()
+        assertEquals(listOf(c,a,b), sent)
         assertTrue(draft.entries.isEmpty())
         assertTrue(discarded.isEmpty())
     }
