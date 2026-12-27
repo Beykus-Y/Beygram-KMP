@@ -37,9 +37,11 @@ internal suspend fun readReactionParticipants(
     dispatch: suspend (TdFunction<out TdObject>) -> TdObject,
     resolveSender: suspend (TdFunction<out TdObject>) -> TdObject?,
     stillCurrent: () -> Boolean,
+    receiptFilters: Set<ParticipantReaction>?,
     chatAllowed: (Chat) -> Boolean,
     rowAllowed: (Message) -> Boolean,
     denyRow: suspend () -> Unit,
+    denySummary: suspend (Set<ParticipantReaction>) -> Unit,
 ): ReactionParticipantsPage? {
     require(chatId != 0L && messageId > 0L && offset.length <= 1024)
     val nativeFilter = filter?.nativeReaction()
@@ -50,7 +52,18 @@ internal suspend fun readReactionParticipants(
     val target = dispatch(GetMessage(chatId = chatId, messageId = messageId)) as Message
     if (target.chatId != chatId || target.id != messageId) return null
     if (!target.canExposeReactionParticipants()) { denyRow(); return null }
-    if (!target.canListReactionParticipants() || !rowAllowed(target)) return null
+    if (!rowAllowed(target)) return null
+    if (!target.canListReactionParticipants()) { denySummary(emptySet()); return null }
+    fun Message.listableFilters(): Set<ParticipantReaction> =
+        interactionInfo?.reactions?.reactions.orEmpty().mapNotNull { reaction ->
+            if (reaction.totalCount > 0) reaction.type.participantReaction() else null
+        }.toSet().let { native -> receiptFilters?.let { native intersect it } ?: native }
+    val initialFilters = target.listableFilters()
+    if (initialFilters.isEmpty() || (filter != null && filter !in initialFilters) ||
+        (receiptFilters != null && !initialFilters.containsAll(receiptFilters))) {
+        denySummary(initialFilters)
+        return null
+    }
     checkCurrent()
     val page = dispatch(GetMessageAddedReactions(chatId = chatId, messageId = messageId,
         reactionType = nativeFilter, offset = offset, limit = 40)) as AddedReactions
@@ -61,7 +74,7 @@ internal suspend fun readReactionParticipants(
     val rows = mutableListOf<ReactionParticipantRow>()
     for (added in page.reactions.filterNotNull()) {
         val reaction = added.type.participantReaction() ?: continue
-        if (filter != null && reaction != filter) continue
+        if (reaction !in initialFilters || (filter != null && reaction != filter)) continue
         val sender = added.senderId
         val key = when (sender) {
             is MessageSenderUser -> sender.userId.takeIf { it > 0L }?.let { "user:$it" }
@@ -97,7 +110,13 @@ internal suspend fun readReactionParticipants(
     val finalMessage = dispatch(GetMessage(chatId = chatId, messageId = messageId)) as Message
     if (finalMessage.chatId != chatId || finalMessage.id != messageId) return null
     if (!finalMessage.canExposeReactionParticipants()) { denyRow(); return null }
-    if (!finalMessage.canListReactionParticipants() || !rowAllowed(finalMessage)) return null
+    if (!rowAllowed(finalMessage)) return null
+    if (!finalMessage.canListReactionParticipants()) { denySummary(emptySet()); return null }
+    val finalFilters = finalMessage.listableFilters()
+    if (finalFilters != initialFilters || (filter != null && filter !in finalFilters)) {
+        denySummary(initialFilters intersect finalFilters)
+        return null
+    }
     checkCurrent()
     return ReactionParticipantsPage(rows, page.nextOffset.takeIf { it.length <= 1024 && it != offset }.orEmpty())
 }

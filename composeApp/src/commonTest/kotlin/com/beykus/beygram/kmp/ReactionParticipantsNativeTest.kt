@@ -13,14 +13,15 @@ internal fun participantType(emoji: String): JsonObject = buildJsonObject {
     if (emoji.startsWith("custom:")) put("custom_emoji_id", emoji.substringAfter(':').toLong())
     else if (emoji != "paid") put("emoji", emoji)
 }
-internal fun reactionTarget(chat: Long, message: Long, canList: Boolean = true): JsonObject =
+internal fun reactionTarget(chat: Long, message: Long, canList: Boolean = true,
+    filters: List<String> = listOf("👍", "custom:555", "paid")): JsonObject =
     JsonObject(tdMessageBase(message, chat, tdTextContent("Reaction fixture")) + ("interaction_info" to buildJsonObject {
         put("@type", "messageInteractionInfo")
         put("reactions", buildJsonObject {
             put("@type", "messageReactions")
             put("can_get_added_reactions", canList)
             put("reactions", buildJsonArray {
-                for (emoji in listOf("👍", "custom:555", "paid")) add(buildJsonObject {
+                for (emoji in filters) add(buildJsonObject {
                     put("@type", "messageReaction"); put("type", participantType(emoji)); put("total_count", 3)
                 })
             })
@@ -80,7 +81,9 @@ class ReactionParticipantsNativeTest {
 
                 native.chatHistories[42] = mutableListOf(reactionTarget(42, 20, canList = false))
                 val denied = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
-                assertNull(denied.page(null, "", denied.version.value))
+                val deniedVersion = denied.version.value
+                assertTrue(runCatching { denied.page(null, "", deniedVersion) }.isFailure)
+                assertFalse(denied.isCurrent(deniedVersion))
                 denied.close()
                 native.chatHistories[42] = mutableListOf(JsonObject(reactionTarget(42, 20) + ("auto_delete_in" to JsonPrimitive(1.0))))
                 val timed = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
@@ -186,10 +189,33 @@ class ReactionParticipantsNativeTest {
                 assertFalse(user.isCurrent(user.version.value))
                 user.close()
 
+                // Both the fresh 404 from an earlier session and the first
+                // unseen 404 stay denied even if the native cache later lies.
+                native.contactUsers[501] = Triple("Stale Alice", "", "")
+                native.contactUsers[999] = Triple("Stale missing", "", "")
+                pages(listOf(addedParticipant(501), addedParticipant(999), addedParticipant(502)))
+                val crossSession = open()
+                val crossBefore = native.requestsOf("getUser").size
+                assertEquals(listOf("Недоступный участник", "Недоступный участник", "Fixture Bob"),
+                    assertNotNull(crossSession.page(null, "", crossSession.version.value)).rows.map { it.name })
+                assertEquals(listOf(502L), native.requestsOf("getUser").drop(crossBefore).map { it["user_id"]!!.jsonPrimitive.long })
+                crossSession.close()
+
                 pages(listOf(addedParticipant(502)))
                 val userUpdate = open()
                 val userUpdateVersion = userUpdate.version.value
                 assertEquals("Fixture Bob", assertNotNull(userUpdate.page(null, "", userUpdateVersion)).rows.single().name)
+                val unrelatedRevision = gateway.reactionPresentationRevision.value
+                native.emitUpdate(buildJsonObject {
+                    put("@type", "updateUser")
+                    put("user", buildJsonObject {
+                        put("@type", "user"); put("id", 504L); put("first_name", "Other user")
+                        put("have_access", false)
+                        put("type", buildJsonObject { put("@type", "userTypeDeleted") })
+                    })
+                })
+                gateway.reactionPresentationRevision.first { it != unrelatedRevision }
+                assertTrue(userUpdate.isCurrent(userUpdateVersion))
                 native.emitUpdate(buildJsonObject {
                     put("@type", "updateUser")
                     put("user", buildJsonObject {
@@ -201,6 +227,78 @@ class ReactionParticipantsNativeTest {
                 userUpdate.version.first { it != userUpdateVersion }
                 assertFalse(userUpdate.isCurrent(userUpdate.version.value))
                 userUpdate.close()
+                native.contactUsers[504] = Triple("Stale pre-denied", "", "")
+                pages(listOf(addedParticipant(502), addedParticipant(504)))
+                val afterUpdate = open()
+                val afterBefore = native.requestsOf("getUser").size
+                assertEquals(listOf("Недоступный участник", "Недоступный участник"),
+                    assertNotNull(afterUpdate.page(null, "", afterUpdate.version.value)).rows.map { it.name })
+                assertEquals(afterBefore, native.requestsOf("getUser").size)
+                afterUpdate.close()
+                native.selfUserId = 100L
+                native.emitAuth("authorizationStateReady")
+                gateway.reactionParticipantsOwner.first { it == 100L }
+                pages(listOf(addedParticipant(501)))
+                val otherOwner = assertNotNull(gateway.openReactionParticipants(42, 20, gateway.reactionParticipantsProbe.value))
+                assertEquals("Stale Alice", assertNotNull(otherOwner.page(null, "", otherOwner.version.value)).rows.single().name)
+                otherOwner.close()
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
+    @Test fun exactSummaryReceiptRejectsHeldPositiveAndRemovedFilterBeforeNativeList() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(25_000) {
+            val native = EngineTdFixture().apply { installReactionParticipants() }
+            val gateway = TdGateway("fixture-reaction-summary", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                val owner = gateway.reactionParticipantsOwner.first { it != null }
+                val probe = gateway.reactionParticipantsProbe.value
+                val initialStamp = gateway.reactionProjectionStamp(42, 20, owner, probe)
+                val session = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
+                val version = session.version.value
+                native.deferNextGetMessage = true
+                val pending = async { runCatching { session.page(ParticipantReaction.Emoji("👍"), "", version) } }
+                withTimeout(4_000) { while (native.deferredGetMessage == null) delay(10) }
+                val lost = reactionTarget(42, 20, filters = listOf("custom:555"))
+                native.emitUpdate(buildJsonObject {
+                    put("@type", "updateMessageInteractionInfo")
+                    put("chat_id", 42L); put("message_id", 20L); put("interaction_info", lost.getValue("interaction_info"))
+                })
+                session.version.first { it != version }
+                val currentStamp = assertNotNull(gateway.reactionProjectionStamp(42, 20, owner, probe))
+                assertNotEquals(initialStamp, currentStamp)
+                assertEquals(setOf(ParticipantReaction.Custom(555)), currentStamp.filters)
+                native.answerDeferredGetMessage()
+                assertTrue(pending.await().isFailure)
+                assertTrue(native.requestsOf("getMessageAddedReactions").isEmpty())
+                session.close()
+
+                // Native GetMessage still returns the old full summary; the
+                // recorded loss disallows the removed filter before list RPC.
+                val removed = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
+                assertNull(removed.page(ParticipantReaction.Emoji("👍"), "", removed.version.value))
+                removed.close()
+                assertTrue(native.requestsOf("getMessageAddedReactions").isEmpty())
+                native.reactionParticipantPages.value = mapOf(EngineTdFixture.ReactionPageKey(42, 20, "", "") to
+                    EngineTdFixture.ReactionFixturePage(listOf(addedParticipant(501), addedParticipant(44, "custom:555", chat = true))))
+                val remaining = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
+                assertEquals(listOf("Fixture channel"), assertNotNull(remaining.page(null, "", remaining.version.value)).rows.map { it.name })
+                assertTrue(native.requestsOf("getUser").none { it["user_id"]?.jsonPrimitive?.long == 501L })
+                remaining.close()
+
+                // No update packet arrives: the final exact GetMessage loses
+                // capability while a sender resolution was in flight.
+                val finalLoss = assertNotNull(gateway.openReactionParticipants(42, 20, probe))
+                native.deferredGetChatIds += 44L
+                val finalPending = async { runCatching { finalLoss.page(null, "", finalLoss.version.value) } }
+                withTimeout(4_000) { while (native.deferredGetChats[44L] == null) delay(10) }
+                native.chatHistories[42] = mutableListOf(reactionTarget(42, 20, canList = false))
+                native.answerDeferredGetChat(44)
+                assertTrue(finalPending.await().isFailure)
+                assertFalse(finalLoss.isCurrent(finalLoss.version.value))
+                assertEquals(emptySet(), gateway.reactionProjectionStamp(42, 20, owner, probe)?.filters)
+                finalLoss.close()
             } finally { gateway.shutdown(); native.finish() }
         } }
     }

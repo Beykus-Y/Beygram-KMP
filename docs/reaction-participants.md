@@ -32,3 +32,5 @@ uses GetChat, GetMessage, then GetMessageAddedReactions with native page size
   unverified at authoring.
 
 Review hardening: sender chat/user dependencies are bounded per exact native session (800 total), registered before lookup and kept until close. A fresh same-sender denial or matching protected/TTL/user-inaccessible update retires previously displayed names; already known chat privacy facts prevent stale positive metadata from being queried. First unseen 404 or inaccessible identity is a placeholder, not a page failure. The selected native reaction capability/filter retiring closes the mounted sheet; changed receipts require a new session.
+
+Sender user denials and native reaction-summary receipts now share the bounded owner/source/epoch ledger; a changed native filter receipt cannot be bypassed by a held positive message summary. The full message is checked before and after paging, and only current native non-paid membership is listed. Reaction-only exhaustion fails closed without disabling other pin/reply tooling.

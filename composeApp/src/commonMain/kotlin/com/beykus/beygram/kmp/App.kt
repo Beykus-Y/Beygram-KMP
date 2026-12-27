@@ -357,7 +357,10 @@ private fun TelegramSurface(
             replyTarget = null
         }
     }
-    var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
+    var reactionSnapshots by remember(selected?.id, pinnedOwner, pinnedProbe) {
+        mutableStateOf<Map<Long, Pair<TdGateway.ReactionProjectionStamp?,
+            List<com.beykus.beygram.kmp.interactions.MessageReactionSummary>>>>(emptyMap())
+    }
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
 
     fun returnToLatest(resumeDraft: Boolean = true) {
@@ -572,39 +575,41 @@ private fun TelegramSurface(
         }
     }
 
-    LaunchedEffect(interactions, selected?.id, messages) {
+    fun projectReactionSummary(chatId: Long, messageId: Long, before: TdGateway.ReactionProjectionStamp?,
+        list: List<com.beykus.beygram.kmp.interactions.MessageReactionSummary>): List<UiReaction> {
+        val after = tdGateway?.reactionProjectionStamp(chatId, messageId, pinnedOwner, pinnedProbe)
+        return list.map {
+            val row = UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId, it.isPaid, it.canListParticipants)
+            val filter = row.participantFilter()
+            row.copy(canListParticipants = filter != null && before != null && before == after &&
+                (after?.filters?.contains(filter) != false))
+        }
+    }
+
+    LaunchedEffect(interactions, selected?.id, messages, pinnedOwner, pinnedProbe) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (interactions == null || login != LoginStep.Ready) return@LaunchedEffect
         val recentIds = messages.takeLast(30).map { it.id }.filter { it > 0L }
-        val loaded = buildMap<Long, List<UiReaction>> {
+        val loaded = buildMap {
             for (msgId in recentIds) {
-                val list = runCatching { interactions.reactions(chatId, msgId) }.getOrNull() ?: continue
-                if (list.isNotEmpty()) {
-                    put(msgId, list.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId, it.isPaid, it.canListParticipants) })
-                }
+                val before = tdGateway?.reactionProjectionStamp(chatId, msgId, pinnedOwner, pinnedProbe)
+                val list = try { interactions.reactions(chatId, msgId) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { continue }
+                if (list.isNotEmpty()) put(msgId, before to list)
             }
         }
-        if (selected?.id == chatId) reactionsByMessage = loaded
+        if (selected?.id == chatId && tdGateway?.reactionParticipantsOwner?.value == pinnedOwner &&
+            tdGateway?.reactionParticipantsProbe?.value == pinnedProbe) {
+            reactionSnapshots = loaded
+        }
     }
 
-    LaunchedEffect(tdGateway, selected?.id, pinnedOwner, pinnedProbe, login) {
-        val native = tdGateway ?: return@LaunchedEffect
-        val chatId = selected?.id ?: return@LaunchedEffect
-        val owner = pinnedOwner ?: return@LaunchedEffect
-        if (login != LoginStep.Ready) return@LaunchedEffect
-        fun current() = selected?.id == chatId && native.reactionParticipantsOwner.value == owner &&
-            native.reactionParticipantsProbe.value == pinnedProbe
-        native.reactionParticipantsChanges.collect { change ->
-            if (change.chatId != chatId || change.probe != pinnedProbe || !current() ||
-                change.messageId !in reactionsByMessage) return@collect
-            // A native capability/filter loss is authoritative immediately.
-            // Never enable from update-only metadata; a fresh complete message
-            // projection owns eligibility. Ordinary emoji actions stay intact.
-            reactionsByMessage = reactionsByMessage + (change.messageId to
-                reactionsByMessage[change.messageId].orEmpty().map { reaction ->
-                    reaction.copy(canListParticipants = reaction.participantFilter()?.let { it in change.filters } == true)
-                })
-        }
+    val reactionRevision = tdGateway?.reactionPresentationRevision?.collectAsState()?.value
+    val reactionsByMessage = remember(reactionSnapshots, reactionRevision, pinnedOwner, pinnedProbe, selected?.id) {
+        selected?.id?.let { chatId ->
+            reactionSnapshots.mapValues { (id, value) -> projectReactionSummary(chatId, id, value.first, value.second) }
+        }.orEmpty()
     }
 
     if (login == LoginStep.Ready) {
@@ -791,10 +796,15 @@ private fun TelegramSurface(
 
             suspend fun refreshMessageReactions(chatId: Long, messageId: Long) {
                 if (interactions == null) return
-                val updated = runCatching { interactions.reactions(chatId, messageId) }.getOrNull() ?: return
-                reactionsByMessage = reactionsByMessage + (
-                    messageId to updated.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId, it.isPaid, it.canListParticipants) }
-                    )
+                if (selected?.id != chatId || tdGateway?.reactionParticipantsOwner?.value != pinnedOwner ||
+                    tdGateway?.reactionParticipantsProbe?.value != pinnedProbe) return
+                val before = tdGateway?.reactionProjectionStamp(chatId, messageId, pinnedOwner, pinnedProbe)
+                val updated = try { interactions.reactions(chatId, messageId) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { return }
+                if (selected?.id != chatId || tdGateway?.reactionParticipantsOwner?.value != pinnedOwner ||
+                    tdGateway?.reactionParticipantsProbe?.value != pinnedProbe) return
+                reactionSnapshots = reactionSnapshots + (messageId to (before to updated))
             }
 
             val profileEpoch = gateway.authEpoch?.value
