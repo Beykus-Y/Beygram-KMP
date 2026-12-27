@@ -33,6 +33,8 @@ import com.beykus.beygram.kmp.voicerecorder.VoiceRecorderGateway
 import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationsController
 import com.beykus.beygram.kmp.notifications.NotificationsState
+import com.beykus.beygram.kmp.notifications.NotificationOwner
+import com.beykus.beygram.kmp.notifications.OwnedNotificationResult
 import com.beykus.beygram.kmp.notifications.TdNotificationsController
 import io.xbot.tdlib.NativeTdLib
 import io.xbot.tdlib.TdLib
@@ -174,6 +176,10 @@ class TdGateway internal constructor(
     private val identityProbeVersion = MutableStateFlow(0L)
     private val identityVerified = MutableStateFlow(true)
     override val notificationIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
+    private val _notificationOwner = MutableStateFlow<NotificationOwner?>(null)
+    override val notificationOwner = _notificationOwner.asStateFlow()
+    private val _notificationSessionRetired = MutableStateFlow(false)
+    override val notificationSessionRetired = _notificationSessionRetired.asStateFlow()
     override val contactIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
     override val contactOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     private val identityLock = Mutex()
@@ -868,6 +874,9 @@ class TdGateway internal constructor(
 
     private suspend fun handleAuthorizationUpdate(source: TdClient, next: AuthorizationState): Boolean = identityLock.withLock {
         if (source !== td || retiringAccount) return@withLock false
+        _notificationOwner.value = null
+        _notificationSessionRetired.value = next is AuthorizationStateLoggingOut || next is AuthorizationStateWaitPhoneNumber ||
+            next is AuthorizationStateWaitCode || next is AuthorizationStateWaitPassword
         archiveIdentity.value = false
         draftReady.value = false
         documentOwner.value = null
@@ -934,6 +943,7 @@ class TdGateway internal constructor(
             if (changed) _authEpoch.update { it + 1L }
             identityVerified.value = true
             documentOwner.value = me.id
+            _notificationOwner.value = NotificationOwner(me.id,_authEpoch.value,probe)
             // Replay only the current complete folder snapshot for the same
             // verified owner. This commits metadata and schedules, but does not
             // await any native reads while identityLock is held.
@@ -988,6 +998,7 @@ class TdGateway internal constructor(
     }
 
     private suspend fun clearAccountState() {
+        _notificationOwner.value = null
         archiveIdentity.value = false
         heldFolderProbe.value = null
         heldFolderUpdate.value = null
@@ -1912,6 +1923,62 @@ class TdGateway internal constructor(
             notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
         else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
 
+    override fun notificationOwnerCurrent(owner: NotificationOwner): Boolean {
+        val client = td
+        return owner.userId > 0L && _notificationOwner.value == owner && documentOwner.value == owner.userId &&
+            owner.authEpoch == _authEpoch.value && owner.generation == identityProbeVersion.value &&
+            !shuttingDown && !mediaResetting.value && identityVerified.value &&
+            _authorizationState.value is AuthorizationStateReady && client.authorizationState.value is AuthorizationStateReady &&
+            client === td && _notificationOwner.value == owner
+    }
+
+    /** Capture/dispatch under the same ownership gate used for document/contact operations.
+     * Native awaits run outside identityLock and never retarget to td after suspension. */
+    private suspend fun dispatchOwnedNotification(owner: NotificationOwner,current: () -> Boolean,
+        action: suspend (TdClient) -> Unit): OwnedNotificationResult = coroutineScope {
+        val pending = identityLock.withLock {
+            val client = td
+            if (owner.userId <= 0L || _notificationOwner.value != owner || documentOwner.value != owner.userId ||
+                _authEpoch.value != owner.authEpoch || identityProbeVersion.value != owner.generation ||
+                shuttingDown || mediaResetting.value || !identityVerified.value ||
+                _authorizationState.value !is AuthorizationStateReady ||
+                client.authorizationState.value !is AuthorizationStateReady || !current()) return@withLock null
+            // Check caller binding inside the source gate and start the exact
+            // native request before dropping it; no network response awaited here.
+            async(start=CoroutineStart.UNDISPATCHED) {
+                try { action(client); OwnedNotificationResult.Accepted }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { OwnedNotificationResult.FailedOrAmbiguous }
+            }
+        } ?: return@coroutineScope OwnedNotificationResult.NotDispatched
+        pending.await()
+    }
+
+    override suspend fun dismissOwnedNotification(owner: NotificationOwner,groupId: Int,maxId: Int,current: () -> Boolean): OwnedNotificationResult {
+        if (groupId <= 0 || maxId <= 0) return OwnedNotificationResult.NotDispatched
+        val result = dispatchOwnedNotification(owner,current) { client ->
+            client.send(RemoveNotificationGroup(notificationGroupId=groupId,maxNotificationId=maxId))
+        }
+        // Local notification state can be updated only for the same live
+        // native owner; otherwise its ordinary update stream owns the cache.
+        if (result == OwnedNotificationResult.Accepted) identityLock.withLock {
+            if (notificationOwnerCurrent(owner) && current())
+                notificationsController.acknowledgeNativeDismiss(groupId,maxId)
+        }
+        return result
+    }
+
+    override suspend fun replyOwnedNotification(owner: NotificationOwner,chatId: Long,text: String,replyToMessageId: Long,topicId: Long,current: () -> Boolean): OwnedNotificationResult {
+        if (chatId == 0L || text.isBlank() || text.length > 4096 || topicId !in 0L..Int.MAX_VALUE.toLong())
+            return OwnedNotificationResult.NotDispatched
+        val replyTo = replyToMessageId.takeIf { it > 0L }?.let { InputMessageReplyToMessage(messageId=it) }
+        val topic = topicId.takeIf { it > 0L }?.let { MessageTopicForum(forumTopicId=it.toInt()) }
+        return dispatchOwnedNotification(owner,current) { client ->
+            client.send(SendMessage(chatId=chatId,topicId=topic,replyTo=replyTo,
+                inputMessageContent=InputMessageText(text=FormattedText(text=text))))
+        }
+    }
+
     /** Serial account host only: do not reopen after LogOut/Close, and require a
      * real native release (not the wrapper's synthesized Closed on receive failure).
      * Never delete or move a TDLib database in this method.
@@ -1937,6 +2004,8 @@ class TdGateway internal constructor(
                 }
             retiringAccount = true
             shuttingDown = true
+            _notificationOwner.value = null
+            if (logout) _notificationSessionRetired.value = true
             onRetiring()
             archiveIdentity.value = false
             draftReady.value = false
@@ -1966,6 +2035,7 @@ class TdGateway internal constructor(
     override suspend fun shutdown() {
         identityLock.withLock {
             shuttingDown = true
+            _notificationOwner.value = null
             retireMusicAuthority()
             clearQrState()
             configuredIdentity = null
@@ -1980,6 +2050,7 @@ class TdGateway internal constructor(
 
     override fun close() {
         shuttingDown = true
+        _notificationOwner.value = null
         retireMusicAuthority()
         val client = td
         _qrLogin.value = QrLoginState.None

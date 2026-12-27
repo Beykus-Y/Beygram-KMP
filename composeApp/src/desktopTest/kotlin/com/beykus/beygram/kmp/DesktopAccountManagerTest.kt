@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import com.beykus.beygram.kmp.accounts.LEGACY_ACCOUNT_ID
 import com.beykus.beygram.kmp.drafts.TextDraftStatus
+import com.beykus.beygram.kmp.notifications.OwnedNotificationResult
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.jsonPrimitive
@@ -90,6 +91,8 @@ class DesktopAccountManagerTest {
             try {
                 val first = active(manager)
                 login(first.gateway, 99L)
+                val notificationOwner = first.gateway.notificationOwner.first { it != null }!!
+                assertTrue(first.gateway.notificationOwnerCurrent(notificationOwner))
                 val oldId = native.currentClientId
                 native.deferClose = true
                 val switching = async { manager.add(first.gateway) }
@@ -104,6 +107,13 @@ class DesktopAccountManagerTest {
                 assertFails { first.gateway.configure(123, "fixture-app-key") }
                 assertFails { first.gateway.logout() }
                 assertNull(first.gateway.verifiedDocumentOwner.value)
+                assertNull(first.gateway.notificationOwner.value)
+                assertFalse(first.gateway.notificationSessionRetired.value,"Non-destructive switch does not invalidate retained session")
+                assertFalse(first.gateway.notificationOwnerCurrent(notificationOwner))
+                assertEquals(OwnedNotificationResult.NotDispatched,
+                    first.gateway.replyOwnedNotification(notificationOwner,42L,"fixture stale notification",0,0) { true })
+                assertEquals(OwnedNotificationResult.NotDispatched,
+                    first.gateway.dismissOwnedNotification(notificationOwner,1,1) { true })
                 runCatching { first.gateway.selfProfile() }
                 assertEquals(sent, native.requests.size, "No retained callback dispatched after retirement")
                 assertEquals(1, native.requestsOf("close").size, "Only the dedicated native Close reached TDLib")
@@ -163,6 +173,8 @@ class DesktopAccountManagerTest {
                 manager.add(first.gateway)
                 val secondary = active(manager)
                 login(secondary.gateway, 99L)
+                val owned = secondary.gateway.notificationOwner.first { it != null }!!
+                assertTrue(secondary.gateway.notificationOwnerCurrent(owned))
                 val id = native.currentClientId
                 val marker = storage.directory(secondary.registry.active).resolve("retained-fixture")
                 Files.writeString(marker, "retained")
@@ -170,6 +182,9 @@ class DesktopAccountManagerTest {
                 val removing = async { manager.remove(secondary.gateway) }
                 native.awaitRequest("logOut")
                 assertIs<DesktopAccountState.Switching>(manager.state.value)
+                assertNull(secondary.gateway.notificationOwner.value)
+                assertTrue(secondary.gateway.notificationSessionRetired.value,"Explicit logout retires the notification session")
+                assertFalse(secondary.gateway.notificationOwnerCurrent(owned))
                 // A retained callback cannot consume the dedicated logout capability.
                 assertFails { secondary.gateway.logout() }
                 assertEquals(1, native.requestsOf("logOut").size)
@@ -206,6 +221,7 @@ class DesktopAccountManagerTest {
                 val first = active(manager)
                 login(first.gateway,99L)
                 first.gateway.draftIdentityVerified.first { it }
+                val notificationOwner = first.gateway.notificationOwner.first { it != null }!!
                 native.draftMessages.value = mapOf(42L to tdPlainDraftFixture("fixture cloud"))
                 val draft = assertNotNull(first.gateway.openTextDraft(42L,first.gateway.draftOwnerRevision.value))
                 draft.state.first { it.status == TextDraftStatus.Synced && it.text == "fixture cloud" }
@@ -221,6 +237,8 @@ class DesktopAccountManagerTest {
                 assertEquals(LEGACY_ACCOUNT_ID,storage.load().active)
                 assertEquals(oldId,native.currentClientId)
                 assertEquals(closeCount,native.requestsOf("close").size)
+                assertEquals(notificationOwner,first.gateway.notificationOwner.value)
+                assertTrue(first.gateway.notificationOwnerCurrent(notificationOwner))
                 assertTrue(draft.isCurrent())
                 draft.state.first { it.text == "fixture unsent" }
                 withTimeout(5_000) { while (native.pendingDraftWrite == null) delay(10) }

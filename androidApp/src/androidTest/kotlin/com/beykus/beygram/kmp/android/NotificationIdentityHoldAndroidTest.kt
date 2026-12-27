@@ -11,6 +11,7 @@ import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationsController
 import com.beykus.beygram.kmp.notifications.NotificationsState
+import com.beykus.beygram.kmp.notifications.NotificationOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,10 +27,13 @@ class NotificationIdentityHoldAndroidTest {
         val manager = context.getSystemService(NotificationManager::class.java)
         assertTrue("Offline sandbox notification permission is required", manager.areNotificationsEnabled())
         val verified = MutableStateFlow(true)
+        val epoch = 90_001L
+        val owner = MutableStateFlow<NotificationOwner?>(NotificationOwner(90_010L,epoch,1L))
         val controller = object : NotificationsController {
             override val notificationIdentityVerified = verified
+            override val notificationOwner = owner
+            override fun notificationOwnerCurrent(candidate: NotificationOwner) = verified.value && owner.value == candidate
         }
-        val epoch = 90_001L
         val groupId = 90_002
         val tag = "beygram_message_$groupId"
         val group = NotificationPayload(
@@ -42,7 +46,7 @@ class NotificationIdentityHoldAndroidTest {
         fun render(atEpoch: Long = epoch) = runtime.render(
             state, NotificationPreferences(), NotificationPresentation(), authorized = true,
             // Deliberately pass a stale composable value; runtime must consult the live gate.
-            identityVerified = true, authEpoch = atEpoch,
+            identityVerified = true, authEpoch = atEpoch, controller = controller, expectedOwner = owner.value,
         )
         fun awaitPosted(present: Boolean): Notification? {
             repeat(60) {
@@ -52,10 +56,9 @@ class NotificationIdentityHoldAndroidTest {
             }
             error("Expected notification present=$present")
         }
+        prefs.authorized = false
         runtime.attachController(controller, epoch)
         try {
-            prefs.authorized = true
-            prefs.authorized = false
             prefs.dismiss(groupId + 1, 2)
             render()
             assertNotNull(awaitPosted(true))
@@ -72,7 +75,7 @@ class NotificationIdentityHoldAndroidTest {
             assertEquals(2, prefs.dismissed(groupId + 1))
             assertTrue(intentToken == storage.getString("intent_token", null))
             assertTrue(replyToken == storage.getString("reply_token", null))
-            runtime.dismiss("legacy", groupId, 9)
+            runtime.dismiss("legacy", groupId, 9,intentToken)
             assertEquals(0, prefs.dismissed(groupId))
 
             verified.value = true
@@ -94,7 +97,6 @@ class NotificationIdentityHoldAndroidTest {
             assertFalse(prefs.authorized)
         } finally {
             runtime.cancelAll()
-            prefs.authorized = true
             prefs.authorized = false
             runtime.detachController(controller)
         }
