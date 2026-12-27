@@ -159,3 +159,15 @@ grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 test -s "build/chat-media-proof/$frame.png"
+
+# Actual H.264 MP4 extractor/retriever + production inline composer, using synthetic local bytes.
+test_class=com.beykus.beygram.kmp.android.VideoAttachmentAndroidTest
+test_method=actualAvcMetadataAndCompactVideoFileReview
+adb shell run-as com.beykus.beygram.kmp.sandbox rm -f files/video-attachment-review.png
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+adb exec-out run-as com.beykus.beygram.kmp.sandbox cat files/video-attachment-review.png > build/chat-media-proof/video-attachment-review.png
+test -s build/chat-media-proof/video-attachment-review.png

@@ -309,4 +309,93 @@ class AttachmentReviewDesktopTest {
         }
     }
 
+    @Test fun nativeVideoKeepsMetadataCaptionReplyAndStrictReceiptType() = runBlocking {
+        withTimeout(15_000) {
+            val native = EngineTdFixture()
+            val gateway = TdGateway("fixture-attachment-video", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                while (!gateway.notificationIdentityVerified.value) delay(10)
+                val epoch = gateway.authEpoch.value
+                var started = 0
+                var discarded = 0
+                var reset = 0
+                var unchanged = true
+                // Shared protocol fixture only: actual MP4 inspection is tested on Android.
+                fun video() = LocalDocument("/fixture/private/selected.mp4", "selected.mp4",
+                    started = { started++ }, rejected = { reset++ }, discardCopy = { discarded++ },
+                    sizeBytes = 900L, video = LocalVideo(64, 48, 1, true, 900L, null, "/fixture/private/selected.mp4") { unchanged })
+                val media = video()
+                unchanged = false
+                assertFailsWith<DocumentNotQueuedException> { gateway.sendVideoAttachment(42L, media, epoch) { true } }
+                unchanged = true
+                assertFailsWith<DocumentNotQueuedException> { gateway.sendVideoAttachment(42L, media, epoch) { false } }
+                assertEquals(0, started)
+                assertTrue(native.requestsOf("sendMessage").isEmpty())
+                native.nextAttachmentSendResponse = tdMessageBase(77L, 42L, buildJsonObject {
+                    put("@type", "messageVideo")
+                    put("caption", tdFormattedText("Clip caption"))
+                    put("video", buildJsonObject {
+                        put("@type", "video")
+                        put("width", 64)
+                        put("height", 48)
+                        put("duration", 1)
+                        put("file_name", "selected.mp4")
+                        put("mime_type", "video/mp4")
+                        put("supports_streaming", true)
+                        put("video", tdFileJson(17))
+                    })
+                }, outgoing = true)
+                gateway.sendVideoAttachment(42L, media, epoch, caption = "Clip caption", replyTo = 19L) { true }
+                val accepted = native.requestsOf("sendMessage").single()
+                val input = accepted.getValue("input_message_content").jsonObject
+                assertEquals("inputMessageVideo", input.getValue("@type").jsonPrimitive.content)
+                assertEquals("Clip caption", input.getValue("caption").jsonObject.getValue("text").jsonPrimitive.content)
+                assertEquals(19L, accepted.getValue("reply_to").jsonObject.getValue("message_id").jsonPrimitive.long)
+                val info = input.getValue("video").jsonObject
+                assertEquals(64, info.getValue("width").jsonPrimitive.int)
+                assertEquals(48, info.getValue("height").jsonPrimitive.int)
+                assertEquals(1, info.getValue("duration").jsonPrimitive.int)
+                assertTrue(info.getValue("supports_streaming").jsonPrimitive.boolean)
+                assertEquals(media.path, info.getValue("video").jsonObject.getValue("path").jsonPrimitive.content)
+                assertEquals(1, discarded)
+                // A native Document reply after an actual video request is NOT
+                // acceptance. Keep the uncertain attempted input and its caption.
+                native.nextAttachmentSendResponse = tdMessageBase(78L, 42L, buildJsonObject {
+                    put("@type", "messageDocument")
+                    put("caption", tdFormattedText())
+                    put("document", buildJsonObject {
+                        put("@type", "document")
+                        put("file_name", "selected.mp4")
+                        put("mime_type", "video/mp4")
+                        put("document", tdFileJson(18))
+                    })
+                }, outgoing = true)
+                assertFailsWith<IllegalStateException> {
+                    gateway.sendVideoAttachment(42L, video(), epoch, caption = "Keep caption") { true }
+                }
+                assertEquals(2, started)
+                assertEquals(1, discarded)
+                assertEquals(0, reset)
+                // Explicit original fallback remains a document, even for known AVC.
+                native.nextAttachmentSendResponse = tdMessageBase(79L, 42L, buildJsonObject {
+                    put("@type", "messageDocument")
+                    put("caption", tdFormattedText())
+                    put("document", buildJsonObject {
+                        put("@type", "document")
+                        put("file_name", "selected.mp4")
+                        put("mime_type", "video/mp4")
+                        put("document", tdFileJson(19))
+                    })
+                }, outgoing = true)
+                gateway.sendAttachment(42L, video(), false, epoch) { true }
+                val fallback = native.requestsOf("sendMessage").last().getValue("input_message_content").jsonObject
+                assertEquals("inputMessageDocument", fallback.getValue("@type").jsonPrimitive.content)
+                assertTrue(fallback.getValue("document").jsonObject.getValue("disable_content_type_detection").jsonPrimitive.boolean)
+                assertEquals(3, native.requestsOf("sendMessage").size)
+                assertEquals(2, discarded)
+            } finally { gateway.shutdown(); native.finish() }
+        }
+    }
+
 }

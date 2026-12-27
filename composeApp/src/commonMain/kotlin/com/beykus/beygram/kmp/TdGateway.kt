@@ -2418,9 +2418,21 @@ class TdGateway internal constructor(
     }
 
     override val supportsPhotoAttachments: Boolean get() = true
+    override val supportsVideoAttachments: Boolean get() = true
 
     override suspend fun sendAttachment(
         chat: Long, document: LocalDocument, asPhoto: Boolean, expectedAuthEpoch: Long?,
+        caption: String, replyTo: Long?, canDispatch: () -> Boolean,
+    ) = sendAttachmentKind(chat, document, if (asPhoto) AttachmentKind.Photo else AttachmentKind.Document,
+        expectedAuthEpoch, caption, replyTo, canDispatch)
+
+    override suspend fun sendVideoAttachment(
+        chat: Long, document: LocalDocument, expectedAuthEpoch: Long?,
+        caption: String, replyTo: Long?, canDispatch: () -> Boolean,
+    ) = sendAttachmentKind(chat, document, AttachmentKind.Video, expectedAuthEpoch, caption, replyTo, canDispatch)
+
+    private suspend fun sendAttachmentKind(
+        chat: Long, document: LocalDocument, kind: AttachmentKind, expectedAuthEpoch: Long?,
         caption: String, replyTo: Long?, canDispatch: () -> Boolean,
     ) {
         val client = td
@@ -2440,14 +2452,22 @@ class TdGateway internal constructor(
 
         // Validate the already-user-selected and staged local photo before the
         // existing dispatch lease. Never inspect a path received from chat/media text.
-        if (asPhoto) {
+        if (kind == AttachmentKind.Photo) {
             val photo = document.photo ?: throw DocumentNotQueuedException()
             if (!validAttachmentPhoto(photo.width, photo.height, photo.sizeBytes ?: document.sizeBytes ?: 0L)) throw DocumentNotQueuedException()
             val valid = try { photo.stillValid() } catch (e: CancellationException) { throw e }
             catch (_: Exception) { false }
             if (!valid || !mayDispatch()) throw DocumentNotQueuedException()
         }
-        val content = attachmentInputContent(document, asPhoto, caption)
+        if (kind == AttachmentKind.Video) {
+            val video = document.video ?: throw DocumentNotQueuedException()
+            if (!validAttachmentVideo(video.width, video.height, video.durationSeconds, video.sizeBytes) ||
+                video.sizeBytes != document.sizeBytes) throw DocumentNotQueuedException()
+            val valid = try { video.stillValid() } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { false }
+            if (!valid || !mayDispatch()) throw DocumentNotQueuedException()
+        }
+        val content = attachmentInputContent(document, kind, caption)
         if (replyTo != null && replyTo <= 0L) throw DocumentNotQueuedException()
         
         var submission: DocumentUploads.Submission? = null
@@ -2497,7 +2517,11 @@ class TdGateway internal constructor(
                 // acceptance. Retain the attempted input and never clear its
                 // caption or auto-retry a potentially existing local message.
                 if (queued.chatId != chat || queued.id <= 0L || !queued.isOutgoing || queued.sendingState is MessageSendingStateFailed ||
-                    (asPhoto && queued.content !is MessagePhoto) || (!asPhoto && queued.content !is MessageDocument)) {
+                    when (kind) {
+                        AttachmentKind.Photo -> queued.content !is MessagePhoto
+                        AttachmentKind.Video -> queued.content !is MessageVideo
+                        AttachmentKind.Document -> queued.content !is MessageDocument
+                    }) {
                     throw IllegalStateException("The attachment submission result is unknown")
                 }
                 if (queued.sendingState is MessageSendingStatePending) {
