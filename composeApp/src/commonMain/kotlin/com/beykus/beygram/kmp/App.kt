@@ -498,6 +498,11 @@ private fun TelegramSurface(
         val shownMessages = if (historyRoute.anchorId != null &&
             historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else messages
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
+        // A new native list or authorization probe gets a fresh automatic paging guard.
+        // Do not share that guard with Archive or across independently mounted gateways.
+        val pagingArchive = archiveOpen
+        val chatListPagingKey = remember(foldersGateway, activeChatList, pagingArchive, searchOwnerRevision, archiveRevision) { Any() }
+            .takeIf { foldersGateway != null && !pagingArchive }
         val activeFolderChats = if (archiveOpen) {
             if (archiveVerified) archivedChatsState?.value.orEmpty() else emptyList()
         } else activeFolderChatsState?.value.orEmpty()
@@ -558,6 +563,11 @@ private fun TelegramSurface(
             fun archiveOwnerCurrent(): Boolean =
                 archiveGateway != null && archiveGateway.archiveIdentityVerified.value &&
                     archiveGateway.archiveOwnerRevision.value == archiveRevision
+            // Main/custom already use TDLib's media identity/probe fence. Do
+            // not require the stricter Archive-only positive-owner capability.
+            fun folderPagingOwnerCurrent(): Boolean = chatSearchGateway == null ||
+                (chatSearchGateway.chatSearchIdentityVerified.value &&
+                    chatSearchGateway.chatSearchOwnerRevision.value == searchOwnerRevision)
 
             fun toggleArchive() {
                 if (!archiveOpen && !archiveOwnerCurrent()) return
@@ -969,7 +979,9 @@ private fun TelegramSurface(
                             loadingOlder = paging,
                             paginationError = pageError,
                             canLoadMoreChats = foldersGateway != null && activeLoadState.hasMore &&
-                                (activeLoadState.loadedOnce || activeLoadState.error),
+                                (activeLoadState.loadedOnce || activeLoadState.error) &&
+                                (pagingArchive || searchIdentityVerified),
+                            chatListPagingKey = chatListPagingKey,
                             loadingMoreChats = activeLoadState.loading,
                             chatsPaginationError = activeLoadState.error,
                         ),
@@ -1003,14 +1015,27 @@ private fun TelegramSurface(
                             },
                             attachDocument = chooseAttachment,
                             loadMoreChats = {
-                                if (archiveOpen) {
-                                    if (archiveOwnerCurrent()) scope.launch {
+                                if (pagingArchive) {
+                                    if (archiveOpen && archiveOwnerCurrent()) scope.launch {
                                         if (archiveOpen && archiveOwnerCurrent()) {
                                             archiveGateway?.openArchiveSession(archiveRevision)?.loadMore()
                                         }
                                     }
-                                } else if (foldersGateway != null) {
-                                    scope.launch { foldersGateway.loadMoreActiveChats(50) }
+                                } else if (foldersGateway != null && !archiveOpen &&
+                                    foldersGateway.activeChatList.value == activeChatList &&
+                                    folderPagingOwnerCurrent()) {
+                                    scope.launch {
+                                        // An old lazy-list effect cannot choose a new list or owner at dispatch.
+                                        if (!archiveOpen && foldersGateway.activeChatList.value == activeChatList &&
+                                            folderPagingOwnerCurrent()) {
+                                            when (activeChatList) {
+                                                com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main ->
+                                                    foldersGateway.loadMoreMainChats(50)
+                                                is com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder ->
+                                                    foldersGateway.loadMoreFolderChats(activeChatList.folderId, 50)
+                                            }
+                                        }
+                                    }
                                 }
                             },
                             searchInChat = if (chatSearchGateway != null && chat != null &&
