@@ -391,6 +391,64 @@ class TelegramMusicTdDesktopTest {
         }
     }
 
+    @Test fun freshDenialFromOtherSecureCallerRetractsRowsIncludingRepeatedRestoreDenial() = runBlocking {
+        val root = Files.createTempDirectory("telegram-music-search-crosscaller")
+        val fixture = EngineTdFixture()
+        val gateway = TdGateway(root.toString(),fixture)
+        val deck = object : MusicDeck {
+            override val supportsCatalogStreams = false
+            override suspend fun load(media: MusicMedia) { error("Denied restore must not load") }
+            override fun resume() { error("Denied restore must not resume") }
+            override fun pause() {}
+            override fun clear() {}
+            override fun snapshot() = DeckState(0L,0L,false)
+        }
+        val playback = MusicSession(deck,this)
+        try {
+            withTimeout(30_000) {
+                loginEngineGatewayToReady(gateway)
+                val source = gateway.telegramMusicGateway
+                val identity = source.identity.first { it?.owner == 99L }!!
+                fixture.emitConnectionState("connectionStateReady")
+                source.connected.first { it }
+                val a = audioMessage(201,42,27,100)
+                val b = audioMessage(202,42,28,100)
+                fixture.chatHistories[42] = mutableListOf(a,b)
+                fixture.musicSearchPages["tone" to ""] = EngineTdFixture.MusicSearchFixturePage(listOf(a))
+                val search = assertNotNull(source.openLibrarySearch("tone",identity))
+                val row = assertIs<TelegramMusicLibraryResult.Page>(search.loadNext()).rows.single()
+                fixture.chatProtected.add(42) // No native privacy update.
+                val other = TelegramMusicOrigin(99,42,202)
+                assertEquals(TelegramMusicLookup.Denied,source.inspect(other,identity))
+                assertFalse(search.validRow(row))
+                search.validity.first { !it }
+                assertEquals(TelegramMusicLibraryResult.Invalidated,search.loadNext())
+                search.close()
+
+                // A fresh search begins after the prior denial sequence and may accept
+                // clean fresh facts. Repeating the exact same scoped denial through
+                // startup restore must advance the proof even if denials is a Set.
+                fixture.chatProtected.remove(42)
+                val reopened = assertNotNull(source.openLibrarySearch("tone",identity))
+                val current = assertIs<TelegramMusicLibraryResult.Page>(reopened.loadNext()).rows.single()
+                assertTrue(reopened.validRow(current))
+                fixture.chatProtected.add(42)
+                assertFalse(restoreTelegramMusic(SavedTelegramMusicSession(99,listOf(other),0,0,false,
+                    PlaybackRepeatMode.Off),playback,source) { true })
+                assertFalse(reopened.validRow(current))
+                reopened.validity.first { !it }
+                assertTrue(fixture.requestsOf("downloadFile").isEmpty())
+                assertTrue(fixture.requestsOf("getFile").isEmpty())
+                reopened.close()
+            }
+        } finally {
+            playback.stop()
+            withTimeout(4_000) { gateway.shutdown() }
+            fixture.finish()
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun durableStoreRejectsCrossOwnerAndDoesNotPersistMetadata() = runBlocking {
         val root = Files.createTempDirectory("telegram-music-storage")
         try {

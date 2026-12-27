@@ -157,6 +157,9 @@ class TdGateway internal constructor(
         val owner get() = identity.owner
     }
     private val deniedMusic = MutableStateFlow<Set<TelegramMusicDenial>>(emptySet())
+    // Search proof uses an ordered bounded receipt history; saved-session denials remain
+    // its original separate set. Repeated observations still advance this history.
+    private val musicDenialHistory = MutableStateFlow(TelegramMusicDenialHistory())
     private class MusicTransfer(val grant: MusicGrant) {
         val authority get() = grant.authority
         val update = MutableStateFlow<ChatMediaFile?>(null)
@@ -461,11 +464,13 @@ class TdGateway internal constructor(
         musicGrants.value = emptySet()
         musicTransfers.value = emptyMap()
         deniedMusic.value = emptySet()
+        musicDenialHistory.update { it.copy(events = emptyList()) }
     }
 
     private fun recordMusicDenial(authority: MusicAuthority,chat: Long,message: Long? = null) {
         if (!musicCurrent(authority)) return
         val denial = TelegramMusicDenial(authority.identity,chat,message)
+        musicDenialHistory.update { if (musicCurrent(authority)) it.append(denial) else it }
         deniedMusic.update { if (musicCurrent(authority)) (it.toList().takeLast(159)+denial).toSet() else it }
     }
 
@@ -521,8 +526,9 @@ class TdGateway internal constructor(
                 if (needle.isBlank() || needle.length > TELEGRAM_LIBRARY_QUERY_LIMIT || !connectedNow()) return@withLock null
                 val authority = musicAuthorityNow()?.takeIf { it.identity == identity } ?: return@withLock null
                 val version = musicFactsRevision.value
+                val denialCursor = musicDenialHistory.value.sequence
                 fun current() = musicCurrent(authority) && musicFactsRevision.value == version && connectedNow()
-                val validity = combine(verifiedMusicAuthority, musicFactsRevision, connectionState) { _, _, _ -> current() }
+                val validity = combine(verifiedMusicAuthority, musicFactsRevision, connectionState, musicDenialHistory) { _, _, _, _ -> current() }
                 OwnedTelegramMusicLibrarySearch(identity, needle, ::current, validity,
                     fetch = { offset, wanted ->
                         // Search exactly this account's private/global message index, not public chats/bots.
@@ -561,6 +567,8 @@ class TdGateway internal constructor(
                             }
                         }
                     },
+                    sharedDenialsNow = { musicDenialHistory.value.since(denialCursor,identity) },
+                    publish = { action -> identityLock.withLock { action() } },
                 )
             }
 
