@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -84,6 +85,44 @@ fun WorkspaceAvatar(title: String, ref: UiMediaRef?, size: Dp) {
                 lineHeight = (size.value * 0.38f).coerceIn(10f, 38f).sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Original Android TdLibTelegramRepository.Long.stableColor / CHAT_COLORS.
+ * A title rename never changes the fallback. Floor-mod also handles negative TDLib IDs. */
+private val compactStableAvatarColors = listOf(
+        Color(0xFFC2593F), Color(0xFF5B4BC4), Color(0xFF2F8A7B),
+        Color(0xFFA9731D), Color(0xFF3A78C2), Color(0xFFB0476E),
+    )
+
+internal fun compactChatAvatarColor(chatId: Long): Color {
+    val colors = compactStableAvatarColors
+    val index = (chatId % colors.size).toInt()
+    return colors[if (index < 0) index + colors.size else index]
+}
+
+@Composable
+internal fun CompactChatListAvatar(chat: UiChat, size: Dp) {
+    val p = workspacePalette.current
+    // Saved messages is already a supported UiChatKind. Use that semantic only,
+    // never infer a new kind from an arbitrary filename or avatar.
+    val saved = !chat.isSecret && chat.kind == UiChatKind.Saved
+    val bitmap = if (saved) null else (mediaState(chat.avatar, 1) as? UiMediaState.Cached)?.image
+    Box(
+        Modifier.size(size).clip(CircleShape)
+            .background(if (saved) p.accent else compactChatAvatarColor(chat.id))
+            .testTag("compactListAvatar-${chat.id}"),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            saved -> DesktopGlyphIcon(DesktopGlyph.Saved, p.onAccent, Modifier.size(size * .5f))
+            bitmap != null -> Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else -> Text(
+                avatarInitials(chat.title), color = Color.White,
+                fontSize = (size.value * .36f / LocalDensity.current.fontScale.coerceAtLeast(1f)).sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }

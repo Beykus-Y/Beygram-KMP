@@ -57,6 +57,7 @@ fun FolderChatItem.toUiChat(): UiChat = UiChat(
     statusText = statusText,
     lastMessageOutgoing = lastMessageOutgoing,
     lastMessageRead = lastMessageRead,
+    isSecret = isSecret,
 )
 
 /**
