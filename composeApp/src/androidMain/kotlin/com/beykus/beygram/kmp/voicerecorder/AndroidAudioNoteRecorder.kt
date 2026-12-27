@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.beykus.beygram.kmp.LocalAndroidAccountSlot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +58,7 @@ actual class PlatformAudioNoteRecorder internal constructor(
     @Suppress("unused") scope: CoroutineScope,
     private val onFinished: (RecordedVoiceNote) -> Unit,
     private val onError: (String) -> Unit,
+    private val uploadRoot: File = File(context.filesDir,"uploads"),
 ) {
     private val context: Context = context.applicationContext
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -92,7 +94,7 @@ actual class PlatformAudioNoteRecorder internal constructor(
         }
         val useOpus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val fileName = if (useOpus) "voice-note.ogg" else "voice-note.m4a"
-        val directory = File(context.filesDir, "uploads").resolve(UUID.randomUUID().toString())
+        val directory = uploadRoot.resolve(UUID.randomUUID().toString())
         val target = directory.resolve(fileName)
         val generation = ++sessionGeneration
         _active = true
@@ -348,14 +350,17 @@ actual fun rememberPlatformVoiceRecorder(
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
     val scope = rememberCoroutineScope()
+    val slot = LocalAndroidAccountSlot.current
+    val uploadRoot = if (slot.id == "legacy" || slot.home == null) File(appContext.filesDir,"uploads") else File(slot.home,"uploads")
     val currentOnFinished by rememberUpdatedState(onFinished)
     val currentOnError by rememberUpdatedState(onError)
-    val recorder = remember(appContext) {
+    val recorder = remember(appContext,uploadRoot) {
         PlatformAudioNoteRecorder(
             context = appContext,
             scope = scope,
             onFinished = { currentOnFinished(it) },
             onError = { currentOnError(it) },
+            uploadRoot = uploadRoot,
         )
     }
     DisposableEffect(recorder) {

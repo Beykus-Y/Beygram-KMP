@@ -18,7 +18,7 @@ import java.util.UUID
  * gets its own parent directory and TDLib subtree; no DB copying or deletion.
  * The caller holds the existing WindowsSession process lease for this root.
  */
-internal class DesktopAccountRegistry(private val legacy: Path) {
+internal class DesktopAccountRegistry(private val legacy: Path) : SerialAccountStorage {
     private val parent = legacy.toAbsolutePath().normalize().parent
     private val root = parent.resolve(ROOT)
     private val record = root.resolve(RECORD)
@@ -42,7 +42,7 @@ internal class DesktopAccountRegistry(private val legacy: Path) {
     }
 
     /** Reject a corrupt committed registry; never silently replace it with a single-slot default. */
-    fun load(): AccountRegistry {
+    override fun load(): AccountRegistry {
         checkRoot()
         if (Files.notExists(record, NOFOLLOW_LINKS)) {
             // Do not silently drop preexisting secondary data if committed metadata is missing.
@@ -59,7 +59,7 @@ internal class DesktopAccountRegistry(private val legacy: Path) {
         }
     }
 
-    fun save(state: AccountRegistry) {
+    override fun save(state: AccountRegistry) {
         checkRoot()
         state.slots.forEach { directory(it, create = false) }
         val posix = Files.getFileStore(root).supportsFileAttributeView("posix")
@@ -80,7 +80,7 @@ internal class DesktopAccountRegistry(private val legacy: Path) {
         }
     }
 
-    fun allocate(state: AccountRegistry): String {
+    override fun allocate(state: AccountRegistry): String {
         require(state.slots.size < MAX_ACCOUNT_SLOTS)
         checkRoot()
         repeat(32) {
@@ -89,6 +89,8 @@ internal class DesktopAccountRegistry(private val legacy: Path) {
         }
         error("Unable to allocate an unambiguous account directory")
     }
+
+    override fun databaseDirectory(id: String): String = directory(id).toString()
 
     fun directory(id: String, create: Boolean = true): Path {
         checkRoot()

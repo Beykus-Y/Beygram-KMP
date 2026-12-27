@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import com.beykus.beygram.kmp.accounts.GuardSerialAccountWork
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -219,6 +220,7 @@ internal fun rememberAttachmentActions(
     val state = remember { AttachmentDraft(canAct = { currentEnabled && actionGuard() }) { current() } }
     val scope = rememberCoroutineScope()
     DisposableEffect(state) { onDispose { state.dispose() } }
+    GuardSerialAccountWork(state) { state.pending || state.entries.isNotEmpty() }
 
     val trigger: (() -> Unit)? = if (enabled && state.canChoose) {{
         scope.launch(start = CoroutineStart.UNDISPATCHED) { state.pick(chooser) }

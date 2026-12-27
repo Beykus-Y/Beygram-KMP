@@ -14,7 +14,7 @@ class DesktopAccountWorkspaceTest {
         val root = Files.createTempDirectory("kmp-accounts-ui")
         val legacy = Files.createDirectory(root.resolve("tdlib"))
         val native = EngineTdFixture()
-        val manager = DesktopAccountManager(DesktopAccountRegistry(legacy), native)
+        val manager = SerialAccountManager(DesktopAccountRegistry(legacy), native)
         try {
             setContent {
                 CompositionLocalProvider(AllowEmbeddedTelegramIdentity provides false) {
@@ -28,7 +28,7 @@ class DesktopAccountWorkspaceTest {
             onNodeWithTag("desktopAccountSlot-0").assertIsNotEnabled()
             onNodeWithTag("desktopAccountAdd").performClick()
             waitUntil(timeoutMillis = 8_000) {
-                val active = manager.state.value as? DesktopAccountState.Active
+                val active = manager.state.value as? SerialAccountState.Active
                 active?.registry?.slots?.size == 2 &&
                     onAllNodesWithText("Аккаунты · Аккаунт 2").fetchSemanticsNodes().isNotEmpty()
             }
@@ -38,7 +38,7 @@ class DesktopAccountWorkspaceTest {
             waitUntil(timeoutMillis = 8_000) {
                 onAllNodesWithText("Аккаунты · Основной аккаунт").fetchSemanticsNodes().isNotEmpty()
             }
-            assertEquals(2, assertIs<DesktopAccountState.Active>(manager.state.value).registry.slots.size)
+            assertEquals(2, assertIs<SerialAccountState.Active>(manager.state.value).registry.slots.size)
         } finally {
             runBlocking { withTimeout(10_000) { manager.shutdown() } }
             native.finish()

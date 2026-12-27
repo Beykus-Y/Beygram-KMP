@@ -7,20 +7,28 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.nio.file.Path
 
-internal sealed interface DesktopAccountState {
+/** Platform-owned slot persistence. No credentials or TDLib data are stored here. */
+internal interface SerialAccountStorage {
+    fun load(): AccountRegistry
+    fun save(state: AccountRegistry)
+    fun allocate(state: AccountRegistry): String
+    fun databaseDirectory(id: String): String
+}
+
+internal sealed interface SerialAccountState {
     val registry: AccountRegistry
-    data class Active(override val registry: AccountRegistry, val gateway: TdGateway, val notice: String? = null) : DesktopAccountState
-    data class Switching(override val registry: AccountRegistry) : DesktopAccountState
-    data class Blocked(override val registry: AccountRegistry, val reason: String) : DesktopAccountState
+    data class Active(override val registry: AccountRegistry, val gateway: TdGateway, val notice: String? = null) : SerialAccountState
+    data class Switching(override val registry: AccountRegistry) : SerialAccountState
+    data class Dormant(override val registry: AccountRegistry) : SerialAccountState
+    data class Blocked(override val registry: AccountRegistry, val reason: String) : SerialAccountState
 }
 
 /** One foreground native client at a time. Inactive slots retain their native data,
  * but don't receive background requests or notifications in this partial port.
  */
-internal class DesktopAccountManager(
-    private val storage: DesktopAccountRegistry,
+internal class SerialAccountManager(
+    private val storage: SerialAccountStorage,
     native: TdLib = NativeTdLib,
     private val closeTimeoutMs: Long = 15_000L,
 ) {
@@ -28,19 +36,19 @@ internal class DesktopAccountManager(
     private val lock = Mutex()
     private var registry = storage.load()
     private var current: TdGateway? = create(registry.active)
-    private val _state = MutableStateFlow<DesktopAccountState>(DesktopAccountState.Active(registry, checkNotNull(current)))
-    val state: StateFlow<DesktopAccountState> = _state.asStateFlow()
+    private val _state = MutableStateFlow<SerialAccountState>(SerialAccountState.Active(registry, checkNotNull(current)))
+    val state: StateFlow<SerialAccountState> = _state.asStateFlow()
 
     private fun create(id: String): TdGateway {
         check(serial.nativeReleased)
-        return TdGateway(storage.directory(id).toString(), serial)
+        return TdGateway(storage.databaseDirectory(id), serial)
     }
 
-    suspend fun switchTo(expected: TdGateway, id: String) = change(expected) { old, _ ->
-        old.select(id).takeIf { old.active != id }?.let { Transition(it) }
+    suspend fun switchTo(expected: TdGateway, id: String, canSwitch: () -> Boolean = { true }) = change(expected) { old, _ ->
+        if (!canSwitch()) null else old.select(id).takeIf { old.active != id }?.let { Transition(it) }
     }
-    suspend fun add(expected: TdGateway) = change(expected) { old, _ ->
-        if (old.slots.size >= MAX_ACCOUNT_SLOTS) null else Transition(old.add(storage.allocate(old)))
+    suspend fun add(expected: TdGateway, canSwitch: () -> Boolean = { true }) = change(expected) { old, _ ->
+        if (!canSwitch() || old.slots.size >= MAX_ACCOUNT_SLOTS) null else Transition(old.add(storage.allocate(old)))
     }
     suspend fun logout(expected: TdGateway) = change(expected) { old, gateway ->
         if (gateway.login.first() != LoginStep.Ready || gateway.verifiedDocumentOwner.value == null) null
@@ -55,13 +63,35 @@ internal class DesktopAccountManager(
         }
     }
 
-    private data class Transition(val next: AccountRegistry, val logout: Boolean = false, val discardDrafts: Boolean = false)
+    /** Android last finishing host: release the real native client, but keep the
+     * committed slot. Never discard an unsettled draft merely to stop the UI. */
+    suspend fun pauseWhenUnhosted(stillUnhosted: () -> Boolean) = change(null) { old, _ ->
+        if (stillUnhosted()) Transition(old,pause = true) else null
+    }
 
-    private suspend fun change(expected: TdGateway, plan: suspend (AccountRegistry, TdGateway) -> Transition?) =
+    /** Reopen only an explicitly dormant, already released serial client. */
+    suspend fun resumeWhenHosted(stillHosted: () -> Boolean) = withContext(Dispatchers.IO + NonCancellable) {
+        lock.withLock {
+            if (_state.value !is SerialAccountState.Dormant || !stillHosted()) return@withLock
+            try {
+                check(serial.nativeReleased)
+                val fresh = create(registry.active)
+                current = fresh
+                _state.value = SerialAccountState.Active(registry,fresh)
+            } catch (_: Exception) {
+                _state.value = SerialAccountState.Blocked(registry,
+                    "Не удалось безопасно открыть сохранённый аккаунт. Перезапустите приложение. Данные не удалены.")
+            }
+        }
+    }
+
+    private data class Transition(val next: AccountRegistry, val logout: Boolean = false, val discardDrafts: Boolean = false, val pause: Boolean = false)
+
+    private suspend fun change(expected: TdGateway?, plan: suspend (AccountRegistry, TdGateway) -> Transition?) =
         withContext(Dispatchers.IO + NonCancellable) {
             lock.withLock {
-                val active = _state.value as? DesktopAccountState.Active ?: return@withLock
-                if (active.gateway !== expected) return@withLock
+                val active = _state.value as? SerialAccountState.Active ?: return@withLock
+                if (expected != null && active.gateway !== expected) return@withLock
                 val transition = try { plan(registry, active.gateway) }
                     catch (_: Exception) {
                         _state.value = active.copy(notice = "Не удалось подготовить изменение списка аккаунтов. Данные не изменены.")
@@ -74,7 +104,7 @@ internal class DesktopAccountManager(
                             // Only after the atomic draft/native fence succeeds;
                             // a refused switch keeps the same App/editor mounted.
                             retirementStarted = true
-                            _state.value = DesktopAccountState.Switching(registry)
+                            _state.value = SerialAccountState.Switching(registry)
                         }
                     }
                     if (!retired) {
@@ -83,7 +113,7 @@ internal class DesktopAccountManager(
                     }
                     check(serial.nativeReleased)
                 } catch (_: Exception) {
-                    _state.value = if (retirementStarted) DesktopAccountState.Blocked(registry,
+                    _state.value = if (retirementStarted) SerialAccountState.Blocked(registry,
                         "Не подтверждено завершение старого клиента TDLib. Перезапустите приложение. Данные не удалены.")
                     else active.copy(notice = "Не удалось безопасно начать переключение аккаунта. Текущий редактор и данные сохранены. Повторите попытку.")
                     return@withLock
@@ -96,11 +126,15 @@ internal class DesktopAccountManager(
                         storage.save(transition.next)
                         registry = transition.next
                     }
+                    if (transition.pause) {
+                        _state.value = SerialAccountState.Dormant(registry)
+                        return@withLock
+                    }
                     val fresh = create(registry.active)
                     current = fresh
-                    _state.value = DesktopAccountState.Active(registry, fresh)
+                    _state.value = SerialAccountState.Active(registry, fresh)
                 } catch (_: Exception) {
-                    _state.value = DesktopAccountState.Blocked(registry,
+                    _state.value = SerialAccountState.Blocked(registry,
                         "Не удалось безопасно сохранить или открыть аккаунт. Перезапустите приложение. Данные не удалены.")
                 }
             }

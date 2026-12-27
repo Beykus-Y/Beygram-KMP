@@ -67,13 +67,17 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.datetime)
         }
+        // The JVM-only serial TDLib transport uses the same monitored native lease
+        // on Android and Desktop; compile the exact source in both targets without
+        // altering the default iOS source-set hierarchy.
+        androidMain { kotlin.srcDir("src/jvmSharedMain/kotlin") }
         androidMain.dependencies {
             implementation(libs.zxing.core)
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.lifecycle.runtime.compose)
             implementation(libs.ktor.client.cio)
         }
-        val desktopMain by getting { dependencies {
+        val desktopMain by getting { kotlin.srcDir("src/jvmSharedMain/kotlin"); dependencies {
             implementation(libs.zxing.core)
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)

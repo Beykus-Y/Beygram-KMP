@@ -3,34 +3,31 @@ package com.beykus.beygram.kmp.android
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Build
+import android.content.res.Configuration
 import android.view.View
 import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.beykus.beygram.kmp.App
-import com.beykus.beygram.kmp.TdGateway
+import com.beykus.beygram.kmp.AndroidAccountSession
+import com.beykus.beygram.kmp.AndroidActivityLease
+import com.beykus.beygram.kmp.AndroidAccountWorkspace
+import com.beykus.beygram.kmp.AndroidAccountStartupError
 import com.beykus.beygram.kmp.ui.AppearanceStore
-import java.io.File
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import androidx.compose.runtime.*
+import kotlinx.coroutines.CancellationException
 
 class MainActivity : ComponentActivity() {
     private var systemBarAppearance: Pair<Boolean, Int>? = null
+    private var accountSession: AndroidAccountSession? = null
+    private var accountActivityLease: AndroidActivityLease? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val appContext = applicationContext
-        val client = synchronized(MainActivity::class.java) {
-            gateway ?: TdGateway(File(appContext.noBackupFilesDir, "tdlib-kmp").absolutePath).also { created ->
-                gateway = created
-                val scope = appScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { appScope = it }
-                scope.launch { runCatching { restoreOwnedDocuments(appContext, created) } }
-            }
-        }
+        val session = runCatching { AndroidAccountSession.forProcess(appContext) }.getOrNull()
+        accountSession = session
+        accountActivityLease = session?.attachActivity()
         val preferences = getSharedPreferences("beygram_kmp_appearance", MODE_PRIVATE)
         val appearance = object : AppearanceStore {
             override fun read(): String? = preferences.getString("workspace", null)
@@ -40,28 +37,38 @@ class MainActivity : ComponentActivity() {
             systemBarAppearance = light to surface
             setLightSystemBars(light, surface)
         }
-        setContent { App(client, rememberDocuments(appContext), appearance, systemBars) }
+        val initialLight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES
+        setContent {
+            var lightChrome by remember { mutableStateOf(initialLight) }
+            // If registry/transport startup is uncertain, fail closed. Never fall
+            // back to a second, legacy client or change its native database.
+            if (session == null) {
+                AndroidAccountStartupError(lightChrome)
+            } else AndroidAccountWorkspace(session,lightChrome) { gateway, accountHome, prefs, persistPrefs ->
+                LaunchedEffect(gateway,accountHome) {
+                    try { restoreOwnedDocuments(appContext,gateway,accountHome) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* existing staged files remain intact */ }
+                }
+                App(
+                    gateway = gateway,
+                    documentChooser = rememberDocuments(appContext,accountHome),
+                    appearanceStore = appearance,
+                    onLightChrome = { light,surface -> lightChrome = light; systemBars(light,surface) },
+                    persistedNotificationPreferences = prefs,
+                    onPersistNotificationPreferences = persistPrefs,
+                )
+            }
+        }
     }
+
     override fun onDestroy() {
         super.onDestroy()
-        if (!isFinishing || isChangingConfigurations) return
-        val (client, scope) = synchronized(MainActivity::class.java) {
-            val current = gateway
-            gateway = null
-            val currentScope = appScope
-            appScope = null
-            current to currentScope
-        }
-        if (client != null) {
-            val ownerScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            ownerScope.launch {
-                runCatching { withTimeout(15_000) { client.shutdown() } }
-                runCatching { client.close() }
-                ownerScope.cancel()
-            }
-        } else {
-            scope?.cancel()
-        }
+        // Process-owned coordinator serializes the last finishing host's raw
+        // native release; configuration changes deliberately retain the client.
+        accountActivityLease?.let { lease -> accountSession?.detachActivity(lease,isFinishing && !isChangingConfigurations) }
+        accountActivityLease = null
+        accountSession = null
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -90,8 +97,4 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    companion object {
-        private var gateway: TdGateway? = null
-        private var appScope: CoroutineScope? = null
-    }
 }
