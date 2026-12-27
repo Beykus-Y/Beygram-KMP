@@ -92,6 +92,9 @@ jobs:
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TelegramMusicTdDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentDraftTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
@@ -233,6 +236,9 @@ jobs:
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.CompactChatListUiTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentReviewDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.EmbeddedTrackArtworkDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TelegramMusicTdDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.AttachmentDraftTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml

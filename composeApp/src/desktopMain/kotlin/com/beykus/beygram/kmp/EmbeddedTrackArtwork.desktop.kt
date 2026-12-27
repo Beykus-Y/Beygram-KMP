@@ -19,14 +19,40 @@ import org.jetbrains.skia.Image
 
 internal actual fun telegramEmbeddedArtworkSource(
     root: String, preparedRef: String, byteLimit: Int, allowed: () -> Boolean,
-): LocalTrackArtworkSource? = desktopFileArtworkSource(root, preparedRef, byteLimit.toLong(), allowed)
+): LocalTrackArtworkSource? = desktopFileArtworkSource(root, preparedRef, byteLimit.toLong(), allowed = allowed)
 
-/** Only the actual system picker may opt a local file into this path. */
-internal fun desktopPickedArtworkSource(file: File): LocalTrackArtworkSource =
-    desktopFileArtworkSource(null, file.absolutePath, Long.MAX_VALUE) { true }
+private fun sameArtworkFile(before: BasicFileAttributes, after: BasicFileAttributes): Boolean =
+    before.isRegularFile && after.isRegularFile && before.size() == after.size() &&
+        before.lastModifiedTime() == after.lastModifiedTime() && before.fileKey() == after.fileKey()
+
+/** Only the actual system picker may opt a local file into this path.
+ * The selected ordinary file can legitimately have a Windows short-name or
+ * parent alias. Resolve it once here, using that same canonical name for
+ * playback and artwork, never allowing a symlink leaf. A lookup failure keeps
+ * the existing playback behavior with no artwork capability.
+ */
+internal fun desktopPickedMusicMedia(file: File): MusicMedia.Local {
+    val selected = file.absoluteFile
+    val fallback = MusicMedia.Local(selected.path)
+    return try {
+        val raw = selected.toPath().toAbsolutePath()
+        val before = Files.readAttributes(raw, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        if (!before.isRegularFile || before.size() <= 0L) return fallback
+        val target = raw.toRealPath()
+        val canonical = Files.readAttributes(target, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        val after = Files.readAttributes(raw, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        if (!sameArtworkFile(before, canonical) || !sameArtworkFile(before, after) ||
+            raw.toRealPath() != target || !Files.isSameFile(raw, target)) return fallback
+        MusicMedia.Local(target.toString(), desktopFileArtworkSource(
+            root = null, path = target.toString(), byteLimit = before.size(), selectedAttributes = canonical,
+            allowed = { true },
+        ))
+    } catch (_: Exception) { fallback }
+}
 
 private fun desktopFileArtworkSource(
-    root: String?, path: String, byteLimit: Long, allowed: () -> Boolean,
+    root: String?, path: String, byteLimit: Long, selectedAttributes: BasicFileAttributes? = null,
+    allowed: () -> Boolean,
 ): LocalTrackArtworkSource = LocalTrackArtworkSource {
     try {
         val ctx = currentCoroutineContext()
@@ -43,12 +69,11 @@ private fun desktopFileArtworkSource(
                 require(it.isRegularFile && it.size() in 1..byteLimit)
             }
         }
-        fun same(before: BasicFileAttributes, after: BasicFileAttributes): Boolean =
-            before.size() == after.size() && before.lastModifiedTime() == after.lastModifiedTime() &&
-                before.fileKey() == after.fileKey()
         val before = checked()
+        if (selectedAttributes != null && !sameArtworkFile(selectedAttributes, before))
+            return@LocalTrackArtworkSource null
         val picture = FileChannel.open(target, READ, NOFOLLOW_LINKS).use { channel ->
-            require(same(before, checked()) && channel.size() == before.size())
+            require(sameArtworkFile(before, checked()) && channel.size() == before.size())
             val extracted = readEmbeddedId3Picture(before.size()) { offset, dest ->
                 if (!current() || offset < 0 || dest.size.toLong() > before.size() - offset) false
                 else {
@@ -64,7 +89,7 @@ private fun desktopFileArtworkSource(
                     ok && current()
                 }
             }
-            require(channel.size() == before.size() && same(before, checked()))
+            require(channel.size() == before.size() && sameArtworkFile(before, checked()))
             extracted
         } ?: return@LocalTrackArtworkSource null
         if (!current()) return@LocalTrackArtworkSource null
@@ -84,10 +109,10 @@ private fun desktopFileArtworkSource(
                 width to height
             } finally { reader.dispose() }
         }
-        if (!current() || !same(before, checked())) return@LocalTrackArtworkSource null
+        if (!current() || !sameArtworkFile(before, checked())) return@LocalTrackArtworkSource null
         Image.makeFromEncoded(picture.bytes).use { decoded ->
             if (decoded.width != dimensions.first || decoded.height != dimensions.second || !current() ||
-                !same(before, checked())) null
+                !sameArtworkFile(before, checked())) null
             else decoded.toComposeImageBitmap().takeIf { current() }
         }
     } catch (e: CancellationException) {

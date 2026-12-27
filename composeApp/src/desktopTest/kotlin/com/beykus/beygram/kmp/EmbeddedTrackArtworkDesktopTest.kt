@@ -50,22 +50,54 @@ class EmbeddedTrackArtworkDesktopTest {
         val unrelated = Files.createTempFile("other-account",".mp3")
         try {
             val file = Files.write(root.resolve("fixture.mp3"),embeddedId3Fixture(syntheticArtworkPng()))
+            // The production TDLib path capability receives checkedTelegramMusicPath's
+            // canonical ref, not an arbitrary temporary path (Windows can use 8.3 aliases).
+            val prepared = assertNotNull(checkedTelegramMusicPath(root.toString(),file.toString(),Files.size(file).toInt()))
+            assertTrue(Files.isSameFile(file,java.nio.file.Paths.get(prepared)))
             var allowed = false
-            val capability = assertNotNull(telegramEmbeddedArtworkSource(root.toString(),file.toString(),Files.size(file).toInt()) { allowed })
+            val capability = assertNotNull(telegramEmbeddedArtworkSource(root.toString(),prepared,Files.size(file).toInt()) { allowed })
             assertNull(capability.load())
             allowed = true
-            val image = assertNotNull(capability.load())
+            val image = assertNotNull(capability.load(),"Canonical prepared file must decode")
             assertEquals(32,image.width); assertEquals(24,image.height); assertSyntheticCover(image)
-            assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),file.toString(),1) { true }).load())
+            assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),prepared,1) { true }).load())
+            if (file.toAbsolutePath().normalize() != file.toRealPath()) {
+                // Raw equivalent aliases are deliberately not accepted as a prepared ref.
+                assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),file.toString(),100_000) { true }).load())
+            }
             Files.write(unrelated,Files.readAllBytes(file))
-            assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),unrelated.toString(),100_000) { true }).load())
+            assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),unrelated.toRealPath().toString(),100_000) { true }).load())
             val large = Files.write(root.resolve("large.mp3"),
                 embeddedId3Fixture(syntheticArtworkPng(width=2049,height=1)))
-            assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),large.toString(),100_000) { true }).load())
+            val largePrepared = assertNotNull(checkedTelegramMusicPath(root.toString(),large.toString(),100_000))
+            assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),largePrepared,100_000) { true }).load())
             val alias = root.resolve("alias.mp3")
-            if (runCatching { Files.createSymbolicLink(alias,unrelated) }.isSuccess)
+            if (runCatching { Files.createSymbolicLink(alias,unrelated.toRealPath()) }.isSuccess) {
                 assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),alias.toString(),100_000) { true }).load())
-            assertSyntheticCover(assertNotNull(desktopPickedArtworkSource(file.toFile()).load()))
+                assertNull(desktopPickedMusicMedia(alias.toFile()).artworkSource)
+            }
+            val insideAlias = root.resolve("same-account-link.mp3")
+            if (runCatching { Files.createSymbolicLink(insideAlias,file.toRealPath()) }.isSuccess) {
+                assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),insideAlias.toString(),100_000) { true }).load())
+                assertNull(desktopPickedMusicMedia(insideAlias.toFile()).artworkSource)
+            }
+            val child = Files.createDirectory(root.resolve("ordinary"))
+            val childFile = Files.write(child.resolve("song.mp3"),Files.readAllBytes(file))
+            val parentAlias = root.resolve("ordinary-alias")
+            if (runCatching { Files.createSymbolicLink(parentAlias,child.toRealPath()) }.isSuccess) {
+                val aliasFile = parentAlias.resolve("song.mp3")
+                assertNull(assertNotNull(telegramEmbeddedArtworkSource(root.toString(),aliasFile.toString(),100_000) { true }).load())
+                val pickedAlias = desktopPickedMusicMedia(aliasFile.toFile())
+                assertEquals(childFile.toRealPath().toString(),pickedAlias.ref)
+                assertSyntheticCover(assertNotNull(assertNotNull(pickedAlias.artworkSource).load()))
+                Files.delete(parentAlias)
+            }
+            val picked = desktopPickedMusicMedia(file.toFile())
+            assertEquals(file.toRealPath().toString(),picked.ref)
+            val pickedArtwork = assertNotNull(picked.artworkSource,"An explicit ordinary-file pick opts into artwork")
+            assertSyntheticCover(assertNotNull(pickedArtwork.load()))
+            Files.write(file,Files.readAllBytes(file) + byteArrayOf(1))
+            assertNull(pickedArtwork.load(),"A changed selected file cannot reuse its artwork capability")
         } finally { root.toFile().deleteRecursively(); Files.deleteIfExists(unrelated) }
     }
 
@@ -78,8 +110,11 @@ class EmbeddedTrackArtworkDesktopTest {
             lateinit var session: MusicSession
             var prepares = 0
             val track = TelegramMusicTrack(TelegramMusicOrigin(99,42,8),27,"Synthetic music","Fixture",4000L,
-                { authority }, { prepares++; MusicMedia.Local(file.toString(),
-                    telegramEmbeddedArtworkSource(root.toString(),file.toString(),100_000) { authority }) })
+                { authority }, {
+                    prepares++
+                    val prepared = checkNotNull(checkedTelegramMusicPath(root.toString(),file.toString(),100_000))
+                    MusicMedia.Local(prepared,telegramEmbeddedArtworkSource(root.toString(),prepared,100_000) { authority })
+                })
             setContent {
                 val scope = rememberCoroutineScope()
                 session = remember { MusicSession(deck,scope) }
@@ -115,7 +150,7 @@ class EmbeddedTrackArtworkDesktopTest {
         val root = Files.createTempDirectory("late-artwork")
         try {
             val path = Files.write(root.resolve("cover.mp3"),embeddedId3Fixture(syntheticArtworkPng()))
-            val bitmap = assertNotNull(desktopPickedArtworkSource(path.toFile()).load())
+            val bitmap = assertNotNull(assertNotNull(desktopPickedMusicMedia(path.toFile()).artworkSource).load())
             val deck = ArtworkFixtureDeck()
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
