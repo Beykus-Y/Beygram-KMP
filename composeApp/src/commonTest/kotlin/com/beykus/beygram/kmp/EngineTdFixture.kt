@@ -161,6 +161,7 @@ internal class EngineTdFixture(
     @Volatile var deferNextDraftSend = false
     @Volatile var pendingDraftSend: Pending? = null
     @Volatile var nextDraftSendResponse: JsonObject? = null
+    @Volatile var nextAttachmentSendResponse: JsonObject? = null
     val chatProtected = mutableSetOf<Long>()
     val chatSecret = mutableSetOf<Long>()
     val chatAutoDelete = mutableMapOf<Long, Int>()
@@ -827,7 +828,11 @@ internal class EngineTdFixture(
             }
             "sendMessage" -> {
                 val kind = (json["input_message_content"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
-                if (kind == "inputMessageDocument") answer(error(400, "Fixture rejects document submission"))
+                val attachmentResponse = nextAttachmentSendResponse.takeIf { kind == "inputMessageDocument" || kind == "inputMessagePhoto" }
+                if (attachmentResponse != null) {
+                    nextAttachmentSendResponse = null
+                    answer(attachmentResponse)
+                } else if (kind == "inputMessageDocument") answer(error(400, "Fixture rejects document submission"))
                 else if (kind != "inputMessageText") answer(ok()) // Preserve the fixture's prior non-text fallback.
                 else if (deferNextDraftSend) {
                     deferNextDraftSend = false

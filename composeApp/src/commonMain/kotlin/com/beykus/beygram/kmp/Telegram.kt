@@ -73,6 +73,16 @@ interface Telegram : AutoCloseable {
     suspend fun send(chat: Long, text: String)
     /** Sends a user-selected document only after a distinct explicit send action. */
     suspend fun sendDocument(chat: Long, document: LocalDocument): Unit = throw UnsupportedOperationException("Documents unavailable")
+    /** Native photo support is opt-in. Non-native fixtures retain document semantics. */
+    val supportsPhotoAttachments: Boolean get() = false
+    suspend fun sendAttachment(
+        chat: Long, document: LocalDocument, asPhoto: Boolean, expectedAuthEpoch: Long?,
+        caption: String = "", replyTo: Long? = null, canDispatch: () -> Boolean,
+    ) {
+        if (asPhoto || caption.isNotEmpty() || replyTo != null) throw DocumentNotQueuedException()
+        sendDocument(chat, document, expectedAuthEpoch, canDispatch)
+    }
+
     /** Explicit attachment owner captured when the chat draft was created. Legacy gateways retain their contract. */
     suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) {
         if (expectedAuthEpoch != null && authEpoch?.value != expectedAuthEpoch) throw DocumentNotQueuedException()

@@ -6,6 +6,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.asImageBitmap
+import com.beykus.beygram.kmp.LocalPhoto
+import com.beykus.beygram.kmp.validAttachmentPhoto
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.beykus.beygram.kmp.DocumentChooser
@@ -36,7 +41,12 @@ internal fun rememberDocuments(context: Context, accountHome: File = context.noB
         choice.current = null
         request?.complete(uris)
     }
-    return remember(launcher, appContext,accountHome) {
+    val visual = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PENDING_DOCUMENTS)) { uris ->
+        val request = choice.current
+        choice.current = null
+        request?.complete(uris)
+    }
+    return remember(launcher, visual, appContext,accountHome) {
         object : DocumentChooser {
             override suspend fun choose(): LocalDocument? = chooseMany().let { selected ->
                 if (selected.size > 1) {
@@ -46,11 +56,18 @@ internal fun rememberDocuments(context: Context, accountHome: File = context.noB
                 selected.singleOrNull()
             }
 
-            override suspend fun chooseMany(): List<LocalDocument> {
+            override val supportsPhotos = true
+            override suspend fun chooseMany(): List<LocalDocument> = choose(photos = false)
+            override suspend fun choosePhotos(): List<LocalDocument> = choose(photos = true)
+
+            private suspend fun choose(photos: Boolean): List<LocalDocument> {
                 check(choice.current == null) { "Выбор документа уже открыт" }
                 val request = CompletableDeferred<List<Uri>>()
                 choice.current = request
-                try { launcher.launch(arrayOf("*/*")) }
+                try {
+                    if (photos) visual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    else launcher.launch(arrayOf("*/*"))
+                }
                 catch (e: Exception) { choice.current = null; throw e }
                 // A cancelled owner leaves this request reserved until Android delivers its
                 // result; it can never be mistaken for the next chat's chooser result.
@@ -63,7 +80,7 @@ internal fun rememberDocuments(context: Context, accountHome: File = context.noB
                     // cancellation at the IO→UI dispatcher boundary.
                     for (uri in uris) {
                         currentCoroutineContext().ensureActive()
-                        stageDocument(appContext, accountHome, uri) { staged += it }
+                        stageDocument(appContext, accountHome, uri, photos) { staged += it }
                     }
                     currentCoroutineContext().ensureActive()
                     return staged.toList()
@@ -106,7 +123,7 @@ private fun unaliasedTree(root: File): Boolean {
 
 /** Grant is from the user's pick only. Copy into our private, bounded cache for TDLib's asynchronous read. */
 private suspend fun stageDocument(
-    context: Context, accountHome: File, uri: Uri, staged: (LocalDocument) -> Unit,
+    context: Context, accountHome: File, uri: Uri, photos: Boolean, staged: (LocalDocument) -> Unit,
 ): LocalDocument = withContext(Dispatchers.IO) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
     copyMutex.withLock {
@@ -145,7 +162,8 @@ private suspend fun stageDocument(
                 }
             }
             if (total == 0L) throw DocumentSelectionException(DocumentError.Empty)
-            ownedDocument(folder,target).also(staged)
+            val photo = if (photos) validatedAndroidPhoto(target) ?: throw DocumentSelectionException(DocumentError.UnsupportedPhoto) else null
+            ownedDocument(folder,target, photo).also(staged)
         } catch (e: Exception) {
             folder.deleteRecursively()
             throw e
@@ -153,7 +171,7 @@ private suspend fun stageDocument(
     }
 }
 
-private fun ownedDocument(folder: File, content: File): LocalDocument {
+private fun ownedDocument(folder: File, content: File, photo: LocalPhoto? = null): LocalDocument {
     val attempted = File(folder,"attempted")
     val receipt = File(folder,"receipt")
     return LocalDocument(content.absolutePath, content.name,
@@ -165,6 +183,8 @@ private fun ownedDocument(folder: File, content: File): LocalDocument {
         },
         rejected = { attempted.delete() },
         discardCopy = { folder.deleteRecursively() },
+        sizeBytes = content.length(),
+        photo = photo,
     )
 }
 
@@ -198,3 +218,19 @@ internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway,
     }
     for ((owner,chat,message,document) in pending) gateway.restoreDocument(owner,chat,message,document)
 }
+
+/** Private account-owned staged copy; decoder reports true format/dimensions. */
+private fun validatedAndroidPhoto(file: File): LocalPhoto? = runCatching {
+    val size = file.length()
+    val modified = file.lastModified()
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    require(bounds.outMimeType in setOf("image/jpeg", "image/png"))
+    require(validAttachmentPhoto(bounds.outWidth, bounds.outHeight, size))
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 320) sample *= 2
+    val thumb = checkNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }))
+    LocalPhoto(bounds.outWidth, bounds.outHeight, thumb.asImageBitmap(), stillValid = {
+        withContext(Dispatchers.IO) { file.isFile && file.length() == size && file.lastModified() == modified }
+    })
+}.getOrNull()

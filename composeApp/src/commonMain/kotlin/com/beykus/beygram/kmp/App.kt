@@ -532,21 +532,6 @@ private fun TelegramSurface(
                 ?: activeFolderChats.firstOrNull { it.id == ui.id }?.let { ChatRow(it.id, it.title, it.avatar) }
                 ?: ChatRow(ui.id, ui.title)
 
-        LaunchedEffect(drawerNavigation?.savedRequests) {
-            if ((drawerNavigation?.savedRequests ?: 0) > 0) {
-                val saved = displayChats.firstOrNull {
-                    it.kind == UiChatKind.Saved ||
-                        it.title.contains("Saved", ignoreCase = true) ||
-                        it.title.contains("Сохран", ignoreCase = true) ||
-                        it.title.contains("Избран", ignoreCase = true)
-                }
-                if (saved != null) {
-                    contactsOpen = false
-                    searchOpen = false
-                    selected = chatRowFor(saved)
-                }
-            }
-        }
         LaunchedEffect(drawerNavigation?.contactsRequests) {
             if ((drawerNavigation?.contactsRequests ?: 0) > 0) {
                 searchOpen = false
@@ -569,8 +554,62 @@ private fun TelegramSurface(
                 (chatSearchGateway.chatSearchIdentityVerified.value &&
                     chatSearchGateway.chatSearchOwnerRevision.value == searchOwnerRevision)
 
-            fun toggleArchive() {
-                if (!archiveOpen && !archiveOwnerCurrent()) return
+            val attachment = if (chat != null && documentChooser != null) {
+                val attachmentEpoch = gateway.authEpoch?.collectAsState()?.value
+                val attachmentNotifications = gateway as? NotificationsController
+                val attachmentOwner = attachmentNotifications?.notificationOwner?.collectAsState()?.value
+                val currentLogin by rememberUpdatedState(login)
+                val attachmentCurrent: () -> Boolean = {
+                    selected?.id == chat.id && gateway.authEpoch?.value == attachmentEpoch &&
+                        (attachmentNotifications?.let { it.notificationOwner == null || attachmentOwner != null && it.notificationOwnerCurrent(attachmentOwner) } != false) &&
+                        ((gateway.login as? kotlinx.coroutines.flow.StateFlow<LoginStep>)?.value ?: currentLogin) == LoginStep.Ready &&
+                        (gateway as? NotificationsController)?.notificationIdentityVerified?.value != false
+                }
+                // Owner authority and temporary historical navigation are different:
+                // a late selection from the same owner remains a reviewable draft.
+                val attachmentCanAct: () -> Boolean = {
+                    liveComposerAction() && editTarget == null
+                }
+                key(gateway, chat.id, attachmentEpoch, attachmentOwner) {
+                rememberAttachmentActions(
+                    chat.id, documentChooser, supportsPhotos = documentChooser.supportsPhotos && gateway.supportsPhotoAttachments,
+                    isCurrent = attachmentCurrent,
+                    enabled = attachmentCurrent() && attachmentCanAct(), canAct = { attachmentCurrent() && attachmentCanAct() },
+                ) { row, caption, reply, mayDispatch ->
+                    if (!attachmentCurrent() || !attachmentCanAct() || !mayDispatch()) throw DocumentNotQueuedException()
+                    // TdGateway rechecks this live guard after its suspending reservation
+                    // and immediately before native dispatch, without weakening owner checks.
+                    gateway.sendAttachment(chat.id, row.document, row.asPhoto, attachmentEpoch, caption, reply) {
+                        attachmentCurrent() && attachmentCanAct() && mayDispatch()
+                    }
+                    if (attachmentCurrent()) reload++
+                }
+                }
+            } else null
+
+            fun leaveAttachmentReview(action: () -> Unit) {
+                val review = attachment
+                if (review == null) action() else review.requestLeave(action)
+            }
+
+            LaunchedEffect(drawerNavigation?.savedRequests) {
+                if ((drawerNavigation?.savedRequests ?: 0) > 0) {
+                    val saved = displayChats.firstOrNull {
+                        it.kind == UiChatKind.Saved ||
+                            it.title.contains("Saved", ignoreCase = true) ||
+                            it.title.contains("Сохран", ignoreCase = true) ||
+                            it.title.contains("Избран", ignoreCase = true)
+                    }
+                    if (saved != null) {
+                        contactsOpen = false
+                        searchOpen = false
+                        leaveAttachmentReview { selected = chatRowFor(saved) }
+                    }
+                }
+            }
+    
+            fun toggleArchive() = leaveAttachmentReview {
+                if (!archiveOpen && !archiveOwnerCurrent()) return@leaveAttachmentReview
                 archiveOpen = !archiveOpen
                 // The underlying Main/folder selection and its pagination remain intact.
                 selected = null
@@ -580,7 +619,7 @@ private fun TelegramSurface(
                 profileChatId = null
             }
 
-            fun closeSelectedChat() {
+            fun closeSelectedChat() = leaveAttachmentReview {
                 error = ""
                 selected = null
                 messages = emptyList()
@@ -594,38 +633,13 @@ private fun TelegramSurface(
                 when {
                     openProfileId != null -> profileChatId = null
                     historyRoute.anchorId != null -> returnToLatest()
+                    attachment?.handleBack() == true -> Unit
                     chat != null -> closeSelectedChat()
                     contactsOpen -> contactsOpen = false
                     searchOpen -> searchOpen = false
                     archiveOpen -> toggleArchive()
                 }
             }
-            val chooseAttachment = if (chat != null && documentChooser != null) {
-                val attachmentEpoch = remember(gateway, chat.id) { gateway.authEpoch?.value }
-                val currentLogin by rememberUpdatedState(login)
-                val attachmentCurrent: () -> Boolean = {
-                    selected?.id == chat.id && gateway.authEpoch?.value == attachmentEpoch &&
-                        ((gateway.login as? kotlinx.coroutines.flow.StateFlow<LoginStep>)?.value ?: currentLogin) == LoginStep.Ready &&
-                        (gateway as? NotificationsController)?.notificationIdentityVerified?.value != false
-                }
-                // Owner authority and temporary historical navigation are different:
-                // a late selection from the same owner remains a reviewable draft.
-                val attachmentCanAct: () -> Boolean = {
-                    liveComposerAction()
-                }
-                rememberAttachmentActions(
-                    chat.id, documentChooser, isCurrent = attachmentCurrent,
-                    enabled = attachmentCanAct(), canAct = attachmentCanAct,
-                ) { document ->
-                    if (!attachmentCurrent() || !attachmentCanAct()) throw DocumentNotQueuedException()
-                    // TdGateway rechecks this live guard after its suspending reservation
-                    // and immediately before native dispatch, without weakening owner checks.
-                    gateway.sendDocument(chat.id, document, attachmentEpoch) {
-                        attachmentCurrent() && attachmentCanAct()
-                    }
-                    if (attachmentCurrent()) reload++
-                }
-            } else null
 
             val searchGateway = gateway as? GlobalSearchGateway
             val voiceGateway = gateway as? VoiceRecorderGateway
@@ -636,10 +650,10 @@ private fun TelegramSurface(
                 onSent = { reload++ },
             )
             val compactVoiceBusy by rememberUpdatedState(voiceBinding?.state?.let { it.active || it.sending } == true)
-            LaunchedEffect(compactLayout, compactVoiceBusy, profileChatId) {
+            LaunchedEffect(compactLayout, compactVoiceBusy, attachment?.hasWork() == true, profileChatId) {
                 // A shrinking window must not conceal an active recorder under
                 // the profile that was previously a wide side inspector.
-                if (compactLayout && compactVoiceBusy && profileChatId != null) profileChatId = null
+                if (compactLayout && (compactVoiceBusy || attachment?.hasWork() == true) && profileChatId != null) profileChatId = null
             }
 
             suspend fun refreshMessageReactions(chatId: Long, messageId: Long) {
@@ -714,10 +728,11 @@ private fun TelegramSurface(
                     if (item != null) {
                         val moveToArchive = !item.isArchived()
                         val viewWasArchive = archiveOpen
-                        val canMove = ui.id !in archivePending && ui.id !in nativeArchivePending
+                        val canMove = ui.id !in archivePending && ui.id !in nativeArchivePending &&
+                            (ui.id != selected?.id || attachment?.hasWork() != true)
                         val move: () -> Unit = {
                                 if (archiveOwnerCurrent() && archiveOpen == viewWasArchive && ui.id !in archivePending &&
-                                    ui.id !in archiveGateway.archivePendingMoves.value) {
+                                    ui.id !in archiveGateway.archivePendingMoves.value && (ui.id != selected?.id || attachment?.hasWork() != true)) {
                                     archivePending += ui.id
                                     scope.launch {
                                         try {
@@ -728,8 +743,7 @@ private fun TelegramSurface(
                                                 error = "Не удалось изменить архив чата"
                                             }
                                             if (archiveOwnerCurrent() && moved?.isSuccess == true && selected?.id == ui.id) {
-                                                selected = null
-                                                messages = emptyList()
+                                                leaveAttachmentReview { selected = null; messages = emptyList() }
                                             }
                                         } finally { archivePending -= ui.id }
                                     }
@@ -820,7 +834,7 @@ private fun TelegramSurface(
                                 if (picked.id != selected?.id) {
                                     error = ""
                                     messages = emptyList()
-                                    selected = picked
+                                    leaveAttachmentReview { selected = picked }
                                 }
                             },
                             onClose = { contactsOpen = false },
@@ -850,19 +864,16 @@ private fun TelegramSurface(
                             recentChats = recent,
                             labels = com.beykus.beygram.kmp.ui.search.UiGlobalSearchLabels.Russian,
                             onOpenChat = { item ->
-                                selected = ChatRow(item.id, item.title, item.avatar)
-                                searchOpen = false
+                                leaveAttachmentReview { selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
                             },
                             onOpenPublicChat = { item ->
-                                selected = ChatRow(item.id, item.title, item.avatar)
-                                searchOpen = false
+                                leaveAttachmentReview { selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
                             },
                             onOpenMessage = { chatId, _ ->
                                 val match = rows.firstOrNull { it.id == chatId }
                                     ?: activeFolderChats.firstOrNull { it.id == chatId }?.let { ChatRow(it.id, it.title, it.avatar) }
                                     ?: ChatRow(chatId, "Чат #$chatId")
-                                selected = match
-                                searchOpen = false
+                                leaveAttachmentReview { selected = match; searchOpen = false }
                             },
                             onClose = { searchOpen = false },
                         )
@@ -871,14 +882,16 @@ private fun TelegramSurface(
                 },
                 onOpenProfile = if (tdGateway != null && (!compactLayout || (chat != null && canSearchCompactChat(chat.id)))) ({ id ->
                     if (!compactLayout || canSearchCompactChat(id)) {
-                        // Profile and the side player panel are mutually exclusive: a single click works.
-                        onOpenProfile()
-                        profileRouteToken = Any()
-                        profileRouteOwnerRevision = chatSearchGateway?.chatSearchOwnerRevision?.value ?: -1L
-                        profileRouteAuthEpoch = gateway.authEpoch?.value
-                        profileChatId = id
-                        // Close the action gate before clearing the covered editor focus.
-                        if (compactLayout) workspaceFocus.clearFocus(force = true)
+                        val showProfile = {
+                            // Profile and the side player panel are mutually exclusive: a single click works.
+                            onOpenProfile()
+                            profileRouteToken = Any()
+                            profileRouteOwnerRevision = chatSearchGateway?.chatSearchOwnerRevision?.value ?: -1L
+                            profileRouteAuthEpoch = gateway.authEpoch?.value
+                            profileChatId = id
+                            if (compactLayout) workspaceFocus.clearFocus(force = true)
+                        }
+                        if (compactLayout) leaveAttachmentReview(showProfile) else showProfile()
                     }
                 }) else null,
                 messageBubbleDecorator = workspaceMessageDecorator(
@@ -912,6 +925,16 @@ private fun TelegramSurface(
                             editTarget = null
                         },
                     )
+                },
+                attachmentReviewSlot = attachment?.review,
+                attachmentComposer = attachment?.let { binding ->
+                    val reply = replyTarget?.first
+                    UiAttachmentComposerBinding(binding.active && editTarget == null, binding.canSend) { caption, currentCaption, consumed ->
+                        val snapshotCurrent = { currentComposerWindow() && replyTarget?.first == reply && editTarget == null && currentCaption() }
+                        binding.submit(caption, reply, snapshotCurrent, consumed) {
+                            if (currentComposerWindow() && replyTarget?.first == reply) replyTarget = null
+                        }
+                    }
                 },
                 voiceRecorderSlot = if (voiceBinding != null) {
                     {
@@ -990,7 +1013,7 @@ private fun TelegramSurface(
                                 val target = rows.firstOrNull { it.id == id }
                                     ?: activeFolderChats.firstOrNull { it.id == id }?.let { ChatRow(it.id, it.title, it.avatar) }
                                 if (target != null && target.id != selected?.id && (!archiveOpen || archiveOwnerCurrent())) {
-                                    error = ""; messages = emptyList(); selected = target
+                                    leaveAttachmentReview { error = ""; messages = emptyList(); selected = target }
                                 }
                             },
                             closeChat = ::closeSelectedChat,
@@ -1013,7 +1036,7 @@ private fun TelegramSurface(
                                 // changedTimelineRows (fixtures and generic Telegram implementations).
                                 if (id == selected?.id) reload++
                             },
-                            attachDocument = chooseAttachment,
+                            attachDocument = attachment?.choose,
                             loadMoreChats = {
                                 if (pagingArchive) {
                                     if (archiveOpen && archiveOwnerCurrent()) scope.launch {

@@ -109,12 +109,22 @@ class DesktopAppTest {
         onNodeWithText("Inbox fixture").performClick()
         onNodeWithContentDescription("Прикрепить файл").performClick()
         onNodeWithText("report.pdf").assertIsDisplayed()
+        val review = onNodeWithTag("attachmentReview").fetchSemanticsNode().boundsInRoot
+        val timeline = onNodeWithTag("chatTimeline").fetchSemanticsNode().boundsInRoot
+        val composer = onNodeWithTag("composerField").fetchSemanticsNode().boundsInRoot
+        assertTrue(review.top >= timeline.bottom - 1f && review.bottom <= composer.top + 1f)
+        assertTrue(review.left >= timeline.left && review.right <= timeline.right)
+        // The chat back/switch must not silently discard the staged file.
+        onNodeWithText("Saved Messages fixture").performClick()
+        onNodeWithText("Удалить вложения?").assertIsDisplayed()
+        onNodeWithText("Оставить").performClick()
+        onNodeWithText("report.pdf").assertIsDisplayed()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
-        onNodeWithText("Убрать файл").performClick()
-        onNodeWithText("Отправить файл").assertDoesNotExist()
+        onNodeWithTag("attachmentRemove-0").performClick()
+        onNodeWithTag("attachmentSendBatch").assertDoesNotExist()
         runOnIdle { assertEquals(emptyList(),gateway.documents) }
         onNodeWithContentDescription("Прикрепить файл").performClick()
-        onNodeWithText("Отправить файл").performClick()
+        onNodeWithTag("attachmentSendBatch").performClick()
         runOnIdle { assertEquals(listOf(22L to "report.pdf"),gateway.documents) }
         onNodeWithText("report.pdf").assertIsDisplayed()
     }
@@ -147,7 +157,7 @@ class DesktopAppTest {
                 onNodeWithTag("attachmentRemove-0").performClick()
                 runOnIdle { assertEquals(emptyList(),gateway.documents) }
                 onNodeWithContentDescription("Прикрепить файл").performClick()
-                onNodeWithText("Отправить файлы (2)").performClick()
+                onNodeWithTag("attachmentSendBatch").performClick()
                 runOnIdle {
                     assertEquals(listOf(22L to "two.txt",22L to "one.txt"),gateway.documents)
                     files.forEach { assertTrue(it.exists()) }
@@ -216,8 +226,8 @@ class DesktopAppTest {
                 override suspend fun chooseMany(): List<LocalDocument> = listOf(a,b)
             }
             fun assertOrder() {
-                val second = onNodeWithText("second.txt").fetchSemanticsNode().boundsInRoot.top
-                val first = onNodeWithText("first.txt").fetchSemanticsNode().boundsInRoot.top
+                val second = onNodeWithText("second.txt").fetchSemanticsNode().boundsInRoot.left
+                val first = onNodeWithText("first.txt").fetchSemanticsNode().boundsInRoot.left
                 assertTrue(second < first, "Review order must remain second, first")
             }
             setContent { App(gateway,picker,enableNotifications = false) }

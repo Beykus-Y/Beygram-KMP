@@ -79,6 +79,35 @@ class TdTextDraftTest {
         } finally { controller.reset() }
     }
 
+    @Test fun acceptedExternalCaptionUsesAuthoritativeClearAndPreservesNewerDraft() = runTest {
+        val controller = TextDraftController(backgroundScope)
+        var remote = RemoteTextDraft.Plain("caption", 100)
+        val writes = mutableListOf<String>()
+        val access = DraftAccess(DraftOwner(99, 1), 1, { true },
+            commit = { mutation -> mutation(); true },
+            nowSeconds = { 123 },
+            fetch = { _, guard -> check(guard()); remote },
+            push = { _, value, guard, onDispatch -> check(guard()); onDispatch(); writes += value.text; remote = value; true },
+            send = { _,_,_,_ -> fail("External accepted caption must not send separate text") })
+        try {
+            controller.activate(access)
+            val session = assertNotNull(controller.open(42, access))
+            runCurrent()
+            val caption = session.state.value
+            assertEquals("caption", caption.text)
+            assertFalse(session.consumeAcceptedAttachmentCaption(caption.revision + 1, caption.text))
+            assertTrue(writes.isEmpty())
+            assertTrue(session.consumeAcceptedAttachmentCaption(caption.revision, caption.text))
+            runCurrent()
+            assertEquals("", session.state.value.text)
+            assertEquals(listOf(""), writes)
+            session.edit("newer")
+            runCurrent()
+            assertFalse(session.consumeAcceptedAttachmentCaption(caption.revision, caption.text))
+            assertEquals("newer", session.state.value.text)
+        } finally { controller.reset() }
+    }
+
     @Test fun nativePlainDraftRestoresPerChatIgnoresStaleUpdatesAndClearsOnlyAcceptedSnapshot() = runTest {
         withContext(Dispatchers.Default) { withTimeout(25_000) {
             val native = EngineTdFixture().apply {
