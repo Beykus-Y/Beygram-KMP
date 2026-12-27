@@ -45,6 +45,8 @@ data class TextRow(
     val textStyles: List<TimelineTextSpan> = emptyList(),
     /** The body is redacted; it must not be used as editable native text. */
     val hasConcealedText: Boolean = false,
+    /** Receipt ledger version captured before the native snapshot request. */
+    val previewVersion: Long = 0L,
 )
 
 data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id),

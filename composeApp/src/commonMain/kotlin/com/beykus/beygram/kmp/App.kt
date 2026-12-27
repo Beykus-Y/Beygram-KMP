@@ -542,7 +542,8 @@ private fun TelegramSurface(
         val composerWindowRevision = historyScrollRevision
         fun currentComposerWindow() = chat != null && selected?.id == chat.id && visibleTimeline === timeline && liveComposerAction() && historyScrollRevision == composerWindowRevision
         val shownMessages = if (historyRoute.anchorId != null &&
-            historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else messages
+            historyRoute.invalidOwner(searchIdentityVerified, searchOwnerRevision)) emptyList() else
+            chat?.id?.let { id -> messages.map { it.maskedByPreview(id, previewConcealment) } }.orEmpty()
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
         // A new native list or authorization probe gets a fresh automatic paging guard.
         // Do not share that guard with Archive or across independently mounted gateways.
@@ -967,7 +968,8 @@ private fun TelegramSurface(
                     chat = chat,
                     scope = scope,
                     activeReactions = { id -> reactionsByMessage[id].orEmpty() },
-                    currentRow = { id -> messages.firstOrNull { it.id == id }.takeIf { selected?.id == chat?.id } },
+                    currentRow = { id -> messages.firstOrNull { it.id == id }.takeIf { selected?.id == chat?.id }
+                        ?.let { row -> chat?.id?.let { row.maskedByPreview(it, previewFlow?.value ?: emptyPreviewConcealment) } } },
                     previewVersion = { previewFlow?.value?.version ?: 0L },
                     concealedSince = { id, version -> chat?.id?.let {
                         (previewFlow?.value ?: emptyPreviewConcealment).masks(it, id, version)

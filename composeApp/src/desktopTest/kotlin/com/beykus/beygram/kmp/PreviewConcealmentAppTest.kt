@@ -120,4 +120,54 @@ class PreviewConcealmentAppTest {
             }
         }
     }
+
+    @Test fun cachedTimelineMasksEarlyReceiptWithoutTimelineOrHistoryEvents(): Unit = runDesktopComposeUiTest(390, 844) {
+        val raw = "formerly visible timeline body"
+        val ordinary = "unrelated timeline body"
+        val native = EngineTdFixture(autoReadyOnStart = true).apply {
+            chatIds += 42L
+            chatTitles[42] = "Timeline preview"
+            chatHistories[42] = mutableListOf(tdMessageBase(100, 42, tdTextContent(raw)),
+                tdMessageBase(101, 42, tdTextContent(ordinary)))
+        }
+        val real = TdGateway("fixture-timeline-concealment", native, GhostModeController())
+        // Deliberately drop the ordinary refresh/edit events as can happen
+        // while a UI collector is absent. Only actual native receipt state is live.
+        val gateway = object : Telegram by real, PreviewConcealmentSource by real {
+            override val changedChats = kotlinx.coroutines.flow.emptyFlow<Long>()
+            override val changedTimelineRows = kotlinx.coroutines.flow.emptyFlow<TimelineEdited>()
+        }
+        val mounted = mutableStateOf(true)
+        val appearance = object : AppearanceStore {
+            override fun read() = "1:Dark:Material"
+            override fun write(record: String) {}
+        }
+        fun hasText(value: String) = onAllNodesWithText(value, substring = true, useUnmergedTree = true)
+            .fetchSemanticsNodes().isNotEmpty()
+        try {
+            setContent { if (mounted.value) App(gateway, appearanceStore = appearance, enableNotifications = false) }
+            waitUntil(timeoutMillis = 8_000) {
+                onAllNodesWithTag("chatListRow-42", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("chatListRow-42").performClick()
+            waitUntil(timeoutMillis = 8_000) { hasText(raw) && hasText(ordinary) }
+            val requestsBefore = native.requestsOf("getChatHistory").size
+            native.emitFormattingContent(42, 100, formattingTextContent(raw, listOf(
+                formattingEntity(0, raw.length, "textEntityTypeSpoiler"),
+            )))
+            waitUntil(timeoutMillis = 8_000) { !hasText(raw) && hasText(CONCEALED_MESSAGE_TEXT) }
+            assertTrue(hasText(ordinary))
+            assertTrue(onAllNodesWithContentDescription(raw, substring = true, useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty())
+            assertEquals(requestsBefore, native.requestsOf("getChatHistory").size)
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
+        } finally {
+            try { runOnIdle { mounted.value = false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { real.shutdown() } } }
+                finally { native.finish() }
+            }
+        }
+    }
+
 }

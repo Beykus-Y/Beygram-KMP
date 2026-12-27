@@ -253,9 +253,21 @@ class NativeMessageTextTest {
                 })
                 barrier(native, gateway)
                 val edited = gateway.history(42).single { it.id == 102L }
-                assertEquals("•".repeat("later hidden".length), edited.body)
+                assertEquals(CONCEALED_MESSAGE_TEXT, edited.body)
                 assertNull(edited.originalBody)
                 assertTrue(edited.hasConcealedText)
+
+                // Even a NEW history request made after the conceal receipt
+                // can receive a stale, once-plain native message. It must not
+                // publish or rearchive the old raw bytes.
+                native.chatHistories[42] = native.chatHistories.getValue(42).map {
+                    if (it["id"]?.jsonPrimitive?.long == 102L) tdMessageBase(102, 42, tdTextContent("later hidden")) else it
+                }.toMutableList()
+                val stale = gateway.history(42).single { it.id == 102L }
+                assertEquals(CONCEALED_MESSAGE_TEXT, stale.body)
+                assertNull(stale.originalBody)
+                assertTrue(stale.hasConcealedText)
+                assertEquals(CONCEALED_MESSAGE_TEXT, assertNotNull(gateway.timelineRow(42, 102)).body)
 
                 for (id in listOf(100L, 102L, 103L)) native.removeHistoryMessage(42, id)
                 native.emitDelete(42, listOf(100L, 102L, 103L))

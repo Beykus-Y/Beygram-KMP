@@ -27,3 +27,5 @@ Prepared (CI not yet run on this exact candidate):
 
 - `PreviewConcealmentTest`: exact-ID/overflow/account reset, held actual native scoped search and global result hydration during concealed edit, stale native profile/link/search result projection, exact same-chat last-message update while unaffected row retains preview/order/unread.
 - `PreviewConcealmentAppTest`: actual native gateway and visible global/scoped search result and profile shared-media link before concealment; after receipt no raw accessible snippet/URL, query retained, profile tab not reloaded.
+
+* Timeline rows carry the native request's receipt version. A known concealment edit immediately masks stale cached text (including Ghost original-body display) even without the ordinary timeline event. A subsequent stale native history response cannot rearchive the old body; because exact updated native payload freshness is not guaranteed, the affected row uses a neutral placeholder rather than partial spoiler typography. Unrelated ordinary rows keep their existing retention and media behavior.

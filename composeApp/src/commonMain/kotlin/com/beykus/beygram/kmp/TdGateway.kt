@@ -1332,6 +1332,7 @@ class TdGateway internal constructor(
         // Capture at receipt, before any suspension. An event from a retired native
         // source/probe may not invalidate the same numeric chat/message in a newer session.
         val receivedGeneration = mediaAccountRevision.value
+        val receivedPreviewVersion = _previewConcealment.value.version
         // Preview receipts publish before any suspending update handler or
         // result hydration can expose the old snippet. A generation reset
         // advances the same ledger and discards retired-account receipt IDs.
@@ -1472,7 +1473,8 @@ class TdGateway internal constructor(
             is UpdateMessageSendFailed -> completeOwnedDocument(source,UploadKey(update.message.chatId, update.oldMessageId))
             is UpdateNewMessage -> archiveLock.withLock {
                 val message = update.message
-                if (mayArchive(message.chatId) && !message.isOutgoing && message.canRetainGhostBody()) {
+                val previewHidden = _previewConcealment.value.masks(message.chatId, message.id, receivedPreviewVersion)
+                if (mayArchive(message.chatId) && !message.isOutgoing && message.canRetainGhostBody() && !previewHidden) {
                     archive.remember(message.chatId, listOf(message.toGhostSnapshot()))
                 } else if (!message.canRetainGhostBody()) {
                     archiveRevision++
@@ -2317,6 +2319,7 @@ class TdGateway internal constructor(
         fun current() = historical?.current?.invoke() ?: currentMediaAccount(generation)
         if (!current()) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
+        val previewRequestedAt = _previewConcealment.value.version
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
@@ -2346,10 +2349,11 @@ class TdGateway internal constructor(
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
-        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe) }.asReversed()
-        val snapshots = currentRows.map { it.toGhostSnapshot() }
+        val currentRows = messages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt) }.asReversed()
         val visibleRows = archiveLock.withLock {
             if (!current()) return@withLock emptyList()
+            val previews = _previewConcealment.value
+            val snapshots = currentRows.map { it.maskedByPreview(chat, previews).toGhostSnapshot() }
             if (archiveRevision != memoryRequestedAt) {
                 // A concurrent policy/auth/ephemeral change invalidated this response.
                 return@withLock archive.visible(
@@ -2366,7 +2370,10 @@ class TdGateway internal constructor(
             if (mayArchive(chat)) {
                 val forbidden = messages.filterNot { it.canRetainGhostBody() }.map { it.id }.toSet()
                 archive.forget(chat, forbidden)
-                archive.remember(chat, snapshots.filterNot { it.id in forbidden })
+                // An older request may be conservatively masked after overflow;
+                // skip retention rather than purge unrelated archived messages.
+                val concealRows = currentRows.filter { it.hasConcealedText }.mapTo(hashSetOf()) { it.id }
+                archive.remember(chat, snapshots.filterNot { it.id in forbidden || it.id in concealRows || previews.masks(chat, it.id, previewRequestedAt) })
                 archive.visible(chat, snapshots, config)
             } else {
                 archive.visible(chat, snapshots, GhostModeConfig.Normal)
@@ -2390,7 +2397,8 @@ class TdGateway internal constructor(
                 replyTargetId = current?.replyTargetId?.takeUnless { row.deleted },
                 textStyles = current?.takeIf { !row.deleted && it.body == row.body }?.textStyles.orEmpty(),
                 hasConcealedText = current?.hasConcealedText == true && !row.deleted,
-            )
+                previewVersion = previewRequestedAt,
+            ).maskedByPreview(chat, _previewConcealment.value)
         }
         return if (current()) HistoryPage(rows, messages.map { it.id }, totalRawCount)
         else HistoryPage(emptyList())
@@ -2404,6 +2412,7 @@ class TdGateway internal constructor(
         fun current() = historical?.current?.invoke() ?: currentMediaAccount(generation)
         if (!current()) return null
         val requestedAt = mediaRevision.value
+        val previewRequestedAt = _previewConcealment.value.version
         val request = GetMessage(chatId = chat,messageId = id)
         val message = try { if (historical == null) td.send(request) else historical.dispatch(request) as Message }
         catch (e: CancellationException) { throw e }
@@ -2411,10 +2420,10 @@ class TdGateway internal constructor(
         if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return null
-        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe)
+        return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe, previewRequestedAt)
     }
 
-    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?): TextRow? {
+    private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?, previewRequestedAt: Long): TextRow? {
         if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
@@ -2437,7 +2446,8 @@ class TdGateway internal constructor(
         val presentation = message.content.nativeMessageText()
         return TextRow(message.id, presentation.text, message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
             replyTargetId = message.localReplyTarget(), textStyles = presentation.styles,
-            hasConcealedText = presentation.concealed)
+            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt)
+            .maskedByPreview(chat, _previewConcealment.value)
     }
     override suspend fun send(chat: Long, text: String) {
         require(text.isNotBlank() && text.length <= 4096)
@@ -2659,6 +2669,7 @@ class TdGateway internal constructor(
             previewConcealment = previewConcealment,
             contextWindow = { targetId ->
                 val requestedAt = mediaRevision.value
+                val previewRequestedAt = _previewConcealment.value.version
                 // Verify the exact selected message still exists. Do not silently jump
                 // to a nearby row when a search result was deleted or became unavailable.
                 val page = dispatch(GetChatHistory(chatId = chatId, fromMessageId = targetId,
@@ -2680,7 +2691,7 @@ class TdGateway internal constructor(
                     val nativeMessages = (listOf(target) + page.messages.filterNotNull())
                         .filter { it.chatId == chatId && it.id > 0 }.distinctBy { it.id }.sortedBy { it.id }
                     // Historical search is read-only and does not issue a music-playback grant.
-                    val rows = nativeMessages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation, musicProbe = null) }
+                    val rows = nativeMessages.mapNotNull { toTextRow(it, requestedAt, readThrough, generation, musicProbe = null, previewRequestedAt = previewRequestedAt) }
                     if (!current()) throw ChatSearchOwnerChanged()
                     if (rows.none { it.id == targetId }) null
                     else ChatSearchWindow(chatId, targetId, HistoryPage(rows, nativeMessages.map { it.id }, nativeMessages.size))
