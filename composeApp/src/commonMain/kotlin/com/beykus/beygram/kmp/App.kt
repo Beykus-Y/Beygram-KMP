@@ -14,9 +14,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.beykus.beygram.kmp.folders.ChatArchiveGateway
 import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
 import com.beykus.beygram.kmp.contacts.ContactsHost
 import com.beykus.beygram.kmp.folders.ChatFoldersGateway
+import com.beykus.beygram.kmp.folders.isArchived
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceRail
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceStrip
 import com.beykus.beygram.kmp.folders.toUiChat
@@ -172,6 +174,15 @@ private fun TelegramSurface(
     val chatFoldersState = foldersGateway?.chatFolders?.collectAsState()
     val mainLoadStateState = foldersGateway?.mainLoadState?.collectAsState()
     val folderLoadStatesState = foldersGateway?.folderLoadStates?.collectAsState()
+    val archiveGateway = remember(gateway) { gateway as? ChatArchiveGateway }
+    val archivedChatsState = archiveGateway?.archivedChats?.collectAsState()
+    val archiveLoadStateState = archiveGateway?.archiveLoadState?.collectAsState()
+    val nativeArchivePending = archiveGateway?.archivePendingMoves?.collectAsState()?.value.orEmpty()
+    val archiveReconciliationError = archiveGateway?.archiveReconciliationError?.collectAsState()?.value == true
+    val archiveVerified = archiveGateway?.archiveIdentityVerified?.collectAsState()?.value == true
+    val archiveRevision = archiveGateway?.archiveOwnerRevision?.collectAsState()?.value ?: -1L
+    var archiveOpen by remember(gateway) { mutableStateOf(false) }
+    var archivePending by remember(gateway, archiveRevision) { mutableStateOf<Set<Long>>(emptySet()) }
 
     LaunchedEffect(foldersGateway, login) {
         if (foldersGateway != null && login == LoginStep.Ready) {
@@ -183,6 +194,20 @@ private fun TelegramSurface(
     val searchSession = remember(gateway) { GlobalSearchSessionState() }
     var profileChatId by remember(gateway) { mutableStateOf<Long?>(null) }
     var contactsOpen by remember(gateway) { mutableStateOf(false) }
+
+    LaunchedEffect(archiveGateway, archiveOpen, archiveVerified, archiveRevision) {
+        if (archiveGateway != null && archiveOpen && archiveVerified &&
+            !archiveGateway.archiveLoadState.value.loadedOnce) {
+            archiveGateway.openArchiveSession(archiveRevision)?.loadMore()
+        }
+        if (archiveOpen && !archiveVerified) {
+            selected = null
+            messages = emptyList()
+            profileChatId = null
+            searchOpen = false
+            contactsOpen = false
+        }
+    }
 
     LaunchedEffect(playerPanelOpenSignal) {
         if (playerPanelOpenSignal > 0) profileChatId = null
@@ -378,12 +403,17 @@ private fun TelegramSurface(
     }
 
     if (login == LoginStep.Ready) {
-        val chat = selected
+        val chat = selected?.takeUnless { archiveOpen && !archiveVerified }
         val activeChatList = activeChatListState?.value ?: com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main
-        val activeFolderChats = activeFolderChatsState?.value.orEmpty()
+        val activeFolderChats = if (archiveOpen) {
+            if (archiveVerified) archivedChatsState?.value.orEmpty() else emptyList()
+        } else activeFolderChatsState?.value.orEmpty()
         val folderLoadStates = folderLoadStatesState?.value.orEmpty()
         val mainLoadState = mainLoadStateState?.value ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState(hasMore = false)
-        val activeLoadState = when (activeChatList) {
+        val activeLoadState = if (archiveOpen) {
+            if (archiveVerified) archiveLoadStateState?.value ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState()
+            else com.beykus.beygram.kmp.folders.ChatFolderLoadState(loading = true, hasMore = false)
+        } else when (activeChatList) {
             com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main -> mainLoadState
             is com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder ->
                 folderLoadStates[activeChatList.folderId] ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState()
@@ -429,7 +459,7 @@ private fun TelegramSurface(
         Column(Modifier.fillMaxSize()) {
             if (error.isNotEmpty()) TextButton(onClick = { error = ""; reload++ }) { Text("Обновить") }
 
-            val openProfileId = profileChatId
+            val openProfileId = profileChatId?.takeUnless { archiveOpen && !archiveVerified }
             val desktopChrome = LocalDesktopChrome.current
             val chooseAttachment = if (chat != null && documentChooser != null) {
                 val attachmentEpoch = remember(gateway, chat.id) { gateway.authEpoch?.value }
@@ -463,18 +493,85 @@ private fun TelegramSurface(
                     )
             }
 
+            fun archiveOwnerCurrent(): Boolean =
+                archiveGateway != null && archiveGateway.archiveIdentityVerified.value &&
+                    archiveGateway.archiveOwnerRevision.value == archiveRevision
+
+            fun toggleArchive() {
+                if (!archiveOpen && !archiveOwnerCurrent()) return
+                archiveOpen = !archiveOpen
+                // The underlying Main/folder selection and its pagination remain intact.
+                selected = null
+                messages = emptyList()
+                searchOpen = false
+                contactsOpen = false
+                profileChatId = null
+            }
+
             val contactsGateway = gateway as? ContactDirectoryGateway
             val hooks = ChatWorkspaceHooks(
+                chatListLeadingSlot = if (archiveGateway != null) ({
+                    TextButton(
+                        enabled = archiveOpen || archiveVerified,
+                        modifier = Modifier.fillMaxWidth().testTag("archiveNav"),
+                        onClick = { toggleArchive() },
+                    ) { Text(if (archiveOpen) "← Назад из архива" else "Архив") }
+                    if (archiveOpen && !archiveVerified) Text("Проверяем аккаунт Telegram…")
+                    if (archiveVerified && archiveReconciliationError) {
+                        Text("Не удалось проверить перенос чата")
+                        TextButton(
+                            enabled = archiveOwnerCurrent(),
+                            modifier = Modifier.testTag("archiveReconcile"),
+                            onClick = {
+                                if (archiveOwnerCurrent()) scope.launch {
+                                    if (archiveOwnerCurrent()) archiveGateway.openArchiveSession(archiveRevision)?.retryPendingMoves()
+                                }
+                            },
+                        ) { Text("Повторить проверку") }
+                    }
+                }) else null,
+                chatRowTrailingSlot = if (archiveGateway != null && archiveVerified &&
+                    (archiveOpen || activeChatList == com.beykus.beygram.kmp.folders.ChatListFilterTarget.Main)) ({ ui ->
+                    val item = activeFolderChats.firstOrNull { it.id == ui.id }
+                    if (item != null) {
+                        val moveToArchive = !item.isArchived()
+                        val viewWasArchive = archiveOpen
+                        TextButton(
+                            enabled = ui.id !in archivePending && ui.id !in nativeArchivePending,
+                            modifier = Modifier.testTag("archiveMove-${ui.id}"),
+                            onClick = {
+                                if (archiveOwnerCurrent() && archiveOpen == viewWasArchive && ui.id !in archivePending &&
+                                    ui.id !in archiveGateway.archivePendingMoves.value) {
+                                    archivePending += ui.id
+                                    scope.launch {
+                                        try {
+                                            if (!archiveOwnerCurrent() || archiveOpen != viewWasArchive) return@launch
+                                            val book = archiveGateway.openArchiveSession(archiveRevision)
+                                            val moved = book?.setArchived(ui.id, moveToArchive)
+                                            if (archiveOwnerCurrent() && moved?.isSuccess != true) {
+                                                error = "Не удалось изменить архив чата"
+                                            }
+                                            if (archiveOwnerCurrent() && moved?.isSuccess == true && selected?.id == ui.id) {
+                                                selected = null
+                                                messages = emptyList()
+                                            }
+                                        } finally { archivePending -= ui.id }
+                                    }
+                                }
+                            },
+                        ) { Text(if (moveToArchive) "В архив" else "Вернуть") }
+                    }
+                }) else null,
                 chatListHeaderTrailing = if (contactsGateway != null) ({
                     TextButton(onClick = { searchOpen = false; contactsOpen = true },
                         modifier = Modifier.testTag("contactsNavButton")) { Text("Адресная книга") }
                 }) else null,
-                folderTabsSlot = if (foldersGateway != null) {
+                folderTabsSlot = if (foldersGateway != null && !archiveOpen) {
                     {
                         FoldersWorkspaceStrip(gateway = foldersGateway)
                     }
                 } else null,
-                folderRailSlot = if (foldersGateway != null) {
+                folderRailSlot = if (foldersGateway != null && !archiveOpen) {
                     {
                         FoldersWorkspaceRail(gateway = foldersGateway)
                     }
@@ -760,7 +857,7 @@ private fun TelegramSurface(
                             openChat = { id ->
                                 val target = rows.firstOrNull { it.id == id }
                                     ?: activeFolderChats.firstOrNull { it.id == id }?.let { ChatRow(it.id, it.title, it.avatar) }
-                                if (target != null && target.id != selected?.id) {
+                                if (target != null && target.id != selected?.id && (!archiveOpen || archiveOwnerCurrent())) {
                                     error = ""; messages = emptyList(); selected = target
                                 }
                             },
@@ -786,7 +883,13 @@ private fun TelegramSurface(
                             },
                             attachDocument = chooseAttachment,
                             loadMoreChats = {
-                                if (foldersGateway != null) {
+                                if (archiveOpen) {
+                                    if (archiveOwnerCurrent()) scope.launch {
+                                        if (archiveOpen && archiveOwnerCurrent()) {
+                                            archiveGateway?.openArchiveSession(archiveRevision)?.loadMore()
+                                        }
+                                    }
+                                } else if (foldersGateway != null) {
                                     scope.launch { foldersGateway.loadMoreActiveChats(50) }
                                 }
                             },

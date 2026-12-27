@@ -81,6 +81,8 @@ jobs:
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
@@ -189,6 +191,8 @@ jobs:
           path: |
             design-ui/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ui.videonotes.DesktopVideoNotePlaybackTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdGatewayTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdChatArchiveTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.QrLoginAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.SpecialtyPanelGeometryTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMusicCoexistenceTest.xml
