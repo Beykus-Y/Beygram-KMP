@@ -1,5 +1,6 @@
 package com.beykus.beygram.kmp
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -17,6 +19,7 @@ import com.beykus.beygram.kmp.ghost.GhostModeController
 import com.beykus.beygram.kmp.ghost.GhostPreset
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.TriggerWordsSettings
+import com.beykus.beygram.kmp.notifications.triggerWordsSupported
 import com.beykus.beygram.kmp.proxy.ProxyWorkspaceHost
 import com.beykus.beygram.kmp.sessions.ActiveSessionsWorkspaceScreen
 import com.beykus.beygram.kmp.storage.StorageSettingsWorkspaceScreen
@@ -25,7 +28,7 @@ import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.workspaceSurface
 
-private enum class SettingsSubScreen { Storage, Sessions, Proxy }
+private enum class SettingsSubScreen { Storage, Sessions, Proxy, Ghost, Notifications }
 
 @Composable
 internal fun WorkspaceSettingsDialog(
@@ -38,8 +41,11 @@ internal fun WorkspaceSettingsDialog(
     onDismiss: () -> Unit,
 ) {
     var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
+    var compactDialog by remember { mutableStateOf(false) }
+    var compactQuery by remember { mutableStateOf("") }
     val tdGateway = gateway as? TdGateway
     val storageAndSessions = tdGateway?.storageAndSessions
+    val hasTriggerWords = tdGateway != null && triggerWordsSupported
     val p = workspaceColors()
     val geometry = workspaceGeometry()
     val shape = RoundedCornerShape(
@@ -50,63 +56,115 @@ internal fun WorkspaceSettingsDialog(
         },
     )
 
+    val openAppearanceFromSettings = {
+        onDismiss()
+        openAppearance()
+    }
+
+    val content: @Composable (Boolean) -> Unit = { compact ->
+        when (subScreen) {
+            SettingsSubScreen.Storage -> if (storageAndSessions != null) {
+                StorageSettingsWorkspaceScreen(
+                    repository = storageAndSessions.storage,
+                    onBack = { subScreen = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                SideEffect { subScreen = null }
+            }
+            SettingsSubScreen.Sessions -> if (storageAndSessions != null) {
+                ActiveSessionsWorkspaceScreen(
+                    repository = storageAndSessions.sessions,
+                    onBack = { subScreen = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                SideEffect { subScreen = null }
+            }
+            SettingsSubScreen.Proxy -> if (tdGateway != null) {
+                ProxyWorkspaceHost(
+                    gateway = tdGateway,
+                    onBack = { subScreen = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                SideEffect { subScreen = null }
+            }
+            SettingsSubScreen.Ghost -> {
+                val ghost = gateway.ghost
+                if (compact && ghost != null) CompactGhostSettings(ghost, onBack = { subScreen = null })
+                else SideEffect { subScreen = null }
+            }
+            SettingsSubScreen.Notifications -> {
+                if (compact) CompactNotificationSettings(
+                    preferences = notificationPreferences,
+                    onChange = onNotificationPreferencesChange,
+                    onBack = { subScreen = null },
+                    extraContent = if (tdGateway != null && hasTriggerWords) ({ TriggerWordsSettings(tdGateway) }) else null,
+                ) else SideEffect { subScreen = null }
+            }
+            null -> if (compact) CompactSettingsRoot(
+                hasGhost = gateway.ghost != null,
+                hasTriggerWords = hasTriggerWords,
+                hasStorageAndSessions = storageAndSessions != null,
+                // The old override is a wide screenshot fixture only: never
+                // offer an actionable network destination without its gateway.
+                hasProxy = tdGateway != null && showProxyOverride != false,
+                query = compactQuery,
+                onQueryChange = { compactQuery = it },
+                onOpenGhost = { subScreen = SettingsSubScreen.Ghost },
+                onOpenNotifications = { subScreen = SettingsSubScreen.Notifications },
+                onOpenStorage = { subScreen = SettingsSubScreen.Storage },
+                onOpenSessions = { subScreen = SettingsSubScreen.Sessions },
+                onOpenProxy = { subScreen = SettingsSubScreen.Proxy },
+                onOpenAppearance = openAppearanceFromSettings,
+                onCheckUpdates = onCheckUpdates,
+                onDismiss = onDismiss,
+            ) else SettingsMainContent(
+                ghost = gateway.ghost,
+                hasStorageAndSessions = storageAndSessions != null,
+                hasProxy = showProxyOverride ?: (tdGateway != null),
+                triggerGateway = tdGateway,
+                notificationPreferences = notificationPreferences,
+                onNotificationPreferencesChange = onNotificationPreferencesChange,
+                onOpenStorage = { subScreen = SettingsSubScreen.Storage },
+                onOpenSessions = { subScreen = SettingsSubScreen.Sessions },
+                onOpenProxy = { subScreen = SettingsSubScreen.Proxy },
+                onOpenAppearance = openAppearanceFromSettings,
+                onCheckUpdates = onCheckUpdates,
+                onDismiss = onDismiss,
+            )
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            // Modal owns Android Back; do not close the settings root before
+            // the visible compact subpage. Desktop dismissal stays unchanged.
+            if (compactDialog && subScreen != null) subScreen = null else onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(
-                Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = 720.dp)
-                    .workspaceSurface(shape, p.panel, outline = geometry.classic, elevated = geometry.glass),
-            ) {
-                when (subScreen) {
-                    SettingsSubScreen.Storage -> if (storageAndSessions != null) {
-                        StorageSettingsWorkspaceScreen(
-                            repository = storageAndSessions.storage,
-                            onBack = { subScreen = null },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        subScreen = null
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val compact = maxWidth < 880.dp
+            SideEffect { compactDialog = compact }
+            if (compact) {
+                Box(Modifier.fillMaxSize().background(compactSettingsColors().canvas)
+                    .testTag("settingsCompactSurface")) {
+                    content(true)
+                }
+            } else {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier
+                            .widthIn(max = 520.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = 720.dp)
+                            .workspaceSurface(shape, p.panel, outline = geometry.classic, elevated = geometry.glass)
+                            .testTag("settingsWideDialog"),
+                    ) {
+                        content(false)
                     }
-                    SettingsSubScreen.Sessions -> if (storageAndSessions != null) {
-                        ActiveSessionsWorkspaceScreen(
-                            repository = storageAndSessions.sessions,
-                            onBack = { subScreen = null },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        subScreen = null
-                    }
-                    SettingsSubScreen.Proxy -> if (tdGateway != null) {
-                        ProxyWorkspaceHost(
-                            gateway = tdGateway,
-                            onBack = { subScreen = null },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        subScreen = null
-                    }
-                    null -> SettingsMainContent(
-                        ghost = gateway.ghost,
-                        triggerGateway = tdGateway,
-                        hasStorageAndSessions = storageAndSessions != null,
-                        hasProxy = showProxyOverride ?: (tdGateway != null),
-                        notificationPreferences = notificationPreferences,
-                        onNotificationPreferencesChange = onNotificationPreferencesChange,
-                        onOpenStorage = { subScreen = SettingsSubScreen.Storage },
-                        onOpenSessions = { subScreen = SettingsSubScreen.Sessions },
-                        onOpenProxy = { subScreen = SettingsSubScreen.Proxy },
-                        onOpenAppearance = {
-                            onDismiss()
-                            openAppearance()
-                        },
-                        onCheckUpdates = onCheckUpdates,
-                        onDismiss = onDismiss,
-                    )
                 }
             }
         }
