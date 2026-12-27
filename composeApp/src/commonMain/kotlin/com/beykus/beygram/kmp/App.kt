@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -316,6 +317,7 @@ private fun TelegramSurface(
     // including after safe-drawing inset or window-size changes.
     val compactLayout by rememberUpdatedState(LocalDesktopChrome.current.compactLayout)
     val workspaceFocus = androidx.compose.ui.platform.LocalFocusManager.current
+    val workspaceKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var contactsOpen by remember(gateway) { mutableStateOf(false) }
     var callsOpen by remember(gateway) { mutableStateOf(false) }
 
@@ -915,17 +917,25 @@ private fun TelegramSurface(
                             val jump = GlobalHistoricalJump(previous, previousArchive, target, window, nativeSession, searchSession,
                                 ::ownerCurrent, ::sourceCurrent)
                             workspaceFocus.clearFocus(force = true)
-                            globalJump = jump
-                            transferred = true
-                            globalReturn = null
-                            if (!jump.sameChat) {
-                                archiveOpen = false
-                                profileChatId = null
-                                contactsOpen = false
-                                callsOpen = false
-                                messages = emptyList()
-                                selected = target
+                            workspaceKeyboard?.hide()
+                            if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id || compactVoiceBusy) return@launch
+                            // Both compact and wide layouts must observe an
+                            // admitted handoff and its target together. Do not
+                            // expose an intermediate selected-chat state that
+                            // can cancel the handoff or start live history.
+                            Snapshot.withMutableSnapshot {
+                                globalJump = jump
+                                globalReturn = null
+                                if (!jump.sameChat) {
+                                    archiveOpen = false
+                                    profileChatId = null
+                                    contactsOpen = false
+                                    callsOpen = false
+                                    messages = emptyList()
+                                    selected = target
+                                }
                             }
+                            transferred = true
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) {
                             if (globalOpening === token && sourceCurrent()) error = "Не удалось загрузить сообщение"

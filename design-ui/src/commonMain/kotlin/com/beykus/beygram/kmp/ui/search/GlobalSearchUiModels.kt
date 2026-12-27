@@ -93,6 +93,8 @@ data class UiGlobalSearchActions(
     /** Enter in the search field: run the search immediately and open the first result. */
     val onSubmitSearch: (() -> Unit)? = null,
     val onClose: (() -> Unit)? = null,
+    /** Optional shared guarded action for pointer and accessibility invocation. */
+    val tryOpenMessage: ((chatId: Long, messageId: Long) -> Boolean)? = null,
 )
 
 @Immutable
@@ -136,6 +138,7 @@ data class UiGlobalSearchLabels(
     val showAll: String,
     val showMore: String,
     val attachmentFallback: String,
+    val openMessageAction: String = "Open message",
 ) {
     companion object {
         val English = UiGlobalSearchLabels(
@@ -248,6 +251,7 @@ data class UiGlobalSearchLabels(
             showAll = "Показать все",
             showMore = "Показать ещё",
             attachmentFallback = "Вложение",
+            openMessageAction = "Открыть найденное сообщение",
         )
     }
 }

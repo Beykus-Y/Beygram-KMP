@@ -33,8 +33,14 @@ class PreviewConcealmentAppTest {
             } }
             waitUntil(timeoutMillis = 8_000) { onAllNodesWithText(raw, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText(raw).assertIsDisplayed()
-            val oldClick = checkNotNull(onNodeWithTag("globalMessageResult-42-100", useUnmergedTree = true)
-                .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            val oldClick = onNodeWithTag("globalMessageResult-42-100", useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Открыть найденное сообщение" }.action
+            runOnIdle {
+                assertTrue(oldClick(), "Current rendered action must invoke actual host navigation")
+                assertEquals(listOf(42L to 100L), opened)
+                opened.clear()
+            }
             // Keep the search fixture's old data deliberately, as a stale
             // native cache; the actual received content edit is the authority.
             native.emitFormattingContent(42, 100, formattingTextContent(raw, listOf(
@@ -47,7 +53,7 @@ class PreviewConcealmentAppTest {
             onNodeWithTag("globalSearchField").assertTextContains("needle")
             onNodeWithTag("globalMessageResult-42-100", useUnmergedTree = true).assertIsNotEnabled()
             runOnIdle {
-                oldClick()
+                assertFalse(oldClick(), "Detached rendered action must reject the revoked publication")
                 assertTrue(opened.isEmpty())
                 assertEquals("next", session.messagesNextOffset)
             }

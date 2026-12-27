@@ -173,15 +173,24 @@ grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
 test -s "build/chat-media-proof/$frame.png"
-# Exact global history jump and native Back; no stale evidence.
+# Exact global history jump and native Back; preserve actual failure evidence.
 test_class=com.beykus.beygram.kmp.android.GlobalMessageNavigationAndroidTest
 test_method=exactGlobalMessageAndNativeBackReturnLatestThenSearch
 frame=global-message-android
-adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png"
-adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png" "files/$frame-failure.png" "files/$frame-diagnostic.txt"
+instrument_exit=0
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log" || instrument_exit=$?
+for proof in "$frame.png" "$frame-failure.png" "$frame-diagnostic.txt"; do
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$proof" > "build/chat-media-proof/$proof"; then
+        rm -f "build/chat-media-proof/$proof"
+    fi
+done
+if test -f "build/chat-media-proof/$frame-diagnostic.txt"; then
+    cat "build/chat-media-proof/$frame-diagnostic.txt"
+fi
+test "$instrument_exit" -eq 0
 grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
 grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
 grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
-adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
 test -s "build/chat-media-proof/$frame.png"

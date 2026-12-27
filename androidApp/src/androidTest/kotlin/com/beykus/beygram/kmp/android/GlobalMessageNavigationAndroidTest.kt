@@ -59,7 +59,14 @@ class GlobalMessageNavigationAndroidTest {
             waitUntil(timeoutMillis = 8_000) { exists("globalSearchField") }
             onNodeWithTag("globalSearchField").performTextInput("global needle")
             waitUntil(timeoutMillis = 8_000) { exists("globalMessageResult-43-20") }
-            onNodeWithTag("globalMessageResult-43-20").performClick()
+            // On a real compact list the results may be partially clipped by
+            // the IME. Scroll to the actual enabled row before touch dispatch.
+            onNodeWithTag("globalMessageResult-43-20", useUnmergedTree = true)
+                .performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+            waitUntil(timeoutMillis = 8_000) { native.requestsOf("getMessage").any { (_, r) ->
+                r.optLong("chat_id") == 43L && r.optLong("message_id") == 20L
+            } || exists("globalMessageNavigationError") }
+            onNodeWithTag("globalMessageNavigationError").assertDoesNotExist()
             waitUntil(timeoutMillis = 8_000) { exists("chatSearchLatest") && hasText("Android global target") }
             onNodeWithText("Android global target").assertIsDisplayed()
             onNodeWithText("Android global neighbor").assertIsDisplayed()
@@ -86,6 +93,29 @@ class GlobalMessageNavigationAndroidTest {
             onNodeWithTag("globalSearchField").assertTextContains("global needle")
             for (rpc in listOf("viewMessages", "openMessageContent", "downloadFile", "sendMessage", "setChatDraftMessage"))
                 assertTrue("Unexpected read-only RPC: $rpc", native.requestsOf(rpc).isEmpty())
+        } catch (failure: Throwable) {
+            // Capture the real route before teardown. Fixture-only RPC IDs,
+            // no API keys, phone inputs, native JSON bodies or real accounts.
+            val trace = native.requests.filter { (_, r) ->
+                r.optString("@type") in listOf("searchMessages", "getChat", "getMessage", "getChatHistory", "openChat")
+            }.takeLast(50).joinToString("\n") { (_, r) ->
+                listOf(r.optString("@type"), "chat=" + r.optLong("chat_id"),
+                    "message=" + r.optLong("message_id"), "from=" + r.optLong("from_message_id"),
+                    "offset=" + r.optInt("offset")).joinToString(" ")
+            }
+            val tags = listOf("globalSearchField", "globalMessageResult-43-20", "globalMessageOpening",
+                "globalMessageNavigationError", "chatSearchLatest", "composerField").joinToString(", ") {
+                it + "=" + runCatching { exists(it) }.getOrDefault(false)
+            }
+            val report = "Global navigation route: " + tags + "\n" + trace
+            runCatching { File(instrumentation.targetContext.filesDir, "global-message-android-diagnostic.txt").writeText(report) }
+            runCatching {
+                waitForIdle()
+                File(instrumentation.targetContext.filesDir, "global-message-android-failure.png").outputStream().use { out ->
+                    check(onRoot(useUnmergedTree = true).captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, out))
+                }
+            }
+            throw AssertionError(report, failure)
         } finally {
             try { runOnIdle { mounted = false }; waitForIdle() }
             finally {

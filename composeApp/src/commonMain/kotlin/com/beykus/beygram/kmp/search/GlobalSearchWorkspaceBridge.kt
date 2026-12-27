@@ -333,6 +333,13 @@ fun GlobalSearchWorkspaceHost(
 
     val displayedMessagePublication = session.messagePublication
     val displayedMessagePreview = session.messagePreviewVersion
+    val openRenderedMessage: (Long, Long) -> Boolean = { chatId, messageId ->
+        if (previewsCurrent(displayedMessagePreview) && session.messagePreviewVersion == displayedMessagePreview &&
+            session.selectMessage(chatId, messageId, displayedMessagePublication) != null) {
+            onOpenMessage(chatId, messageId)
+            true
+        } else false
+    }
     val actions = UiGlobalSearchActions(
         onQueryChange = {
             if (session.query != it) { session.invalidateMessageRows(); session.query = it }
@@ -351,10 +358,8 @@ fun GlobalSearchWorkspaceHost(
             val match = session.publicChats.firstOrNull { it.id == ui.id }
             if (match != null) onOpenPublicChat(match)
         },
-        onOpenMessage = { chatId, messageId ->
-            if (previewsCurrent(displayedMessagePreview) && session.messagePreviewVersion == displayedMessagePreview &&
-                session.selectMessage(chatId, messageId, displayedMessagePublication) != null) onOpenMessage(chatId, messageId)
-        },
+        onOpenMessage = { chatId, messageId -> openRenderedMessage(chatId, messageId) },
+        tryOpenMessage = openRenderedMessage,
         onLoadMoreChats = {
             if (!session.chatsLoadingMore && session.chatsHasMore) {
                 val reqQuery = session.query

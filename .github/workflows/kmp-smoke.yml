@@ -431,7 +431,10 @@ jobs:
         if: failure()
         with:
           name: compact-chat-failure-proof-android
-          path: build/chat-media-proof/compact-chat-*.png
+          path: |
+            build/chat-media-proof/compact-chat-*.png
+            build/chat-media-proof/global-message-*.png
+            build/chat-media-proof/global-message-*-diagnostic.txt
           if-no-files-found: ignore
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

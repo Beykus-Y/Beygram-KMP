@@ -47,9 +47,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -395,7 +397,10 @@ fun GlobalSearchPane(
                                 message = msg,
                                 query = state.query,
                                 labels = labels,
-                                onClick = { actions.onOpenMessage(msg.chatId, msg.messageId) },
+                                onClick = {
+                                    actions.tryOpenMessage?.invoke(msg.chatId, msg.messageId)
+                                        ?: run { actions.onOpenMessage(msg.chatId, msg.messageId); true }
+                                },
                             )
                             if (index < msgRows.lastIndex) RowDivider(p.line)
                         }
@@ -604,7 +609,7 @@ private fun SearchMessageRow(
     message: UiSearchMessageResult,
     query: String,
     labels: UiGlobalSearchLabels,
-    onClick: () -> Unit,
+    onClick: () -> Boolean,
 ) {
     val p = workspacePalette.current
     val preview = message.preview.ifBlank {
@@ -614,7 +619,13 @@ private fun SearchMessageRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(enabled = message.navigationAllowed, role = Role.Button, onClick = onClick)
+            .clickable(enabled = message.navigationAllowed, role = Role.Button, onClick = { onClick() })
+            .semantics {
+                // A captured action stays callable after this Modifier node is
+                // detached; the host's immutable publication/privacy guard decides.
+                customActions = if (message.navigationAllowed)
+                    listOf(CustomAccessibilityAction(labels.openMessageAction, onClick)) else emptyList()
+            }
             .testTag("globalMessageResult-${message.chatId}-${message.messageId}")
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
