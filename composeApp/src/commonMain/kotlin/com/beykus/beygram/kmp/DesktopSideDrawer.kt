@@ -140,6 +140,15 @@ fun DesktopSideDrawer(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val ownProfile = LocalOpenOwnProfile.current
+                Row(
+                    Modifier.weight(1f).then(if (ownProfile == null) Modifier else Modifier
+                        .clickable(role=Role.Button,onClickLabel="Мой профиль") {
+                            onDismiss()
+                            ownProfile()
+                        }.testTag("drawerOwnProfile")),
+                    verticalAlignment=Alignment.CenterVertically,
+                ) {
                 WorkspaceAvatar(profile.name.ifBlank { "BeyGram" }, profile.avatar, 48.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).testTag("drawerProfile")) {
@@ -163,6 +172,7 @@ fun DesktopSideDrawer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
                 }
                 DesktopIconButton(
                     glyph = DesktopGlyph.Close,

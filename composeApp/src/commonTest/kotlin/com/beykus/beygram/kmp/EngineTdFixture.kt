@@ -129,6 +129,9 @@ internal class EngineTdFixture(
     @Volatile var currentClientId = 0
     @Volatile var closeChannelOnClose = false
     @Volatile var selfUserId = 99L
+    @Volatile var selfFirstName = "Self"
+    @Volatile var selfLastName = "User"
+    @Volatile var rejectNextSetName = false
     @Volatile var deferNextGetMe = false
     @Volatile var deferredGetMe: Pair<Pending, JsonObject>? = null
     @Volatile var selfAvatarFileId = 300
@@ -154,6 +157,9 @@ internal class EngineTdFixture(
     @Volatile var deferredContacts: Pair<Pending, JsonObject>? = null
     val failGetChatIds = mutableSetOf<Long>()
     val chatTitles = mutableMapOf<Long, String>()
+    // Optional dense chat-list fixtures; unrelated tests keep their old native rows.
+    val chatLastMessages = mutableMapOf<Long, JsonObject>()
+    val chatUnreadCounts = mutableMapOf<Long, Int>()
     val draftMessages = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
     @Volatile var deferNextDraftWrite = false
     @Volatile var pendingDraftWrite: Pending? = null
@@ -238,6 +244,8 @@ internal class EngineTdFixture(
         put("@type", "chat")
         put("id", id)
         put("title", chatTitles[id] ?: "Chat $id")
+        chatLastMessages[id]?.let { put("last_message", it) }
+        chatUnreadCounts[id]?.let { put("unread_count", it) }
         put("has_protected_content", id in chatProtected)
         put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
         draftMessages.value[id]?.let { put("draft_message", it) }
@@ -729,8 +737,8 @@ internal class EngineTdFixture(
                 val user = buildJsonObject {
                     put("@type", "user")
                     put("id", selfUserId)
-                    put("first_name", "Self")
-                    put("last_name", "User")
+                    put("first_name", selfFirstName)
+                    put("last_name", selfLastName)
                     put("phone_number", "+10000000001")
                     put("have_access", true)
                     put("status", buildJsonObject { put("@type", "userStatusEmpty") })
@@ -748,6 +756,16 @@ internal class EngineTdFixture(
                     deferNextGetMe = false
                     deferredGetMe = Pending(clientId, extra, json) to user
                 } else answer(user)
+            }
+            "setName" -> {
+                if (rejectNextSetName) {
+                    rejectNextSetName=false
+                    answer(error(400,"Fixture name rejected"))
+                } else {
+                    selfFirstName=json.getValue("first_name").jsonPrimitive.content
+                    selfLastName=json["last_name"]?.jsonPrimitive?.content.orEmpty()
+                    answer(ok())
+                }
             }
             "getUserFullInfo" -> answer(error(404, "Not found"))
             "getContacts" -> {

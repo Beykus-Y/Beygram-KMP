@@ -176,6 +176,8 @@ data class ChatWorkspaceHooks(
     val messageReplySlot: (@Composable (UiMessage, Boolean) -> Unit)? = null,
     val compactCallsAvailable: Boolean = false,
     val compactCallsSelected: Boolean = false,
+    /** Scope for closing a wide row context menu on real owner/list changes, including Archive. */
+    val chatRowMenuScope: Any? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */
