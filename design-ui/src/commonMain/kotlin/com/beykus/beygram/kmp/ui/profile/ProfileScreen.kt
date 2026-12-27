@@ -12,6 +12,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -149,6 +151,8 @@ fun ProfileScreen(
     onNotifications: (() -> Unit)? = null,
     statusBanner: String? = null,
     modifier: Modifier = Modifier,
+    isOwnProfile: Boolean = false,
+    onEditName: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -190,7 +194,7 @@ fun ProfileScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Профиль",
+                if (isOwnProfile) "Мой профиль" else "Профиль",
                 modifier = Modifier.weight(1f),
                 color = p.text,
                 fontSize = 13.sp,
@@ -271,8 +275,16 @@ fun ProfileScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-            // Four compact 54dp action tiles (#222530, radius 10, flat).
-            Row(
+            // The original own-profile primary action is accent-filled, not
+            // an invented chat action. No unimplemented photo/username buttons.
+            if (isOwnProfile) {
+                if (onEditName != null) Button(
+                    onClick = onEditName,
+                    colors = ButtonDefaults.buttonColors(containerColor=p.accent, contentColor=p.onAccent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditName"),
+                ) { Text("Изменить имя",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
+            } else Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -345,6 +357,8 @@ fun ProfileScreen(
             }
 
             Spacer(Modifier.height(12.dp))
+            // The self profile has no chat id/shared-media request. Do not fabricate counters.
+            if (!isOwnProfile) {
             // ONE media block: counters list OR selected media content, never both.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -385,6 +399,7 @@ fun ProfileScreen(
                 )
             }
             Spacer(Modifier.height(8.dp))
+            }
         }
     }
 

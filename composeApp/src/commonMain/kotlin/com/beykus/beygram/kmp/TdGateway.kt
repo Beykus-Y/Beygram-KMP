@@ -25,6 +25,8 @@ import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_LIMIT
 import com.beykus.beygram.kmp.search.CHAT_SEARCH_CONTEXT_OFFSET
 import com.beykus.beygram.kmp.search.TdChatSearchSession
 import com.beykus.beygram.kmp.pinned.*
+import com.beykus.beygram.kmp.profiles.SelfProfileEditIdentity
+import com.beykus.beygram.kmp.profiles.SelfProfileNameSession
 import com.beykus.beygram.kmp.replies.*
 import com.beykus.beygram.kmp.search.GlobalMessageSearchPage
 import com.beykus.beygram.kmp.search.GlobalSearchChatItem
@@ -2719,6 +2721,33 @@ class TdGateway internal constructor(
 
     override suspend fun sendVoiceNote(chatId: Long, voiceNote: RecordedVoiceNote, caption: String) =
         voiceNoteSender.sendVoiceNote(chatId, voiceNote, caption)
+
+    private val selfProfileNameMutationLock = Mutex()
+
+    /** Explicit own-name editor. Bind to the positive GetMe proof and exact source,
+     * unlike the older read-only profile adapter's dynamic tdProvider. */
+    internal suspend fun openSelfProfileName(identity: SelfProfileEditIdentity): SelfProfileNameSession? =
+        identityLock.withLock {
+            val client = td
+            val generation = mediaAccountRevision.value
+            fun current(): Boolean = identity.owner > 0L && !shuttingDown && !retiringAccount &&
+                client === td && documentOwner.value == identity.owner &&
+                _authEpoch.value == identity.epoch && identityProbeVersion.value == identity.probe &&
+                mediaAccountRevision.value == generation && !mediaResetting.value && identityVerified.value &&
+                _authorizationState.value is AuthorizationStateReady &&
+                client.authorizationState.value is AuthorizationStateReady
+            if (!current()) return@withLock null
+            SelfProfileNameSession(identity, ::current, selfProfileNameMutationLock) { request, canDispatch ->
+                supervisorScope {
+                    val pending = identityLock.withLock {
+                        // Explicit current-route guard at the native send boundary.
+                        check(current() && canDispatch()) { "Профиль больше недоступен" }
+                        async(start=CoroutineStart.UNDISPATCHED) { client.send(request) }
+                    }
+                    pending.await().also { check(current() && canDispatch()) }
+                }
+            }
+        }
 
     /** Profiles and shared media for the profile screen. Returns a stable cached instance. */
     fun profiles(): com.beykus.beygram.kmp.profiles.ProfileGateway {

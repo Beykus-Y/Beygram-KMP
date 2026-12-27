@@ -30,6 +30,7 @@ import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import org.jetbrains.skia.RuntimeEffect
 
@@ -498,6 +499,97 @@ class ChatWorkspaceTest {
         }
         assertTrue(count>8,"$name: readable glyph not detected ($count pixels)")
         println("$name: rendered contrast minimum=$minimum from $count readable glyph pixels (target ${Integer.toHexString(ink)})")
+    }
+
+    @Test fun wideChatListContextMenuKeepsReadableRowsAndRejectsRetainedActions() = runDesktopComposeUiTest(1520, 850) {
+        var actionsAvailable by mutableStateOf(false)
+        var actionEnabled by mutableStateOf(true)
+        var actionScope by mutableStateOf(Any())
+        var viewport by mutableStateOf(1520)
+        val moves = mutableListOf<Long>()
+        val opens = mutableListOf<Long>()
+        val rows = listOf(
+            UiChat(42, "Длинное название чата", "Новый текст сообщения", 18,
+                lastMessageTime = "20:47", lastMessageOutgoing = true, lastMessageRead = true),
+            UiChat(99, "Рабочая группа", "Следующее сообщение", 128, isPinned = true,
+                kind = UiChatKind.Group, lastMessageTime = "20:45"),
+        )
+        setContent {
+            BeyGramTheme(BeyGramThemeMode.Dark, BeyGramStyle.Material) {
+                Box(Modifier.width(viewport.dp).fillMaxHeight()) {
+                    CompositionLocalProvider(LocalDesktopChrome provides DesktopChromeSlots(
+                        rightPanel = { Text("Synthetic right pane", Modifier.testTag("wideFixtureRightPane")) },
+                    )) {
+                        ChatWorkspace(
+                            ChatWorkspaceState(rows, 42L, listOf(UiMessage(1L, "Synthetic history", false))),
+                            ChatWorkspaceActions({ opens += it }, {}, { _, _ -> }),
+                            hooks = ChatWorkspaceHooks(
+                                chatRowMenuScope = actionScope,
+                                chatRowTrailingSlot = if (actionsAvailable) ({ row ->
+                                    DesktopIconButton(DesktopGlyph.Archive, "В архив", { moves += row.id },
+                                        enabled = actionEnabled, modifier = Modifier.testTag("wideFixtureMove-${row.id}"), size = 48.dp)
+                                }) else null,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        fun bounds(tag: String) = onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        fun rowPixels(): IntArray {
+            val frame = onNodeWithTag("chatListRow-42", useUnmergedTree = true).captureToImage()
+            return IntArray(frame.width * frame.height).also { frame.readPixels(it) }
+        }
+        val originalWidth = bounds("wideListTitle-42").width
+        val originalPreviewWidth = bounds("wideListPreview-42").width
+        val noActionsPixels = rowPixels()
+        assertEquals(340f, bounds("workspaceWideChatList").width, 1f)
+        assertTrue(bounds("chatTimeline").width >= 540f, "Keep usable thread space at wide dimensions")
+        assertTrue(originalWidth >= 180f && bounds("wideListTitle-42").right <= bounds("wideListTime-42").left)
+        val titleLayout = mutableListOf<TextLayoutResult>()
+        onNodeWithTag("wideListTitle-42", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(titleLayout)) }
+        assertTrue(titleLayout.isNotEmpty() && titleLayout.none { it.hasVisualOverflow },
+            "A representative Russian chat name fits without the archive control stealing width")
+
+        runOnIdle { actionsAvailable = true }
+        assertEquals(originalWidth, bounds("wideListTitle-42").width, 0.1f)
+        assertEquals(originalPreviewWidth, bounds("wideListPreview-42").width, 0.1f)
+        assertTrue(noActionsPixels.contentEquals(rowPixels()), "An available closed context menu changes no row pixels")
+        onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()
+        onNodeWithText("В архив").assertDoesNotExist()
+        writeFrame("wide-chat-list-context-closed", onRoot(useUnmergedTree = true).captureToImage())
+
+        onNodeWithTag("chatListRow-42").performMouseInput { rightClick() }
+        onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).assertIsEnabled().assertIsDisplayed()
+        runOnIdle { assertTrue(moves.isEmpty() && opens.isEmpty()) }
+        val retained = onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true)
+            .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            .single { it.label == "В архив" }.action
+        runOnIdle { actionScope = Any() }
+        onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()
+        // Reopening the same chat in a different owner/list scope must not
+        // reactivate an action captured from its previous popup.
+        onNodeWithTag("chatListRow-42").performSemanticsAction(SemanticsActions.OnLongClick) { it.invoke() }
+        onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).assertIsEnabled()
+        runOnIdle { assertFalse(retained.invoke()); assertTrue(moves.isEmpty() && opens.isEmpty()) }
+        onNodeWithTag("wideFixtureMove-42", useUnmergedTree = true).performClick()
+        runOnIdle { assertEquals(listOf(42L), moves); assertTrue(opens.isEmpty()) }
+        onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()
+
+        runOnIdle { actionEnabled = false }
+        onNodeWithTag("chatListRow-99").performMouseInput { rightClick() }
+        onNodeWithTag("wideFixtureMove-99", useUnmergedTree = true).assertIsNotEnabled()
+        runOnIdle { assertEquals(listOf(42L), moves); actionScope = Any() }
+        onNodeWithTag("wideFixtureMove-99").assertDoesNotExist()
+        onNodeWithTag("chatListRow-99").performClick()
+        runOnIdle { assertEquals(listOf(99L), opens) }
+
+        runOnIdle { viewport = 1120; actionEnabled = true }
+        assertEquals(300f, bounds("workspaceWideChatList").width, 1f,
+            "Do not enlarge the list at the minimum right-panel width")
+        onNodeWithTag("wideFixtureRightPane").assertIsDisplayed()
+        onNodeWithTag("wideFixtureMove-42").assertDoesNotExist()
     }
 
     private fun writeFrame(name:String, frame:ImageBitmap) {
