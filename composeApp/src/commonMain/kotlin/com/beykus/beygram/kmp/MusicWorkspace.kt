@@ -1047,6 +1047,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     val telegramActions = rememberTelegramMusicActions(s,telegramMusic)
     val playTelegramMusic = telegramActions?.playChat
     val recentStore = rememberTelegramRecentHistory(s,telegramMusic)
+    val playlists = rememberTelegramLocalPlaylists(telegramMusic)
     // App-lifetime catalog transport: owned by the music workspace frame, not individual tabs,
     // so closing a catalog panel or leaving the music screen never kills its HTTP engine.
     val runtime = remember { MusicRuntime() }
@@ -1247,7 +1248,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     layout(child.width, child.height) { if (!playerExpanded) child.place(0, 0) }
                 }) {
                     CompositionLocalProvider(LocalMusicRuntime provides runtime, LocalTelegramMusicLibrary provides libraryBinding,
-                        LocalTelegramRecentStore provides recentStore) {
+                        LocalTelegramRecentStore provides recentStore, LocalTelegramPlaylistStore provides playlists) {
                         MusicLibraryScreen(
                             s,
                             onBack = { if (!playerExpanded) showMusic(false) },
