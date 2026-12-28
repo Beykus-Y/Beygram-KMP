@@ -24,6 +24,25 @@ internal fun muteFixtureSettings(inherited: Boolean, duration: Int) = buildJsonO
     put("disable_mention_notifications", true)
 }
 
+/**
+ * The pinned typed TL serializer emits the concrete nested
+ * ChatNotificationSettings fields without an @type discriminator. The native
+ * command itself must still carry the exact @type and chat_id. Compare every
+ * non-mute payload field, not just a subset of required values.
+ */
+internal fun assertNativeMutePayload(
+    request: JsonObject, chatId: Long, desired: Boolean, prior: JsonObject,
+) {
+    assertEquals("setChatNotificationSettings", request.getValue("@type").jsonPrimitive.content)
+    assertEquals(chatId, request.getValue("chat_id").jsonPrimitive.long)
+    val payload = request.getValue("notification_settings").jsonObject
+    payload["@type"]?.let { assertEquals("chatNotificationSettings", it.jsonPrimitive.content) }
+    assertFalse(payload["use_default_mute_for"]?.jsonPrimitive?.boolean ?: false)
+    assertEquals(if (desired) Int.MAX_VALUE else 0, payload["mute_for"]?.jsonPrimitive?.int ?: 0)
+    val excluded = setOf("@type", "use_default_mute_for", "mute_for")
+    assertEquals(prior.filterKeys { it !in excluded }, payload.filterKeys { it !in excluded })
+}
+
 class ChatMuteNativeTest {
     private suspend fun awaitMute(condition: () -> Boolean) = withTimeout(6_000) {
         while (!condition()) delay(10)
@@ -77,19 +96,13 @@ class ChatMuteNativeTest {
                 val pre = muteFixtureSettings(true, 0)
                 toggle(42L).getOrThrow()
                 assertTrue(muted(42L))
-                val first = writes().single().getValue("notification_settings").jsonObject
-                assertFalse(first["use_default_mute_for"]?.jsonPrimitive?.boolean ?: false)
-                assertEquals(Int.MAX_VALUE, first.getValue("mute_for").jsonPrimitive.int)
-                val untouched = pre.filterKeys { it !in setOf("use_default_mute_for", "mute_for") }
-                assertEquals(untouched, first.filterKeys { it in untouched.keys })
+                assertNativeMutePayload(writes().single(), 42L, desired = true, prior = pre)
                 native.setFixtureMuteScope(PRIVATE, 7200)
                 // Explicit choice wins the default; unmute is also an explicit 0.
                 toggle(42L, profile = true).getOrThrow()
                 assertFalse(muted(42L))
-                val second = writes().last().getValue("notification_settings").jsonObject
-                assertFalse(second["use_default_mute_for"]?.jsonPrimitive?.boolean ?: false)
-                assertEquals(0, second["mute_for"]?.jsonPrimitive?.int ?: 0)
-                assertEquals(untouched, second.filterKeys { it in untouched.keys })
+                assertEquals(2, writes().size)
+                assertNativeMutePayload(writes().last(), 42L, desired = false, prior = pre)
 
                 // Ok without native mutation is not confirmation.
                 native.applyMuteOnRequest = false
