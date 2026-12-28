@@ -120,15 +120,27 @@ class DesktopAdaptiveWorkspaceTest {
             capture("thread-640")
 
             // No provider switch or online playback: Telegram is the native fixture's
-            // actual default library. The query stays in the same composed catalog.
+            // actual default library. Authorization alone must not enable its query.
+            val musicGateway = gateway.telegramMusicGateway
             onNodeWithTag("musicNavButton").performClick()
-            waitUntil(timeoutMillis = 10_000) { exists("workspaceDesktopMusicPane") && exists("telegramMusicQuery") }
+            waitUntil(timeoutMillis = 10_000) {
+                musicGateway.currentIdentity()?.owner == native.selfUserId &&
+                    exists("workspaceDesktopMusicPane") && exists("telegramMusicQuery")
+            }
+            onNodeWithTag("telegramMusicQuery").assertIsNotEnabled()
             onNodeWithTag("musicPlayAfterglow").performClick()
             waitUntil(timeoutMillis = 8_000) {
                 deck.loads.get() == 1 && deck.playing.get() && exists("miniPlayPause")
             }
             onNodeWithTag("miniPlayPause", useUnmergedTree = true).performClick()
             waitUntil(timeoutMillis = 5_000) { !deck.playing.get() }
+            // The scripted TDLib does not emit a connection update on authorization.
+            // Deliver the real native event and wait for its effect on the catalog UI.
+            native.emitConnectionState("connectionStateReady")
+            waitUntil(timeoutMillis = 8_000) {
+                musicGateway.currentIdentity()?.owner == native.selfUserId && musicGateway.connectedNow() &&
+                    onAllNodes(hasTestTag("telegramMusicQuery") and isEnabled()).fetchSemanticsNodes().size == 1
+            }
             onNodeWithTag("telegramMusicQuery").performTextReplacement("Local query")
             for (viewport in listOf(640, 780, 1024, 1440, 2048)) {
                 resize(viewport)
