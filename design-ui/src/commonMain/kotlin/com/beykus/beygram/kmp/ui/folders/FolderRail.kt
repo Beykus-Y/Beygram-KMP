@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -116,8 +117,10 @@ fun FolderRail(
                         indication = null,
                         role = Role.Tab,
                         onClick = { onSelectFolder(tab.id) },
+                        onLongClickLabel = if (onLongPressFolder != null) "Управление папками" else null,
                         onLongClick = onLongPressFolder?.let { handler -> { handler(tab.id) } },
                     )
+                    .testTag("railFolderTab-${tab.id ?: "main"}")
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics {
                         selected = active
