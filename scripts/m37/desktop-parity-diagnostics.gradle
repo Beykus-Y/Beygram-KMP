@@ -11,10 +11,15 @@ gradle.projectsEvaluated {
         task.afterTest { descriptor, result ->
             task.logger.lifecycle("PARITY_TEST_END " + descriptor.className + "." + descriptor.name +
                 " " + result.resultType + " elapsedMs=" + (result.endTime-result.startTime))
+            if (descriptor.className?.endsWith('YandexMusicPanelTest') && result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+                result.exceptions.each { failure ->
+                    task.logger.error("ALBUM_OCCURRENCE_FAILURE " + descriptor.name, failure)
+                }
+            }
         }
         task.onOutput { descriptor, event ->
             event.message.readLines().each { line ->
-                if (line.startsWith('M34_PHASE ') || line.startsWith('M37_CHAT_PHASE ') || line.startsWith('M37_CHAT_PCM '))
+                if (line.startsWith('M34_PHASE ') || line.startsWith('M37_CHAT_PHASE ') || line.startsWith('M37_CHAT_PCM ') || line.startsWith('ALBUM_OCCURRENCE_STEP '))
                     task.logger.lifecycle(line)
             }
         }

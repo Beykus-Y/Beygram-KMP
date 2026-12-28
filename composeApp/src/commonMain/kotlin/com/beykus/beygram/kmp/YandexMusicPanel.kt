@@ -52,6 +52,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +70,9 @@ import com.beykus.beygram.kmp.music.Lookup
 import com.beykus.beygram.kmp.music.PlaybackStream
 import com.beykus.beygram.kmp.music.MusicTransport
 import com.beykus.beygram.kmp.music.Track
+import com.beykus.beygram.kmp.music.YandexAlbum
+import com.beykus.beygram.kmp.music.YandexAlbumDetails
+import com.beykus.beygram.kmp.music.validYandexAlbumId
 import com.beykus.beygram.kmp.music.YandexDeviceCode
 import com.beykus.beygram.kmp.music.YandexMusic
 import com.beykus.beygram.kmp.music.YandexMusicConfig
@@ -98,9 +103,35 @@ import kotlin.random.Random
 
 private data class YandexLibraryAuthority(val generation: Int,val accountUid: String,val revision: Int)
 
+private data class YandexAlbumShelf(
+    val authority: YandexLibraryAuthority, val albums: List<YandexAlbum> = emptyList(),
+    val busy: Boolean = false, val note: String = "",
+)
+private data class YandexAlbumSearchBinding(
+    val authority: YandexLibraryAuthority, val query: String, val nonce: Int, val tracks: List<Track>,
+)
+
 private sealed interface YandexCollectionPage {
     data object Liked : YandexCollectionPage
     data class Playlist(val playlist: YandexPlaylist) : YandexCollectionPage
+    data class Album(val id: String, val seed: YandexAlbum?, val authority: YandexLibraryAuthority, val fromSearch: Boolean) : YandexCollectionPage
+}
+
+private data class AlbumOccurrence(
+    val page: YandexCollectionPage.Album, val ticket: Long, val source: List<Track>, val index: Int,
+) {
+    fun matches(track: Track): Boolean = source.getOrNull(index) == track
+}
+
+private class AlbumQueueBinding(
+    val page: YandexCollectionPage.Album, val ticket: Long, val source: List<Track>, val queue: List<QueueTrack>,
+) {
+    fun activeIndex(session: MusicSession, candidate: AlbumOccurrence): Int? =
+        session.queueIndex.takeIf {
+            candidate.page === page && candidate.ticket == ticket && candidate.source === source &&
+                it in queue.indices && session.currentTrack === queue[it] &&
+                session.queue.size == queue.size && session.queue.indices.all { i -> session.queue[i] === queue[i] }
+        }
 }
 
 private fun Lookup<*>.catalogDescription(): String = when (this) {
@@ -533,6 +564,10 @@ internal fun YandexMusicPanel(
     var likedTracks by remember { mutableStateOf(emptyList<Track>()) }
     var playlists by remember { mutableStateOf(emptyList<YandexPlaylist>()) }
     var libraryAuthority by remember { mutableStateOf<YandexLibraryAuthority?>(null) }
+    var albumShelf by remember { mutableStateOf<YandexAlbumShelf?>(null) }
+    var albumQueueBinding by remember { mutableStateOf<AlbumQueueBinding?>(null) }
+    var albumQueueSerial by remember { mutableStateOf(0L) }
+    var collectionAlbumDetails by remember { mutableStateOf<YandexAlbumDetails?>(null) }
     var collectionTicket by remember { mutableStateOf(0L) }
     var openPage by remember { mutableStateOf<YandexCollectionPage?>(null) }
     var collectionTracks by remember { mutableStateOf(emptyList<Track>()) }
@@ -556,6 +591,7 @@ internal fun YandexMusicPanel(
     var results by remember { mutableStateOf(emptyList<Track>()) }
     var searchBusy by remember { mutableStateOf(false) }
     var searchNote by remember { mutableStateOf("") }
+    var searchAlbumBinding by remember { mutableStateOf<YandexAlbumSearchBinding?>(null) }
     var searchNonce by remember { mutableStateOf(0) }
     var immediateSearch by remember { mutableStateOf(false) }
     var resolving by remember { mutableStateOf<String?>(null) }
@@ -564,10 +600,15 @@ internal fun YandexMusicPanel(
     fun closeCollection() {
         collectionTicket++
         controller.cancel("playlist")
+        collectionAlbumDetails = null
         openPage = null; collectionTracks = emptyList(); collectionNote = ""; collectionBusy = false
     }
 
     val signInGeneration = controller.signInGeneration
+    fun currentAuthority(authority: YandexLibraryAuthority?): Boolean =
+        scope.isActive && authority != null && libraryAuthority == authority && controller.signInGeneration == authority.generation &&
+            uid == authority.accountUid && libraryReload == authority.revision && controller.tokens != null
+
     LaunchedEffect(signInGeneration, libraryReload) {
         if (controller.tokens == null) return@LaunchedEffect
         val generation = signInGeneration
@@ -576,6 +617,7 @@ internal fun YandexMusicPanel(
         suspend fun <T> read(owner: String,block: suspend (YandexMusic) -> Lookup<T>): Lookup<T> =
             controller.authorizedCatalogRead(generation,::currentLibrary,expectedUid=owner,block=block)
         uid = null; likedIds = emptySet(); likedTracks = emptyList(); playlists = emptyList(); libraryAuthority = null
+        albumShelf = null
         resolving = null; likingId = null
         closeCollection()
         waveTracks = emptyList(); waveSessionId = null; waveBatchId = null; waveQueue = emptyList()
@@ -632,6 +674,30 @@ internal fun YandexMusicPanel(
         }
     }
 
+    // The optional album shelf is independent of the existing likes/playlists load.
+    LaunchedEffect(libraryAuthority, signInGeneration, libraryReload) {
+        val authority = libraryAuthority ?: return@LaunchedEffect
+        fun current() = currentAuthority(authority)
+        if (!current()) return@LaunchedEffect
+        albumShelf = YandexAlbumShelf(authority, busy = true)
+        try {
+            val res = controller.authorizedCatalogRead(authority.generation, ::current, expectedUid = authority.accountUid) {
+                it.likedAlbums(authority.accountUid)
+            }
+            if (!current()) return@LaunchedEffect
+            albumShelf = when (res) {
+                is Lookup.Found -> YandexAlbumShelf(authority, albums = res.value)
+                else -> YandexAlbumShelf(authority, note = res.catalogDescription())
+            }
+        } catch (_: TimeoutCancellationException) {
+            if (current()) albumShelf = YandexAlbumShelf(authority, note = "Альбомы не загрузились вовремя.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (current()) albumShelf = YandexAlbumShelf(authority, note = "Не удалось загрузить альбомы.")
+        }
+    }
+
     LaunchedEffect(waveSettingsOpen, signInGeneration) {
         if (!waveSettingsOpen || waveServerCatalog != null) return@LaunchedEffect
         try {
@@ -645,36 +711,42 @@ internal fun YandexMusicPanel(
     }
 
     // Smooth search: debounce typing, cancel stale queries, and let the button search immediately.
-    LaunchedEffect(signInGeneration, query, searchNonce) {
+    LaunchedEffect(signInGeneration, query, searchNonce, libraryAuthority) {
         if (controller.tokens == null) return@LaunchedEffect
         val q = query.trim()
-        if (q.isEmpty()) {
-            results = emptyList(); searchNote = ""; searchBusy = false
-            return@LaunchedEffect
-        }
+        val generation = signInGeneration
+        val nonce = searchNonce
+        val authority = libraryAuthority?.takeIf(::currentAuthority)
+        fun current() = scope.isActive && controller.signInGeneration == generation &&
+            controller.tokens != null && query.trim() == q && searchNonce == nonce &&
+            (authority == null || currentAuthority(authority))
+        results = emptyList(); searchAlbumBinding = null; searchNote = ""; searchBusy = false
+        if (q.isEmpty()) return@LaunchedEffect
         if (!immediateSearch) delay(350)
+        if (!current()) return@LaunchedEffect
         immediateSearch = false
         searchBusy = true
-        searchNote = ""
         try {
-            when (val res = authorized { api.search(q) }) {
+            val res = if (authority == null) authorized { api.search(q) }
+            else controller.authorizedCatalogRead(generation, ::current, expectedUid = authority.accountUid) { it.search(q) }
+            if (!current()) return@LaunchedEffect
+            when (res) {
                 is Lookup.Found -> {
                     results = res.value.take(30)
-                    if (query.trim() == q) searchNote = if (results.isEmpty()) "Ничего не найдено." else ""
+                    if (authority != null) searchAlbumBinding = YandexAlbumSearchBinding(authority, q, nonce, results)
+                    searchNote = if (results.isEmpty()) "Ничего не найдено." else ""
                 }
-                is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> {
-                    if (query.trim() == q) searchNote = res.catalogDescription()
-                }
-                Lookup.Unauthorized -> if (query.trim() == q) searchNote = "Сессия истекла. Войдите снова."
+                is Lookup.Invalid, Lookup.Missing, is Lookup.Retry -> searchNote = res.catalogDescription()
+                Lookup.Unauthorized -> searchNote = "Сессия истекла. Войдите снова."
             }
         } catch (_: TimeoutCancellationException) {
-            if (query.trim() == q) searchNote = "Запрос не успел завершиться. Попробуйте ещё раз."
+            if (current()) searchNote = "Запрос не успел завершиться. Попробуйте ещё раз."
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            if (query.trim() == q) searchNote = "Не удалось выполнить запрос."
+            if (current()) searchNote = "Не удалось выполнить запрос."
         } finally {
-            if (query.trim() == q) searchBusy = false
+            if (current()) searchBusy = false
         }
     }
 
@@ -696,35 +768,44 @@ internal fun YandexMusicPanel(
         ?.substringBefore(':')
     val activeYandexPlaying = session.status.playing || session.status.starting
 
-    fun currentAuthority(authority: YandexLibraryAuthority?): Boolean =
-        authority != null && libraryAuthority == authority && controller.signInGeneration == authority.generation &&
-            uid == authority.accountUid && libraryReload == authority.revision && controller.tokens != null
 
     fun playTrack(track: Track, queueSource: List<Track> = listOf(track),
                   authority: YandexLibraryAuthority? = null, stillWanted: () -> Boolean = { true },
-                  report: (String) -> Unit) {
+                  occurrence: AlbumOccurrence? = null,
+                  report: (String) -> Unit): Boolean {
         val generation = controller.signInGeneration
-        fun current() = controller.signInGeneration == generation && controller.tokens != null && stillWanted() &&
-            (authority == null || currentAuthority(authority))
-        if (!current() || resolving != null) return
-        val toggleActive = activeYandexTrackId == track.id.id && session.error.isBlank()
+        fun current() = scope.isActive && controller.signInGeneration == generation && controller.tokens != null && stillWanted() &&
+            (authority == null || currentAuthority(authority)) &&
+            (occurrence == null || (authority == occurrence.page.authority && openPage === occurrence.page &&
+                collectionTicket == occurrence.ticket && collectionTracks === occurrence.source &&
+                queueSource === occurrence.source && occurrence.matches(track)))
+        if (!current() || resolving != null) return false
+        val capturedAlbumQueue = albumQueueBinding
+        fun exactAlbumOccurrenceActive(): Boolean = occurrence != null &&
+            albumQueueBinding === capturedAlbumQueue &&
+            capturedAlbumQueue?.activeIndex(session, occurrence) == occurrence.index && session.error.isBlank()
+        val toggleActive = if (occurrence != null) exactAlbumOccurrenceActive()
+            else activeYandexTrackId == track.id.id && session.error.isBlank()
         resolving = track.id.id
         report("")
         controller.launch("resolve",scope) {
             try {
                 if (toggleActive) {
-                    if (authority == null) { if (current()) session.toggle() }
-                    else controller.authorizedCatalogRead(authority.generation,::current,authority.accountUid,
-                        onFound={ session.toggle() }) { Lookup.Found(Unit) }
+                    fun currentToggle() = current() && (occurrence == null || exactAlbumOccurrenceActive())
+                    if (authority == null) { if (currentToggle()) session.toggle() }
+                    else controller.authorizedCatalogRead(authority.generation,::currentToggle,authority.accountUid,
+                        onFound={ if (currentToggle()) session.toggle() }) { Lookup.Found(Unit) }
                     return@launch
                 }
                 fun playResolved(stream: PlaybackStream) {
+                    if (!current()) return
                     val source = queueSource.ifEmpty { listOf(track) }
-                    val start = source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                    val start = occurrence?.index ?: source.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                    val albumQueueKey = occurrence?.let { "album-${session.playbackGeneration}-${++albumQueueSerial}" }
                     val queue = source.mapIndexed { index,item ->
                         val isCurrent = item.id == track.id && index == start
                         QueueTrack(
-                            key = "yandex:${item.id.id}:$index",
+                            key = "yandex:${item.id.id}:" + (albumQueueKey?.let { "$it-$index" } ?: "$index"),
                             catalogProvider = item.id.provider,
                             catalogVisibility = item.visibility,
                             title = item.title,
@@ -746,6 +827,8 @@ internal fun YandexMusicPanel(
                             },
                         )
                     }
+                    if (!current()) return
+                    if (occurrence != null) albumQueueBinding = AlbumQueueBinding(occurrence.page, occurrence.ticket, source, queue)
                     session.playQueue(queue,start)
                 }
                 val res = if (authority == null) authorized { api.resolve(track.id) }
@@ -765,6 +848,7 @@ internal fun YandexMusicPanel(
                 if (controller.signInGeneration == generation) resolving = null
             }
         }
+        return true
     }
 
     fun toggleLike(track: Track, authority: YandexLibraryAuthority? = libraryAuthority,
@@ -892,6 +976,7 @@ internal fun YandexMusicPanel(
         val ticket = ++collectionTicket
         controller.cancel("playlist")
         openPage = page
+        collectionAlbumDetails = null
         collectionTracks = emptyList()
         collectionNote = ""
         val address = playlist.address
@@ -928,6 +1013,41 @@ internal fun YandexMusicPanel(
         }
     }
 
+    fun openAlbum(id: String, seed: YandexAlbum?, authority: YandexLibraryAuthority, fromSearch: Boolean,
+                  stillWanted: () -> Boolean) {
+        if (!currentAuthority(authority) || !stillWanted() || !validYandexAlbumId(id)) return
+        val page = YandexCollectionPage.Album(id, seed, authority, fromSearch)
+        val ticket = ++collectionTicket
+        controller.cancel("playlist")
+        openPage = page
+        collectionAlbumDetails = null
+        collectionTracks = emptyList()
+        collectionNote = ""
+        collectionBusy = true
+        fun current() = currentAuthority(authority) && collectionTicket == ticket && openPage == page && stillWanted()
+        controller.launch("playlist", scope) {
+            try {
+                val res = controller.authorizedCatalogRead(authority.generation, ::current, expectedUid = authority.accountUid,
+                    onFound = { detail ->
+                        if (current()) {
+                            collectionAlbumDetails = detail
+                            collectionTracks = detail.tracks
+                        }
+                    }) { it.albumDetails(id) }
+                if (!current()) return@launch
+                if (res !is Lookup.Found) collectionNote = res.catalogDescription()
+            } catch (_: TimeoutCancellationException) {
+                if (current()) collectionNote = "Альбом не загрузился вовремя. Попробуйте ещё раз."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (current()) collectionNote = "Не удалось загрузить альбом."
+            } finally {
+                if (current()) collectionBusy = false
+            }
+        }
+    }
+
     fun logout() {
         // Sign-out belongs to the player owner and survives leaving this panel.
         pending = null
@@ -942,9 +1062,9 @@ internal fun YandexMusicPanel(
     val wavePlaying = waveActive && session.status.playing
 
     // Collection page replaces the panel body (reference collection screen behaviour).
-    val page = openPage
+    val page = openPage?.takeUnless { it is YandexCollectionPage.Album && !currentAuthority(it.authority) }
     if (page != null) {
-        val displayedAuthority = libraryAuthority
+        val displayedAuthority = (page as? YandexCollectionPage.Album)?.authority ?: libraryAuthority
         val displayedTicket = collectionTicket
         fun currentPage() = currentAuthority(displayedAuthority) && openPage == page && collectionTicket == displayedTicket
         val title: String
@@ -967,13 +1087,35 @@ internal fun YandexMusicPanel(
                 coverUrl = page.playlist.artworkUrl
                 tracks = collectionTracks
             }
+            is YandexCollectionPage.Album -> {
+                val detail = collectionAlbumDetails
+                val album = detail?.album ?: page.seed
+                title = album?.title ?: "Альбом"
+                subtitle = listOfNotNull(
+                    album?.artist?.takeIf { it.isNotBlank() }, album?.year?.toString(),
+                    album?.trackCount?.let { "$it треков" }, detail?.genre?.takeIf { it.isNotBlank() },
+                    detail?.labels?.joinToString(", ")?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                coverUrl = album?.artworkUrl
+                tracks = collectionTracks
+            }
+        }
+        val albumPage = page as? YandexCollectionPage.Album
+        val activeAlbumIndex = albumPage?.let {
+            albumQueueBinding?.activeIndex(session, AlbumOccurrence(it, displayedTicket, tracks, 0))
+        }
+        fun playCollectionOccurrence(index: Int, track: Track): Boolean {
+            val authority = displayedAuthority ?: return false
+            val occurrence = albumPage?.let { AlbumOccurrence(it, displayedTicket, tracks, index) }
+            return playTrack(track, tracks, authority, ::currentPage, occurrence) { collectionNote = it }
         }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
                     onClick = { closeCollection() },
                     modifier = Modifier.testTag("yandexCollectionBack"),
-                ) { Text("← К библиотеке", color = p.accentInk, fontWeight = FontWeight.SemiBold) }
+                ) { Text(if (page is YandexCollectionPage.Album && page.fromSearch) "← К поиску" else "← К библиотеке",
+                    color = p.accentInk, fontWeight = FontWeight.SemiBold) }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { logout() }) { Text("Выйти", color = p.muted) }
             }
@@ -981,7 +1123,7 @@ internal fun YandexMusicPanel(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    YandexCoverBox(coverUrl, Modifier.size(96.dp), corner = 18.dp, symbol = "♥", symbolSize = 32.sp)
+                    YandexCoverBox(coverUrl, Modifier.size(96.dp), corner = 18.dp, symbol = if (page is YandexCollectionPage.Album) "♫" else "♥", symbolSize = 32.sp)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(title, style = MaterialTheme.typography.h6, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -989,7 +1131,7 @@ internal fun YandexMusicPanel(
                         if (tracks.isNotEmpty() && session.streamSupported) {
                             Spacer(Modifier.height(4.dp))
                             Button(
-                                onClick = { displayedAuthority?.let { playTrack(tracks.first(),tracks,it,::currentPage) { collectionNote = it } } },
+                                onClick = { playCollectionOccurrence(0, tracks.first()) },
                                 enabled = resolving == null && session.error.isBlank(),
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
@@ -1023,6 +1165,8 @@ internal fun YandexMusicPanel(
                     activeTrackId = activeYandexTrackId,
                     activePlaying = activeYandexPlaying,
                     onPlay = { track -> displayedAuthority?.let { playTrack(track,tracks,it,::currentPage) { collectionNote = it } } },
+                    activeOccurrenceIndex = activeAlbumIndex,
+                    onPlayOccurrence = if (albumPage != null) ::playCollectionOccurrence else null,
                     onLike = { track -> displayedAuthority?.let { toggleLike(track,it,::currentPage) } },
                 )
             }
@@ -1130,6 +1274,9 @@ internal fun YandexMusicPanel(
         }
     }
     val searchResults: @Composable () -> Unit = {
+        val binding = searchAlbumBinding
+        fun bindingCurrent() = binding != null && searchAlbumBinding === binding && currentAuthority(binding.authority) &&
+            query.trim() == binding.query && searchNonce == binding.nonce && results == binding.tracks
         if (results.isNotEmpty()) {
             YandexTrackListCard(
                 title = "Результаты поиска · ${results.size}",
@@ -1143,6 +1290,12 @@ internal fun YandexMusicPanel(
                 activePlaying = activeYandexPlaying,
                 onPlay = { track -> playTrack(track, results) { note = it } },
                 onLike = { track -> toggleLike(track) },
+                onOpenAlbum = if (binding != null && bindingCurrent()) { track ->
+                    val id = track.albumId
+                    if (id != null && bindingCurrent() && track in binding.tracks) {
+                        openAlbum(id, null, binding.authority, fromSearch = true, stillWanted = ::bindingCurrent)
+                    }
+                } else null,
             )
         }
     }
@@ -1354,7 +1507,49 @@ internal fun YandexMusicPanel(
                             }
                         }
                     }
-                } else if (!libraryBusy && libraryNote.isBlank() && likedIds.isEmpty() && likedTracks.isEmpty()) {
+                }
+                val shelf = albumShelf?.takeIf { currentAuthority(it.authority) }
+                if (shelf != null) {
+                    if (shelf.busy || shelf.note.isNotBlank() || shelf.albums.isNotEmpty()) {
+                        Text("АЛЬБОМЫ", color = p.text.copy(alpha = 0.65f), fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+                    }
+                    if (shelf.busy) Text("Загружаем альбомы…", color = p.muted, style = MaterialTheme.typography.caption)
+                    if (shelf.note.isNotBlank()) Text(shelf.note, color = p.text, style = MaterialTheme.typography.body2)
+                    if (shelf.albums.isNotEmpty()) {
+                        if (compact) {
+                            shelf.albums.chunked(2).forEach { group ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    group.forEach { album ->
+                                        key(album.id) {
+                                            YandexAlbumCard(album, Modifier.weight(1f)) {
+                                                openAlbum(album.id, album, shelf.authority, fromSearch = false) {
+                                                    albumShelf === shelf && album in shelf.albums
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (group.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                shelf.albums.forEach { album ->
+                                    key(album.id) {
+                                        YandexAlbumCard(album, Modifier.width(144.dp)) {
+                                            openAlbum(album.id, album, shelf.authority, fromSearch = false) {
+                                                albumShelf === shelf && album in shelf.albums
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!libraryBusy && libraryNote.isBlank() && likedIds.isEmpty() && likedTracks.isEmpty() &&
+                    playlists.isEmpty() && shelf != null && !shelf.busy && shelf.note.isBlank() && shelf.albums.isEmpty()) {
                     Text(
                         "Библиотека пуста. Поставьте лайк треку или создайте плейлист в Яндекс Музыке.",
                         style = MaterialTheme.typography.body2,
@@ -1714,6 +1909,21 @@ internal fun YandexPlaylistCard(playlist: YandexPlaylist, onClick: () -> Unit) {
 }
 
 @Composable
+private fun YandexAlbumCard(album: YandexAlbum, modifier: Modifier, onOpen: () -> Unit) {
+    val p = workspaceColors()
+    Column(modifier.clip(RoundedCornerShape(workspaceGeometry().cardRadius))
+        .clickable(role = Role.Button, onClick = onOpen).testTag("yandexAlbum-${album.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        YandexCoverBox(album.artworkUrl, Modifier.fillMaxWidth().height(116.dp), corner = 14.dp,
+            symbol = "♫", symbolSize = 24.sp)
+        Text(album.title, color = p.text, style = MaterialTheme.typography.subtitle2,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString()).joinToString(" · "),
+            color = p.muted, style = MaterialTheme.typography.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 internal fun YandexTrackListCard(
     title: String,
     tracks: List<Track>,
@@ -1726,6 +1936,9 @@ internal fun YandexTrackListCard(
     activePlaying: Boolean = false,
     onPlay: (Track) -> Unit,
     onLike: (Track) -> Unit,
+    onOpenAlbum: ((Track) -> Unit)? = null,
+    activeOccurrenceIndex: Int? = null,
+    onPlayOccurrence: ((Int, Track) -> Boolean)? = null,
 ) {
     val p = workspaceColors()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1742,11 +1955,11 @@ internal fun YandexTrackListCard(
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 tracks.forEachIndexed { index, track ->
-                    key(track.id) {
+                    key(track.id, index) {
                         if (index > 0) {
                             Divider(color = p.text.copy(alpha = 0.08f), modifier = Modifier.padding(start = 70.dp))
                         }
-                        val isActive = activeTrackId == track.id.id
+                        val isActive = if (onPlayOccurrence == null) activeTrackId == track.id.id else activeOccurrenceIndex == index
                         YandexTrackRow(
                             track = track,
                             liked = track.id.id in likedIds,
@@ -1756,8 +1969,11 @@ internal fun YandexTrackListCard(
                             liking = likingId == track.id.id,
                             isActive = isActive,
                             isPlaying = isActive && activePlaying,
-                            onPlay = { onPlay(track) },
+                            occurrenceIndex = index.takeIf { onPlayOccurrence != null },
+                            onPlay = { if (onPlayOccurrence != null) onPlayOccurrence(index, track) else { onPlay(track); true } },
                             onLike = { onLike(track) },
+                            onOpenAlbum = if (onOpenAlbum != null && track.albumId?.let(::validYandexAlbumId) == true)
+                                { { onOpenAlbum(track) } } else null,
                         )
                     }
                 }
@@ -1776,18 +1992,30 @@ private fun YandexTrackRow(
     liking: Boolean,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
-    onPlay: () -> Unit,
+    onPlay: () -> Boolean,
     onLike: () -> Unit,
+    onOpenAlbum: (() -> Unit)? = null,
+    occurrenceIndex: Int? = null,
 ) {
     val p = workspaceColors()
     val enabled = canPlay && (!busy || isActive) && !resolving
+    // Like the real chat-list menu action, both click surfaces and the direct
+    // accessibility action dispatch the same enabled + page/owner guarded
+    // callback. It remains safe when an accessibility client retains it after
+    // the Compose clickable node (and its feedback sound local) is detached.
+    val dispatchPlay: () -> Boolean = { enabled && onPlay() }
     Row(
         Modifier
             .fillMaxWidth()
             .then(if (isActive) Modifier.background(p.selection) else Modifier)
-            .then(if (enabled) Modifier.clickable(onClick = onPlay) else Modifier)
+            .then(if (enabled) Modifier.clickable(onClick = { dispatchPlay() }) else Modifier)
+            .then(if (enabled && occurrenceIndex != null) Modifier.semantics {
+                customActions = listOf(CustomAccessibilityAction(if (isPlaying) "Пауза" else "Слушать", dispatchPlay))
+            } else Modifier)
             .padding(horizontal = 12.dp, vertical = 9.dp)
-            .testTag(if (isActive) "yandexActiveTrackRow-${track.id.id}" else "yandexTrackRow-${track.id.id}"),
+            .testTag(if (occurrenceIndex != null) {
+                if (isActive) "yandexActiveAlbumTrack-$occurrenceIndex" else "yandexAlbumTrack-$occurrenceIndex"
+            } else if (isActive) "yandexActiveTrackRow-${track.id.id}" else "yandexTrackRow-${track.id.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         YandexCoverBox(
@@ -1814,6 +2042,11 @@ private fun YandexTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (onOpenAlbum != null) {
+                TextButton(onClick = onOpenAlbum, modifier = Modifier.testTag("yandexOpenAlbum-${track.id.id}")) {
+                    Text("Альбом", color = p.accentInk, style = MaterialTheme.typography.caption)
+                }
+            }
             val duration = formatDuration(track.durationMs)
             if (duration.isNotBlank()) {
                 Text(duration, style = MaterialTheme.typography.caption, color = p.muted)
@@ -1836,7 +2069,7 @@ private fun YandexTrackRow(
             )
         }
         if (canPlay) {
-            TextButton(enabled = enabled, onClick = onPlay) {
+            TextButton(enabled = enabled, onClick = { dispatchPlay() }) {
                 Text(
                     when {
                         resolving -> "…"

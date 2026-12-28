@@ -101,6 +101,67 @@ class YandexLibraryTest {
         }
     }
 
+    @Test fun stableLikedAlbumsAndNativeDiscVolumesUseExactCatalogPaths() = runTest {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("OAuth fixture-token", request.headers[HttpHeaders.Authorization])
+            assertEquals("api.music.yandex.net", request.url.host)
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/users/123/likes/albums" -> {
+                    assertEquals("true", request.url.parameters["rich"])
+                    json("""{"result":[
+                        {"album":{"id":100,"title":"Fixture first","artists":[{"name":"Fixture artist"}],"year":2025,"trackCount":3,
+                            "coverUri":"avatars.mds.yandex.net/get-mpic/100/%%"}},
+                        {"id":"200","title":"Fixture second"},
+                        {"album":{"id":"100","title":"Duplicate"}},
+                        {"album":{"id":"../x","title":"Invalid path"}}
+                    ]}""")
+                }
+                "/albums/100/with-tracks" -> json("""{"result":{"id":100,"title":"Fixture full","year":2025,
+                    "genre":"fixture genre","labels":[{"name":"Fixture label"}],"trackCount":4,
+                    "volumes":[[{"id":2,"title":"Disc one B"},{"id":1,"title":"Disc one A"}],
+                    [{"id":3,"title":"Blocked","available":false},{"id":2,"title":"Disc two B"},{"id":"../x","title":"Bad ID"}]]}}""")
+                "/albums/200/with-tracks" -> json("""{"result":{"id":100,"title":"Wrong album","volumes":[[{"id":9,"title":"Wrong track"}]]}}""")
+                "/albums/300/with-tracks" -> json("""{"result":{"id":300,"title":"Malformed","volumes":[{}]}}""")
+                "/albums/400/with-tracks" -> respond("{}", HttpStatusCode.Unauthorized)
+                "/albums/500/with-tracks" -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                "/albums/600/with-tracks" -> json("""{"result":{"id":600,"title":"Malformed rows","volumes":[[{},null,{"id":"../x","title":"Unsafe"},{"id":7,"title":null}]]}}""")
+                "/albums/700/with-tracks" -> json("""{"result":{"id":700,"title":"Valid empty","volumes":[[]]}}""")
+                "/albums/800/with-tracks" -> json("""{"result":{"id":800,"title":"Unavailable tracks","volumes":[[{"id":7,"available":false},{}]]}}""")
+                else -> error("Unexpected synthetic request ${request.url}")
+            }
+        }
+        val net = MusicTransport(engine)
+        try {
+            val api = YandexMusic(net, YandexMusicConfig(), { "fixture-token" })
+            val albums = assertIs<Lookup.Found<List<YandexAlbum>>>(api.likedAlbums("123")).value
+            assertEquals(listOf("100","200"), albums.map { it.id })
+            assertEquals("Fixture artist", albums.first().artist)
+            assertEquals(2025, albums.first().year)
+            assertEquals("https://avatars.mds.yandex.net/get-mpic/100/400x400", albums.first().artworkUrl)
+            val detail = assertIs<Lookup.Found<YandexAlbumDetails>>(api.albumDetails("100")).value
+            assertEquals("Fixture full", detail.album.title)
+            assertEquals("fixture genre", detail.genre)
+            assertEquals(listOf("Fixture label"), detail.labels)
+            assertEquals(listOf(listOf("2","1"),listOf("2")), detail.volumes.map { disc -> disc.map { it.id.id } })
+            assertEquals(listOf("100","100","100"), detail.tracks.map { it.albumId })
+            assertIs<Lookup.Invalid>(api.albumDetails("200"))
+            assertIs<Lookup.Invalid>(api.albumDetails("300"))
+            assertEquals(Lookup.Unauthorized, api.albumDetails("400"))
+            assertIs<Lookup.Retry>(api.albumDetails("500"))
+            assertIs<Lookup.Invalid>(api.albumDetails("600"))
+            assertTrue(assertIs<Lookup.Found<YandexAlbumDetails>>(api.albumDetails("700")).value.tracks.isEmpty())
+            assertTrue(assertIs<Lookup.Found<YandexAlbumDetails>>(api.albumDetails("800")).value.tracks.isEmpty())
+            val count = paths.size
+            assertIs<Lookup.Invalid>(api.albumDetails("../100"))
+            assertIs<Lookup.Invalid>(api.likedAlbums("123/other"))
+            assertEquals(count, paths.size)
+            assertTrue(paths.none { it.contains("download-info") })
+        } finally { net.close() }
+    }
+
     @Test fun playlistAddressesKeepOwnersDistinctAndAuthoredOrderWithoutViewerFallback() = runTest {
         val paths = mutableListOf<String>()
         val engine = MockEngine { request ->
