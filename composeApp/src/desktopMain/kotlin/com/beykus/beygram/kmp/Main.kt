@@ -61,6 +61,7 @@ private fun runBeyGramWindow(dir:Path,smoke:Boolean,report:String?,token:String?
                         }
                         App(
                             gateway = gateway,
+                            desktopWorkspace = true,
                             documentChooser = documents,
                             appearanceStore = appearance,
                             onLightChrome = { light, _ -> lightChrome = light },

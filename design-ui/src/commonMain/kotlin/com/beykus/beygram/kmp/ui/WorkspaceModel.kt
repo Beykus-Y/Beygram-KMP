@@ -226,9 +226,21 @@ data class DesktopChromeSlots(
     val compactLayout: Boolean = false,
     /** A visible host overlay owns system Back instead of the covered chat. */
     val chatBackEnabled: Boolean = true,
+    /** Platform presentation is independent of the number of panes that fit. */
+    val desktopWorkspace: Boolean = false,
+    val desktopInspectorFits: Boolean = false,
+    /** A desktop destination occupies the workspace feed; the rail stays mounted. */
+    val desktopMusicPane: (@Composable () -> Unit)? = null,
+    val onReturnToChats: (() -> Unit)? = null,
 )
 
 val LocalDesktopChrome = staticCompositionLocalOf { DesktopChromeSlots() }
 
 internal fun canSubmit(text: String, enabled: Boolean) = enabled && text.isNotBlank() && text.length <= 4096
 internal fun isTwoPane(widthDp: Float) = widthDp >= 880f
+
+/** Desktop keeps its navigation at every width, collapsing only the content panes. */
+fun desktopTwoPane(widthDp: Float) = widthDp >= 760f
+fun desktopMusicKeepsChatList(widthDp: Float) = widthDp >= 1050f
+fun desktopSidePanelFits(widthDp: Float, music: Boolean = false) =
+    widthDp >= (if (music) 1440f else 1120f)

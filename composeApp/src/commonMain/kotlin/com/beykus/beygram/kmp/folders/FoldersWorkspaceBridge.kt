@@ -115,6 +115,7 @@ fun FoldersWorkspaceRail(
     gateway: ChatFoldersGateway,
     modifier: Modifier = Modifier,
     labels: UiFolderTabLabels = UiFolderTabLabels.Russian,
+    onSelectionStarted: (() -> Unit)? = null,
     onFolderSelected: ((ChatListFilterTarget) -> Unit)? = null,
 ) {
     val snapshot by gateway.chatFolders.collectAsState()
@@ -131,6 +132,7 @@ fun FoldersWorkspaceRail(
             selectedFolderId = selectedId,
             onSelectFolder = { folderId ->
                 val target = if (folderId == null) ChatListFilterTarget.Main else ChatListFilterTarget.Folder(folderId)
+                onSelectionStarted?.invoke()
                 scope.launch {
                     gateway.selectChatList(target)
                     onFolderSelected?.invoke(target)

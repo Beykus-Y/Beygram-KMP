@@ -71,6 +71,10 @@ class DesktopDrawerNavigation {
     var callsRequests by mutableIntStateOf(0)
         private set
 
+    var chatsRequests by mutableIntStateOf(0)
+        private set
+
+    fun requestChats() { chatsRequests++ }
     fun requestCalls() { callsRequests++ }
     fun requestSaved() { savedRequests++ }
     fun requestContacts() { contactsRequests++ }
