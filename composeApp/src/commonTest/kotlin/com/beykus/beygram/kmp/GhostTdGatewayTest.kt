@@ -137,7 +137,8 @@ class GhostTdGatewayTest {
             )
             val gateway = TdGateway("fixture-only", native, controller)
             try {
-                gateway.start()
+                gateway.loginToReady()
+                val owner = requireNotNull(gateway.notificationOwner.first { it != null })
                 assertEquals(controller, gateway.ghost)
                 assertEquals(GhostRequestResult.Suppressed, gateway.sendTyping(42, true))
                 assertEquals(GhostRequestResult.Suppressed, gateway.sendTyping(42, false))
@@ -150,8 +151,18 @@ class GhostTdGatewayTest {
                 assertTrue(native.requestsOf("viewMessages").isEmpty())
                 assertTrue(native.requestsOf("openMessageContent").isEmpty())
 
-                // Per-chat Allow overrides the account switches for that chat only.
+                // A legacy unbound allowance is not permission in a live gateway.
                 controller.setChatException(42, GhostChatException.Allow)
+                controller.setChatException(43, GhostChatException.Block)
+                controller.setChatException(44, GhostChatException.Allow)
+                assertEquals(GhostRequestResult.Suppressed, gateway.markRead(42, listOf(7), true))
+                // An explicit choice under the exact verified account and fresh metadata
+                // overrides these account switches for the selected ordinary chat only.
+                assertEquals(GhostExceptionChange.Applied, gateway.setGhostChatException(
+                    owner, 42, GhostChatException.Inherit, GhostChatException.Allow,
+                ) { true })
+                assertEquals(mapOf(42L to GhostChatException.Allow, 43L to GhostChatException.Block),
+                    controller.config.chatExceptionsFor(owner.userId))
                 assertEquals(GhostRequestResult.Sent, gateway.sendTyping(42, true))
                 assertEquals(GhostRequestResult.Sent, gateway.markRead(42, listOf(7), true))
                 assertEquals(GhostRequestResult.Sent, gateway.openContent(42, 7))

@@ -506,13 +506,18 @@ class TdGateway internal constructor(
                 identityLock.withLock { recordSharedChatDenialLocked(receipt, request.chatId, fromWatch) }
             throw e
         }
-        if (response !is Chat || response.canEnterGhostArchive()) return response
+        if (response !is Chat) return response
         val matching = when (request) {
             is GetChat -> response.id == request.chatId
             is CreatePrivateChat -> response.id != 0L && (response.type as? ChatTypePrivate)?.userId == request.userId
             else -> false
         }
-        if (matching) identityLock.withLock { observeSharedChatLocked(receipt, response, fromWatch) }
+        if (matching && !response.canEnterGhostArchive()) {
+            identityLock.withLock { observeSharedChatLocked(receipt, response, fromWatch) }
+        } else if (matching && request is GetChat && ghostController.config.chats[response.id] == GhostChatException.Allow) {
+            // Re-attest a persisted allow only from an exact, ordinary native chat.
+            identityLock.withLock { rememberGhostAllowLocked(receipt, response) }
+        }
         return response
     }
 
@@ -867,7 +872,8 @@ class TdGateway internal constructor(
     private val musicGrants = MutableStateFlow<Set<MusicGrant>>(emptySet())
     private val musicFactsRevision = MutableStateFlow(0L)
 
-    private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }) { ghostController.config }
+    private val ghostAllowReceipts = MutableStateFlow<Map<Long, PinReceipt>>(emptyMap())
+    private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }, ::effectiveGhostException) { ghostController.config }
     private val archive = GhostMessageArchive()
     // Eligibility and retained snapshots must change together. Unknown chat metadata
     // is never permission; a stale history response may not reopen a revoked chat.
@@ -908,6 +914,66 @@ class TdGateway internal constructor(
     override val contactOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
+
+    private val timelineLinkGatewayToken = Any()
+
+    /** Actual native receipt changes only; a mounted card never polls or hydrates. */
+    internal val timelineLinkPreviewChanges: Flow<Long> by lazy {
+        merge(
+            pinAuthority.map { Unit }, pendingPinUpdates.map { Unit },
+            sharedChatDenialInProgress.map { Unit }, documentOwner.map { Unit },
+            identityProbeVersion.map { Unit }, mediaRevision.map { Unit },
+            allowedChats.map { Unit }, revokedMediaChats.map { Unit },
+        ).scan(0L) { revision, _ -> revision + 1L }
+    }
+
+    private fun captureTimelineLinkScope(chat: Long, receipt: PinReceipt): TimelineLinkPreviewScope? {
+        val owner = receipt.owner ?: return null
+        val stamp = globalPrivacyFacts(receipt, chat)?.linkPreviewChatStamp(chat) ?: return null
+        if (!callPrivacyCurrent(receipt)) return null
+        return TimelineLinkPreviewScope(timelineLinkGatewayToken, chat, owner, receipt.epoch, receipt.probe, receipt.generation, stamp)
+    }
+
+    /** Negative facts are scoped to the exact original native request receipt.
+     * No additional RPC, and no positive or other presentation capability. */
+    private suspend fun recordTimelineLinkDenials(receipt: PinReceipt?, chat: Long, messages: List<Message>) {
+        if (receipt == null || chat == 0L) return
+        val denied = messages.asSequence()
+            .filter { it.chatId == chat && it.id > 0L && it.hasTimelineLinkPrivacyDenial() }
+            .map { it.id }.toSet()
+        if (denied.isEmpty()) return
+        identityLock.withLock {
+            if (!callPrivacyCurrent(receipt)) return@withLock
+            val authority = pinAuthority.value?.takeIf {
+                it.source === receipt.source && it.owner == receipt.owner && it.epoch == receipt.epoch
+            } ?: return@withLock
+            val facts = authority.facts.denyLinkPreviewRows(chat, denied)
+            if (facts != authority.facts) pinAuthority.value = authority.copy(facts = facts)
+        }
+    }
+
+    private fun timelineLinkAllowed(scope: TimelineLinkPreviewScope, message: Long, revision: Long): Boolean {
+        val receipt = callPrivacyReceipt()
+        if (scope.gatewayToken !== timelineLinkGatewayToken || scope.owner != receipt.owner ||
+            scope.epoch != receipt.epoch || scope.probe != receipt.probe || scope.generation != receipt.generation) return false
+        val chat = scope.chat
+        val facts = globalPrivacyFacts(receipt, chat) ?: return false
+        return facts.linkPreviewChatStamp(chat) === scope.chatPrivacyStamp &&
+            facts.allowsLinkPreviewKey(chat, message) && allowedChats.value[chat] == true &&
+            !isDeletedMessage(chat, message) && effectiveRevision(chat, message) == revision &&
+            globalPrivacyFacts(receipt, chat) === facts
+    }
+
+    internal fun visibleTimelineLinkPreview(chat: Long, row: TextRow): com.beykus.beygram.kmp.ui.UiTimelineLinkPreview? {
+        val card = row.linkPreview ?: return null
+        if (card.scope.chat != chat || card.message != row.id || row.deleted ||
+            row.hasConcealedText || row.status != TextStatus.Sent ||
+            _previewConcealment.value.masks(chat, row.id, row.previewVersion)) return null
+        return card.display.takeIf {
+            timelineLinkAllowed(card.scope, row.id, card.revision) &&
+                !_previewConcealment.value.masks(chat, row.id, row.previewVersion)
+        }
+    }
     private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
     private fun currentMediaAccount(generation: Long): Boolean =
         identityVerified.value && !mediaResetting.value && mediaAccountRevision.value == generation
@@ -1148,7 +1214,7 @@ class TdGateway internal constructor(
         }
         if (!allowedToSend) return
         val result = try {
-            ghostGateway.openContent(ref.chatId, message)
+            dispatchGhostChatSignal(current = { voiceStillAllowed(ref) }) { it.openContent(ref.chatId, message) }
         } catch (e: CancellationException) {
             voiceMarkLock.withLock { voiceMarks.remove(key) }
             throw e
@@ -1986,6 +2052,7 @@ class TdGateway internal constructor(
             musicFactsRevision.update { it+1L }
             musicGrants.value = emptySet()
             revokedMediaChats.value = emptySet()
+            ghostAllowReceipts.value = emptyMap()
             allowedChats.value = emptyMap()
             issuedMedia.value = emptySet()
             deletedMedia.value = emptyMap()
@@ -2607,6 +2674,9 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
+        val linkReceipt = if (historical == null) callPrivacyReceipt(generation = generation)
+            .takeIf(::callPrivacyCurrent) else null
+        val initialLinkScope = linkReceipt?.let { captureTimelineLinkScope(chat, it) }
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
@@ -2618,13 +2688,19 @@ class TdGateway internal constructor(
             val remaining = targetLimit - messages.size
             val batchLimit = if (cursor == 0L) remaining else remaining + 1
             val request = GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)
-            val raw = if (historical == null) td.send(request).messages else (historical.dispatch(request) as Messages).messages
+            val requestSource = td
+            val raw = if (historical == null) requestSource.send(request).messages else (historical.dispatch(request) as Messages).messages
             if (!current()) return HistoryPage(emptyList())
             if (raw.isEmpty()) break
             val nonNull = raw.filterNotNull()
             val fresh = nonNull.filter { msg ->
                 (historical == null || (msg.chatId == chat && msg.id > 0L)) && (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
             }
+            // A duplicate exact row can contain a newer negative fact than
+            // the first copy. Never admit a foreign chat or unrelated cursor.
+            recordTimelineLinkDenials(linkReceipt?.takeIf { it.source === requestSource }, chat,
+                nonNull.filter { cursor == 0L || it.id <= cursor })
+            if (!current()) return HistoryPage(emptyList())
             totalRawCount += rawContribution(raw, cursor)
             if (fresh.isEmpty()) break
             messages += fresh
@@ -2637,8 +2713,10 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val globalReadOnly = historical?.globalReadOnly == true
+        val linkScope = initialLinkScope?.takeIf { nativeChat?.let { it.id == chat && it.canEnterGhostArchive() } == true }
         val currentRows = messages.filter { !globalReadOnly || (it.canEnterGlobalSearchContext() && historical?.globalRowAllowed?.invoke(it) == true) }
-            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt, includeMedia = !globalReadOnly) }.asReversed()
+            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt,
+                includeMedia = !globalReadOnly, linkScope = linkScope) }.asReversed()
         if (globalReadOnly) {
             // Search navigation has no authority to remember Ghost snapshots
             // or lease media. Keep the native cursor even for filtered rows.
@@ -2697,6 +2775,9 @@ class TdGateway internal constructor(
                 textStyles = current?.takeIf { !row.deleted && it.body == row.body }?.textStyles.orEmpty(),
                 hasConcealedText = current?.hasConcealedText == true && !row.deleted,
                 previewVersion = previewRequestedAt,
+                linkPreview = current?.takeIf { !row.deleted && it.body == row.body }?.linkPreview?.takeIf {
+                    timelineLinkAllowed(it.scope, row.id, it.revision)
+                },
             ).maskedByPreview(chat, _previewConcealment.value)
         }
         return if (current()) HistoryPage(rows, messages.map { it.id }, totalRawCount)
@@ -2712,25 +2793,32 @@ class TdGateway internal constructor(
         if (!current()) return null
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
+        val linkReceipt = if (historical == null) callPrivacyReceipt(generation = generation)
+            .takeIf(::callPrivacyCurrent) else null
+        val initialLinkScope = linkReceipt?.let { captureTimelineLinkScope(chat, it) }
         val globalReadOnly = historical?.globalReadOnly == true
         val archiveAt = if (globalReadOnly) archiveLock.withLock { archiveRevision } else -1L
         val request = GetMessage(chatId = chat,messageId = id)
-        val message = try { if (historical == null) td.send(request) else historical.dispatch(request) as Message }
+        val requestSource = td
+        val message = try { if (historical == null) requestSource.send(request) else historical.dispatch(request) as Message }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
-        if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
+        if (!current() || message.id != id || message.chatId != chat) return null
+        recordTimelineLinkDenials(linkReceipt?.takeIf { it.source === requestSource }, chat, listOf(message))
+        if (!current() || isDeletedMessage(chat, id)) return null
         if (globalReadOnly && (!message.canEnterGlobalSearchContext() || historical?.globalRowAllowed?.invoke(message) != true)) return null
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return null
         if (globalReadOnly && !archiveLock.withLock {
                 archiveRevision == archiveAt && chat !in archiveProtectedChats && chat !in archiveAutoDeleteChats && chat !in revokedMediaChats.value
             }) return null
+        val linkScope = initialLinkScope?.takeIf { nativeChat?.let { it.id == chat && it.canEnterGhostArchive() } == true }
         return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe, previewRequestedAt,
-            includeMedia = !globalReadOnly)
+            includeMedia = !globalReadOnly, linkScope = linkScope)
     }
 
     private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?, previewRequestedAt: Long,
-        includeMedia: Boolean = true): TextRow? {
+        includeMedia: Boolean = true, linkScope: TimelineLinkPreviewScope? = null): TextRow? {
         if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
@@ -2751,9 +2839,13 @@ class TdGateway internal constructor(
         if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
             messageRevisionOf(chat, message.id) != contentRevision) return null
         val presentation = message.content.nativeMessageText()
+        val linkPreview = if (linkScope != null && linkScope.chat == chat && includeMedia && !presentation.concealed &&
+            revision <= requestedAt && timelineLinkAllowed(linkScope, message.id, revision)) {
+            message.timelineLinkMetadata()?.let { TimelineLinkPreview(linkScope, message.id, revision, it) }
+        } else null
         return TextRow(message.id, presentation.text, message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
             replyTargetId = message.localReplyTarget().takeIf { includeMedia }, textStyles = presentation.styles,
-            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt)
+            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt, linkPreview = linkPreview)
             .maskedByPreview(chat, _previewConcealment.value)
     }
     override suspend fun send(chat: Long, text: String) {
@@ -2902,13 +2994,140 @@ class TdGateway internal constructor(
         }
     }
     override val ghost: GhostModeController get() = ghostController
+
+    internal fun ghostExceptionOwnerCurrent(owner: NotificationOwner): Boolean =
+        !retiringAccount && notificationOwnerCurrent(owner)
+
+    private fun effectiveGhostException(config: GhostModeConfig, chat: Long, choice: GhostChatException): GhostChatException {
+        val expected = config.chatExceptionOwner
+        // Legacy unbound allowances never grant access. Keep legacy blocks conservative.
+        if (expected == null) return if (choice == GhostChatException.Block) choice else GhostChatException.Inherit
+        val owner = _notificationOwner.value
+        // During a Ready→Ready hold or retirement a previously configured chat fails closed.
+        if (owner == null || !ghostExceptionOwnerCurrent(owner)) return GhostChatException.Block
+        if (owner.userId != expected) return GhostChatException.Inherit
+        if (choice != GhostChatException.Allow) return choice
+        val receipt = ghostAllowReceipts.value[chat]
+        return if (receipt != null && receipt.owner == expected && globalPrivacyFacts(receipt, chat) != null)
+            GhostChatException.Allow else GhostChatException.Inherit
+    }
+
+    /** Caller holds identityLock. A proof stores identity only and confers no media/history grant. */
+    private fun rememberGhostAllowLocked(receipt: PinReceipt, chat: Chat) {
+        if (!chat.canEnterGhostArchive() || globalPrivacyFacts(receipt, chat.id) == null) return
+        val owner = receipt.owner ?: return
+        val current = ghostController.config.chatExceptionsFor(owner)
+        if (current[chat.id] != GhostChatException.Allow) return
+        ghostAllowReceipts.update { old ->
+            (old.filter { (id, proof) -> proof == receipt && current[id] == GhostChatException.Allow } +
+                (chat.id to receipt)).entries.takeLastBoundedGhostReceipts()
+        }
+    }
+
+    private fun Set<Map.Entry<Long, PinReceipt>>.takeLastBoundedGhostReceipts(): Map<Long, PinReceipt> =
+        toList().takeLast(GHOST_CHAT_EXCEPTION_LIMIT).associate { it.key to it.value }
+
+    private suspend fun readGhostExceptionChat(owner: NotificationOwner, chatId: Long,
+        routeCurrent: () -> Boolean): Pair<PinReceipt, Chat>? = withTimeoutOrNull(6_000) {
+        supervisorScope {
+            if (chatId == 0L) return@supervisorScope null
+            val request = GetChat(chatId = chatId)
+            val (receipt, pending) = identityLock.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!ghostExceptionOwnerCurrent(owner) || !routeCurrent()) return@withLock null
+                val exact = callPrivacyReceipt()
+                if (globalPrivacyFacts(exact, chatId) == null) return@withLock null
+                exact to async(start = CoroutineStart.UNDISPATCHED) { exact.source.send(request) }
+            } ?: return@supervisorScope null
+            val chat = try { observeChatPrivacyResponse(receipt, request, pending) as? Chat }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null } ?: return@supervisorScope null
+            identityLock.withLock {
+                if (chat.id == chatId && chat.canEnterGhostArchive() && globalPrivacyFacts(receipt, chatId) != null &&
+                    ghostExceptionOwnerCurrent(owner) && routeCurrent()) receipt to chat
+                else null
+            }
+        }
+    }
+
+    internal suspend fun inspectGhostExceptionChat(owner: NotificationOwner, chatId: Long,
+        routeCurrent: () -> Boolean): Boolean = readGhostExceptionChat(owner, chatId, routeCurrent) != null
+
+    internal suspend fun setGhostChatException(owner: NotificationOwner, chatId: Long, expected: GhostChatException,
+        choice: GhostChatException, routeCurrent: () -> Boolean): GhostExceptionChange {
+        if (chatId == 0L) return GhostExceptionChange.Unavailable
+        // Blocking an effect cannot grant media/history/typing access. A secret,
+        // protected or auto-delete chat must still be able to opt into silence.
+        val proof = if (choice == GhostChatException.Allow)
+            readGhostExceptionChat(owner, chatId, routeCurrent) ?: return GhostExceptionChange.Unavailable
+        else null
+        return identityLock.withLock {
+            currentCoroutineContext().ensureActive()
+            if (!ghostExceptionOwnerCurrent(owner) || !routeCurrent() ||
+                (proof != null && globalPrivacyFacts(proof.first, chatId) == null))
+                return@withLock GhostExceptionChange.Unavailable
+            val before = ghostController.config
+            if (before.failClosed) return@withLock GhostExceptionChange.Unavailable
+            val entries = before.chatExceptionsFor(owner.userId)
+            if ((entries[chatId] ?: GhostChatException.Inherit) != expected)
+                return@withLock GhostExceptionChange.Changed
+            if (choice == expected) return@withLock GhostExceptionChange.Applied
+            // chatExceptionsFor admits only conservative legacy blocks, so
+            // explicit Inherit removes them and no legacy Allow gets promoted.
+            if (choice != GhostChatException.Inherit && chatId !in entries && entries.size >= GHOST_CHAT_EXCEPTION_LIMIT)
+                return@withLock GhostExceptionChange.Limit
+            val next = if (choice == GhostChatException.Inherit) entries - chatId else entries + (chatId to choice)
+            val actual = ghostController.update {
+                if (it.failClosed || it.chats != before.chats || it.chatExceptionOwner != before.chatExceptionOwner) it
+                else it.copy(chats = next, chatExceptionOwner = owner.userId.takeIf { next.isNotEmpty() })
+            }
+            if (actual.failClosed || actual.chatExceptionsFor(owner.userId) != next)
+                return@withLock GhostExceptionChange.Changed
+            if (choice == GhostChatException.Allow && proof != null) rememberGhostAllowLocked(proof.first, proof.second)
+            else ghostAllowReceipts.update { it - chatId }
+            GhostExceptionChange.Applied
+        }
+    }
+
+    internal suspend fun resetGhostChatExceptions(owner: NotificationOwner, expected: Map<Long, GhostChatException>,
+        routeCurrent: () -> Boolean): GhostExceptionChange = identityLock.withLock {
+        currentCoroutineContext().ensureActive()
+        if (!ghostExceptionOwnerCurrent(owner) || !routeCurrent() || ghostController.config.failClosed)
+            return@withLock GhostExceptionChange.Unavailable
+        val before = ghostController.config
+        if (before.chatExceptionsFor(owner.userId) != expected) return@withLock GhostExceptionChange.Changed
+        if (expected.isEmpty()) return@withLock GhostExceptionChange.Applied
+        val actual = ghostController.update {
+            if (it.failClosed || it.chats != before.chats || it.chatExceptionOwner != before.chatExceptionOwner) it
+            else it.copy(chats = emptyMap(), chatExceptionOwner = null)
+        }
+        if (actual.failClosed || actual.chatExceptionsFor(owner.userId).isNotEmpty())
+            return@withLock GhostExceptionChange.Changed
+        ghostAllowReceipts.value = emptyMap()
+        GhostExceptionChange.Applied
+    }
+    /** Start the exact chat-scoped native operation under the same gate as
+     * identity and privacy receipts. The wrapper hands the RPC to TDLib before
+     * its first suspension, so a denial cannot land between policy and dispatch. */
+    private suspend fun dispatchGhostChatSignal(current: () -> Boolean = { true },
+        send: suspend (GhostModeGateway) -> GhostRequestResult): GhostRequestResult = supervisorScope {
+        val expected = callPrivacyReceipt()
+        val pending = identityLock.withLock {
+            currentCoroutineContext().ensureActive()
+            if (shuttingDown || retiringAccount || expected != callPrivacyReceipt() || !current()) return@withLock null
+            val exact = GhostModeGateway(TdPrivacyOps(expected.source), ::effectiveGhostException) { ghostController.config }
+            async(start = CoroutineStart.UNDISPATCHED) { send(exact) }
+        } ?: return@supervisorScope GhostRequestResult.Suppressed
+        pending.await()
+    }
+
     override suspend fun sendTyping(chat: Long, typing: Boolean): GhostRequestResult =
-        ghostGateway.sendTyping(chat, if (typing) ChatActionTyping else ChatActionCancel)
+        dispatchGhostChatSignal { it.sendTyping(chat, if (typing) ChatActionTyping else ChatActionCancel) }
     override suspend fun markRead(chat: Long, ids: List<Long>, forceRead: Boolean): GhostRequestResult =
-        ghostGateway.markRead(chat, ids, forceRead)
+        dispatchGhostChatSignal { it.markRead(chat, ids, forceRead) }
     override suspend fun setOnline(online: Boolean): GhostRequestResult = ghostGateway.setOnline(online)
     override suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult =
-        ghostGateway.openContent(chat, messageId)
+        dispatchGhostChatSignal { it.openContent(chat, messageId) }
 
     override val archivedChats: StateFlow<List<FolderChatItem>> get() = foldersController.archivedChats
     override val archiveLoadState: StateFlow<ChatFolderLoadState> get() = foldersController.archiveLoadState

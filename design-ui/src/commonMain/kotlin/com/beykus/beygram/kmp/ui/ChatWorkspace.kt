@@ -856,6 +856,7 @@ private fun ThreadPane(
             id = id, chat = chat, listed = listedChat != null, labels = labels,
             back = back, tightHeader = tightHeader, stackedHeader = stackedHeader,
             goBack = goBack, searchChat = searchChat, callChat = callChat, openProfile = openProfile,
+            openChatSettings = hooks.onOpenChatSettings?.let { action -> { action(id) } },
         )
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
 
@@ -988,6 +989,7 @@ private fun WorkspaceThreadHeader(
     searchChat: (() -> Unit)?,
     callChat: (() -> Unit)?,
     openProfile: ((Long) -> Unit)?,
+    openChatSettings: (() -> Unit)?,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -1089,7 +1091,7 @@ private fun WorkspaceThreadHeader(
     }
     val secondaryActions: @Composable () -> Unit = {
         if (back) {
-            CompactChatActions(callChat, openProfile?.let { action -> { action(id) } })
+            CompactChatActions(callChat, openProfile?.let { action -> { action(id) } }, openChatSettings)
         } else {
             DesktopIconButton(
                 glyph = DesktopGlyph.Phone,
@@ -1106,6 +1108,15 @@ private fun WorkspaceThreadHeader(
                 size = 36.dp,
                 glyphSize = 18.dp,
                 tooltip = "Профиль",
+            )
+            if (openChatSettings != null) DesktopIconButton(
+                glyph = DesktopGlyph.Settings,
+                contentDescription = "Настройки чата",
+                onClick = openChatSettings,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Настройки чата",
+                modifier = Modifier.testTag("chatGhostSettings"),
             )
         }
     }
@@ -1140,7 +1151,7 @@ private fun WorkspaceThreadHeader(
 /** Narrow headers keep direct Search and one overflow for secondary actions.
  * Profile remains available both via the title/avatar and the explicit menu item. */
 @Composable
-private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit)?) {
+private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit)?, openChatSettings: (() -> Unit)?) {
     val p = workspacePalette.current
     var open by remember { mutableStateOf(false) }
     Box {
@@ -1165,6 +1176,11 @@ private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit
                 enabled = openProfile != null,
                 onClick = { open = false; openProfile?.invoke() },
                 modifier = Modifier.testTag("chatOverflowProfile"),
+            )
+            if (openChatSettings != null) DropdownMenuItem(
+                text = { Text("Настройки чата") },
+                onClick = { open = false; openChatSettings() },
+                modifier = Modifier.testTag("chatGhostSettings"),
             )
         }
     }
@@ -1229,7 +1245,10 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
         val annotatedText = remember(msg.text, msg.textStyles) { buildTimelineAnnotatedText(msg.text, msg.textStyles) }
         val hasAttachment = media != null || handledCustom
         if (hasAttachment && showText) Spacer(Modifier.height(4.dp))
-        val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom
+        val linkPreview = msg.linkPreview?.takeIf {
+            !msg.deleted && !msg.hasConcealedText && msg.status == UiMessageStatus.Sent
+        }
+        val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom || linkPreview != null
         val compactPlain = compact && showText && !hasExtra && msg.media == null
         val inlineMeta = !compact && showText && !hasExtra && msg.media == null && !msg.text.contains('\n') && msg.text.length <= 46
         if (compactPlain) {
@@ -1258,9 +1277,10 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                 )
             }
         }
+        if (linkPreview != null) WorkspaceTimelineLinkPreview(msg.id, linkPreview, p, compact)
         // Stickers, unsupported message types and still-loading custom media arrive without text or a
         // standard media summary; render a compact fallback so the bubble never collapses to an empty box.
-        if (!hasAttachment && !showText) {
+        if (!hasAttachment && !showText && linkPreview == null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
