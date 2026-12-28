@@ -276,6 +276,126 @@ internal suspend fun yandexPlaylistTracks(
     }
 }
 
+/** Stable library albums and their native disc-ordered track page. */
+data class YandexAlbum(
+    val id: String,
+    val title: String,
+    val artists: List<String> = emptyList(),
+    val year: Int? = null,
+    val trackCount: Int? = null,
+    val artworkUrl: String? = null,
+) {
+    val artist: String get() = artists.joinToString(", ")
+}
+
+data class YandexAlbumDetails(
+    val album: YandexAlbum,
+    val volumes: List<List<Track>>,
+    val genre: String? = null,
+    val labels: List<String> = emptyList(),
+) {
+    val tracks: List<Track> get() = volumes.flatten()
+}
+
+fun validYandexAlbumId(id: String): Boolean = safePlaylistSegment(id)
+
+private const val MAX_LIKED_ALBUMS = 256
+private const val MAX_ALBUM_VOLUMES = 64
+private const val MAX_ALBUM_TRACK_ROWS = 512
+
+private fun JsonObject.albumText(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString && it !is JsonNull }
+        ?.content?.takeIf { it.isNotBlank() }
+
+private fun parseYandexAlbum(o: JsonObject): YandexAlbum? {
+    val id = playlistId(o, "id") ?: return null
+    val title = o.albumText("title") ?: return null
+    return YandexAlbum(
+        id = id,
+        title = title,
+        artists = o.arrayOrNull("artists").orEmpty().mapNotNull { (it as? JsonObject)?.albumText("name") },
+        year = o.intOrNull("year")?.takeIf { it > 0 },
+        trackCount = o.intOrNull("trackCount")?.takeIf { it >= 0 },
+        artworkUrl = parseYandexCover(o.albumText("coverUri")),
+    )
+}
+
+/** Original Stable library uses rich=true and accepts both wrapped and direct
+ * album rows. Never default an invalid album ID to a different collection. */
+internal suspend fun yandexLikedAlbums(
+    net: MusicTransport, token: suspend () -> String?, uid: String,
+): Lookup<List<YandexAlbum>> {
+    if (!safePlaylistSegment(uid)) return Lookup.Invalid(null)
+    val auth = token() ?: return Lookup.Unauthorized
+    return net.read("$YANDEX_API_BASE/users/${encodePath(uid)}/likes/albums",
+        mapOf("rich" to "true"), auth, YANDEX_API_HEADERS).parseJson { json ->
+        val root = json as? JsonObject ?: throw IllegalArgumentException("Expected object")
+        val rows = root["result"] as? JsonArray ?: throw IllegalArgumentException("Missing result")
+        // The current shelf is not paginated; reject oversized input rather
+        // than misrepresent a truncated list as the complete library.
+        require(rows.size <= MAX_LIKED_ALBUMS) { "Too many albums" }
+        val albums = rows.mapNotNull { entry ->
+            val item = entry as? JsonObject ?: return@mapNotNull null
+            val album = if (item.containsKey("album")) item.objOrNull("album") ?: return@mapNotNull null
+                else item
+            parseYandexAlbum(album)
+        }.distinctBy { it.id }
+        require(rows.isEmpty() || albums.isNotEmpty()) { "Invalid album library" }
+        albums
+    }
+}
+
+/** Real album metadata and disc volumes. Bind the response to the explicit
+ * requested ID before exposing any tracks; no download/resolve in this read. */
+internal suspend fun yandexAlbumDetails(
+    net: MusicTransport, token: suspend () -> String?, albumId: String,
+): Lookup<YandexAlbumDetails> {
+    if (!validYandexAlbumId(albumId)) return Lookup.Invalid(null)
+    val auth = token() ?: return Lookup.Unauthorized
+    return net.read("$YANDEX_API_BASE/albums/${encodePath(albumId)}/with-tracks",
+        emptyMap(), auth, YANDEX_API_HEADERS).parseJson { json ->
+        val root = json as? JsonObject ?: throw IllegalArgumentException("Expected object")
+        val result = root.objOrNull("result") ?: throw IllegalArgumentException("Missing result")
+        val album = parseYandexAlbum(result) ?: throw IllegalArgumentException("Invalid album")
+        require(album.id == albumId) { "Unexpected album id" }
+        val discs = result.arrayOrNull("volumes") ?: throw IllegalArgumentException("Missing album volumes")
+        require(discs.size <= MAX_ALBUM_VOLUMES) { "Too many volumes" }
+        var totalRows = 0
+        var validRows = 0
+        val volumes = discs.map { disc ->
+            val rows = disc as? JsonArray ?: throw IllegalArgumentException("Invalid volume")
+            totalRows += rows.size
+            require(totalRows <= MAX_ALBUM_TRACK_ROWS) { "Too many album tracks" }
+            rows.mapNotNull { raw ->
+                val row = raw as? JsonObject ?: return@mapNotNull null
+                // Reuse the same availability/parser policy as the existing catalog;
+                // do not introduce track ids that could name arbitrary paths.
+                val id = playlistId(row, "id") ?: return@mapNotNull null
+                val available = row.boolOrNull("available")
+                if (row.containsKey("available") && available == null) return@mapNotNull null
+                // A structurally valid unavailable stub may omit its title.
+                if (available == false) {
+                    validRows++
+                    return@mapNotNull null
+                }
+                if (row.albumText("title") == null) return@mapNotNull null
+                val track = parseYandexTrack(row)?.takeIf { it.id.id == id } ?: return@mapNotNull null
+                validRows++
+                if (track.albumId == null) track.copy(albumId = album.id) else track
+            }
+        }
+        require(totalRows == 0 || validRows > 0) { "Invalid album tracks" }
+        val labels = result.arrayOrNull("labels").orEmpty().mapNotNull { label ->
+            when (label) {
+                is JsonObject -> label.albumText("name")
+                is JsonPrimitive -> label.content.takeIf { label.isString && it.isNotBlank() }
+                else -> null
+            }
+        }
+        YandexAlbumDetails(album, volumes, result.albumText("genre"), labels)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // «Моя волна» settings (ported from BeyGram YandexWaveSettings.kt / WaveCatalog.kt)
 // ---------------------------------------------------------------------------

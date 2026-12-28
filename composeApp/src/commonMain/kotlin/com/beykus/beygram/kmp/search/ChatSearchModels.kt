@@ -18,6 +18,9 @@ interface ChatSearchGateway {
     val chatSearchIdentityVerified: StateFlow<Boolean>
     val chatSearchOwnerRevision: StateFlow<Long>
     suspend fun openChatSearch(chatId: Long): ChatSearchSession?
+    /** A global hit has no selected-chat authority yet. Native implementations
+     * must bind the current positive owner and the exact search probe. */
+    suspend fun openGlobalMessageSearch(chatId: Long, ownerRevision: Long): ChatSearchSession? = null
 }
 
 interface ChatSearchSession {
@@ -27,6 +30,12 @@ interface ChatSearchSession {
     suspend fun search(criteria: ChatSearchCriteria, fromMessageId: Long = 0): ChatSearchPage
     /** Missing/revoked targets return null; never claim an adjacent message is the requested hit. */
     suspend fun window(messageId: Long): ChatSearchWindow?
+    /** A cross-chat handoff may wait for a route/draft transition after the read. */
+    suspend fun isWindowCurrent(window: ChatSearchWindow): Boolean =
+        isCurrent() && window.chatId == chatId && window.page.rows.any { it.id == window.targetId }
+    /** Sticky native revocation for an admitted global historical context. */
+    val privacyRevoked: StateFlow<Boolean>? get() = null
+    fun closeGlobalContext() {}
     val supportsHistoricalPaging: Boolean get() = false
     suspend fun olderPage(before: Long): HistoryPage = HistoryPage(emptyList())
     suspend fun refreshRow(messageId: Long): com.beykus.beygram.kmp.TextRow? = null

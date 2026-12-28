@@ -207,6 +207,12 @@ class YandexMusic(private val net: MusicTransport, private val token: suspend ()
     /** Tracks of a playlist (`GET /users/{uid}/playlists/{kind}`). */
     suspend fun playlistTracks(uid: String, kind: String): Lookup<List<Track>> = yandexPlaylistTracks(net, token, uid, kind)
 
+    /** Stable liked albums (`GET /users/{uid}/likes/albums?rich=true`). */
+    suspend fun likedAlbums(uid: String): Lookup<List<YandexAlbum>> = yandexLikedAlbums(net, token, uid)
+
+    /** Stable album details and authored volume order (`GET /albums/{id}/with-tracks`). */
+    suspend fun albumDetails(albumId: String): Lookup<YandexAlbumDetails> = yandexAlbumDetails(net, token, albumId)
+
     /** Adds or removes a track from «Мне нравится» (`POST /users/{uid}/likes/tracks/{add-multiple|remove}`). */
     suspend fun setLiked(uid: String, trackId: String, liked: Boolean): Lookup<Unit> = yandexSetLiked(net, token, uid, trackId, liked)
 

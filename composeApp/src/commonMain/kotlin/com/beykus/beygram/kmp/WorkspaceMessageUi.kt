@@ -3,12 +3,17 @@ package com.beykus.beygram.kmp
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.interactions.MessageInteractionsGateway
+import com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway
+import com.beykus.beygram.kmp.interactions.ParticipantReaction
 import com.beykus.beygram.kmp.stickers.RichChatMediaSlot
 import com.beykus.beygram.kmp.stickers.RichMediaMessage
 import com.beykus.beygram.kmp.ui.*
@@ -150,16 +155,30 @@ internal fun workspaceRichMediaSlot(enabled: Boolean, getRich: (Long) -> RichMed
         } else false
     })
 
+private class ReactionMenuLifetime { var mounted = true }
+
 internal fun workspaceMessageFooter(
     interactions: MessageInteractionsGateway?,
     chat: ChatRow?,
     scope: CoroutineScope,
     refreshReactions: suspend (Long, Long) -> Unit,
+    participantsGateway: ReactionParticipantsGateway? = null,
+    participantsOwner: Long? = null,
+    participantsProbe: Long = -1L,
 ): (@Composable (UiMessage) -> Unit)? {
     if (interactions == null || chat == null) return null
     return { msg ->
         val reactions = msg.reactions
         if (reactions.isNotEmpty()) {
+            val filters = reactions.mapNotNull { reaction -> reaction.participantFilter()?.let { it to reaction.count } }.distinctBy { it.first }
+            val lifetime = remember(chat.id, msg.id, participantsOwner, participantsProbe, filters.map { it.first }) { ReactionMenuLifetime() }
+            DisposableEffect(lifetime) { onDispose { lifetime.mounted = false } }
+            var requested by remember(lifetime) { mutableStateOf<ParticipantReaction?>(null) }
+            val currentDeleted by rememberUpdatedState(msg.deleted)
+            fun currentOwner() = lifetime.mounted && participantsOwner != null && participantsOwner > 0L &&
+                participantsGateway != null && participantsGateway.reactionParticipantsOwner.value == participantsOwner &&
+                participantsGateway.reactionParticipantsProbe.value == participantsProbe && !currentDeleted && msg.id > 0L
+            val currentFilters by rememberUpdatedState(filters)
             Spacer(Modifier.height(4.dp))
             MessageReactionBar(
                 reactions = reactions,
@@ -174,7 +193,17 @@ internal fun workspaceMessageFooter(
                         }
                     }
                 },
+                onViewParticipants = if (currentOwner() && filters.isNotEmpty()) ({ reaction ->
+                    val filter = reaction.participantFilter()
+                    if (!currentOwner() || filter == null || currentFilters.none { it.first == filter }) false
+                    else { requested = filter; true }
+                }) else null,
             )
+            val initial = requested
+            if (initial != null && currentFilters.any { it.first == initial } && currentOwner() && participantsGateway != null && participantsOwner != null) {
+                ReactionParticipantsDialog(participantsGateway, participantsOwner, participantsProbe, chat.id, msg.id,
+                    initial, filters, onDismiss = { requested = null })
+            }
         }
     }
 }

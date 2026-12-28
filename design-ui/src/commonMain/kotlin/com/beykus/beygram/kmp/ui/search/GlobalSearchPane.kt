@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,10 +47,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -105,6 +110,8 @@ fun GlobalSearchPane(
 ) {
     val p = workspacePalette.current
     val listState = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var localFiltersExpanded by remember { mutableStateOf(state.filtersExpanded) }
     val filtersExpanded = if (actions.onToggleFiltersExpanded != null) state.filtersExpanded else localFiltersExpanded
 
@@ -123,8 +130,12 @@ fun GlobalSearchPane(
         state.publicChats.firstOrNull()?.let { actions.onOpenPublicChat(it) }
     }
 
-    fun submitSearch() {
+    fun submitSearch(dismissKeyboard: Boolean = false) {
         if (state.query.isBlank()) return
+        if (dismissKeyboard) {
+            focus.clearFocus(force = true)
+            keyboard?.hide()
+        }
         val onSubmit = actions.onSubmitSearch
         if (onSubmit != null) onSubmit() else openFirstResult()
     }
@@ -133,7 +144,11 @@ fun GlobalSearchPane(
         if (state.query.isNotEmpty()) actions.onQueryChange("") else actions.onClose?.invoke()
     }
 
-    Column(modifier = modifier.fillMaxSize().background(p.background)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(p.background)) {
+    // When the IME or split screen reduces vertical space, fixed categories,
+    // filters and banners must not consume the entire result viewport.
+    val scrollControls = maxHeight < 420.dp
+    Column(Modifier.fillMaxSize()) {
         // Top search input bar
         Row(
             modifier = Modifier.fillMaxWidth().workspaceBar().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -168,7 +183,7 @@ fun GlobalSearchPane(
                 singleLine = true,
                 shape = RoundedCornerShape(workspaceGeometry().searchRadius),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch(dismissKeyboard = true) }),
                 trailingIcon = if (state.query.isNotEmpty()) {
                     {
                         TextButton(onClick = { actions.onQueryChange("") }) {
@@ -179,6 +194,7 @@ fun GlobalSearchPane(
             )
         }
 
+        val searchControls: @Composable () -> Unit = {
         // Category chips
         SearchChipRow(
             options = listOf(
@@ -267,6 +283,9 @@ fun GlobalSearchPane(
             )
         }
 
+        }
+        if (!scrollControls) searchControls()
+
         // Results surface
         Box(
             modifier = Modifier
@@ -277,10 +296,11 @@ fun GlobalSearchPane(
                 .testTag("globalSearchResultsCard"),
         ) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("globalSearchResultsList"),
                 state = listState,
                 contentPadding = PaddingValues(vertical = 6.dp),
             ) {
+                if (scrollControls) item("compact-search-controls") { searchControls() }
                 if (state.query.isBlank()) {
                     item("recent-header") {
                         SectionHeader(labels.recentSection, count = null, loading = false)
@@ -395,7 +415,10 @@ fun GlobalSearchPane(
                                 message = msg,
                                 query = state.query,
                                 labels = labels,
-                                onClick = { actions.onOpenMessage(msg.chatId, msg.messageId) },
+                                onClick = {
+                                    actions.tryOpenMessage?.invoke(msg.chatId, msg.messageId)
+                                        ?: run { actions.onOpenMessage(msg.chatId, msg.messageId); true }
+                                },
                             )
                             if (index < msgRows.lastIndex) RowDivider(p.line)
                         }
@@ -433,6 +456,7 @@ fun GlobalSearchPane(
                 }
             }
         }
+    }
     }
 }
 
@@ -604,7 +628,7 @@ private fun SearchMessageRow(
     message: UiSearchMessageResult,
     query: String,
     labels: UiGlobalSearchLabels,
-    onClick: () -> Unit,
+    onClick: () -> Boolean,
 ) {
     val p = workspacePalette.current
     val preview = message.preview.ifBlank {
@@ -614,7 +638,14 @@ private fun SearchMessageRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = message.navigationAllowed, role = Role.Button, onClick = { onClick() })
+            .semantics {
+                // A captured action stays callable after this Modifier node is
+                // detached; the host's immutable publication/privacy guard decides.
+                customActions = if (message.navigationAllowed)
+                    listOf(CustomAccessibilityAction(labels.openMessageAction, onClick)) else emptyList()
+            }
+            .testTag("globalMessageResult-${message.chatId}-${message.messageId}")
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {

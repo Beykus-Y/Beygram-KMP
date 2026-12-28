@@ -177,6 +177,11 @@ internal class EngineTdFixture(
     val chatHistories = mutableMapOf<Long, MutableList<JsonObject>>()
     data class MusicSearchFixturePage(val messages: List<JsonObject>, val nextOffset: String = "")
     val musicSearchPages = mutableMapOf<Pair<String, String>, MusicSearchFixturePage>()
+    data class ReactionPageKey(val chat: Long, val message: Long, val filter: String, val offset: String)
+    data class ReactionFixturePage(val rows: List<JsonObject>, val nextOffset: String = "")
+    val reactionParticipantPages = MutableStateFlow<Map<ReactionPageKey, ReactionFixturePage>>(emptyMap())
+    @Volatile var deferNextReactionParticipants = false
+    @Volatile var deferredReactionParticipants: Pair<Pending, JsonObject>? = null
     data class CallSearchFixturePage(val messages: List<JsonObject>, val nextOffset: String = "")
     val callSearchPages = MutableStateFlow<Map<String, CallSearchFixturePage>>(emptyMap())
     @Volatile var failNextCallSearch = false
@@ -201,6 +206,8 @@ internal class EngineTdFixture(
     @Volatile var deferNextMusicDownload = false
     @Volatile var deferredMusicDownload: Pair<Pending,JsonObject>? = null
     private val completeMusicFiles = MutableStateFlow<Map<Int,JsonObject>>(emptyMap())
+    @Volatile var deferGlobalSearchUserId: Long? = null
+    @Volatile var deferredGlobalSearchUser: Pair<Pending, JsonObject>? = null
     val deferredGetChatIds = mutableSetOf<Long>()
     val deferredGetChats = mutableMapOf<Long, Pending>()
     val downloadRequests = mutableListOf<JsonObject>()
@@ -435,6 +442,17 @@ internal class EngineTdFixture(
         put("type", buildJsonObject { put("@type", "userTypeRegular") })
     }
 
+    // Realistic full user receipt based on the same JSON as a successful
+    // GetUser. Keep the fixture cache unchanged so the next native read can
+    // deliberately return stale positive metadata.
+    fun emitReactionUserDenied(id: Long, firstName: String) {
+        val user = JsonObject(contactUserJson(id, Triple(firstName, "", "")) + mapOf(
+            "have_access" to JsonPrimitive(false),
+            "type" to buildJsonObject { put("@type", "userTypeDeleted") },
+        ))
+        emitUpdate(buildJsonObject { put("@type", "updateUser"); put("user", user) })
+    }
+
     fun emitDraft(chatId: Long, draft: JsonObject?, apply: Boolean = true) {
         if (apply) draftMessages.update { if (draft == null) it - chatId else it + (chatId to draft) }
         emitUpdate(buildJsonObject {
@@ -498,6 +516,17 @@ internal class EngineTdFixture(
             put("message_id", messageId)
             put("is_pinned", pinned)
         })
+    }
+
+    fun answerDeferredGlobalSearchUser() {
+        val (pending, body) = checkNotNull(deferredGlobalSearchUser)
+        deferredGlobalSearchUser = null
+        respond(pending.clientId, pending.extra, body)
+    }
+    fun answerDeferredReactionParticipants() {
+        val (pending, body) = checkNotNull(deferredReactionParticipants)
+        deferredReactionParticipants = null
+        respond(pending.clientId, pending.extra, body)
     }
 
     fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
@@ -801,8 +830,11 @@ internal class EngineTdFixture(
             "getUser" -> {
                 val id = json.getValue("user_id").jsonPrimitive.long
                 val fields = contactUsers[id]
-                if (fields == null) answer(error(404, "USER_NOT_FOUND"))
-                else answer(contactUserJson(id, fields))
+                val body = if (fields == null) error(404, "USER_NOT_FOUND") else contactUserJson(id, fields)
+                if (deferGlobalSearchUserId == id) {
+                    deferGlobalSearchUserId = null
+                    deferredGlobalSearchUser = Pending(clientId, extra, json) to body
+                } else answer(body)
             }
             "importContacts" -> {
                 val contact = json.getValue("contacts").jsonArray.single().jsonObject
@@ -1019,6 +1051,28 @@ internal class EngineTdFixture(
                     deferNextContextHistory = false
                     deferredContextHistory = Pending(clientId, extra, json) to response
                 } else answer(response)
+            }
+            "getMessageAddedReactions" -> {
+                val chatId = json.getValue("chat_id").jsonPrimitive.long
+                val messageId = json.getValue("message_id").jsonPrimitive.long
+                val reaction = json["reaction_type"] as? JsonObject
+                val filter = when (reaction?.get("@type")?.jsonPrimitive?.content) {
+                    "reactionTypeEmoji" -> reaction.getValue("emoji").jsonPrimitive.content
+                    "reactionTypeCustomEmoji" -> "custom:" + reaction.getValue("custom_emoji_id").jsonPrimitive.long
+                    else -> ""
+                }
+                val offset = json["offset"]?.jsonPrimitive?.content.orEmpty()
+                val page = reactionParticipantPages.value[ReactionPageKey(chatId, messageId, filter, offset)]
+                    ?: ReactionFixturePage(emptyList())
+                val body = buildJsonObject {
+                    put("@type", "addedReactions"); put("total_count", page.rows.size)
+                    put("next_offset", page.nextOffset)
+                    put("reactions", buildJsonArray { page.rows.forEach { add(it) } })
+                }
+                if (deferNextReactionParticipants) {
+                    deferNextReactionParticipants = false
+                    deferredReactionParticipants = Pending(clientId, extra, json) to body
+                } else answer(body)
             }
             "getMessage" -> {
                 val chatId = json.getValue("chat_id").jsonPrimitive.long
