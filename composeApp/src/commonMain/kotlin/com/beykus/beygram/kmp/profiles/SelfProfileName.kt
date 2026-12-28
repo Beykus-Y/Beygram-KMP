@@ -83,7 +83,7 @@ internal class SelfProfileNameSession(
     suspend fun load(): SelfProfileNameSnapshot? {
         if (!current()) return null
         return try {
-            withTimeout(15_000) {
+            val baseline = withTimeout(15_000) {
                 val user = me { true }
                 val full = try {
                     // Bound independently so a missing full-info result
@@ -92,12 +92,17 @@ internal class SelfProfileNameSession(
                 } catch (_: TimeoutCancellationException) { null }
                   catch (e: CancellationException) { throw e }
                   catch (_: Exception) { null }
-                val limit = if (full != null) bioLimit { true } else 70
                 check(current())
                 SelfProfileNameSnapshot(user.firstName,user.lastName,
                     user.usernames?.activeUsernames.orEmpty().firstOrNull { it.isNotBlank() }.orEmpty(),
-                    user.phoneNumber.takeIf { user.haveAccess }.orEmpty(),full?.bio?.text,limit)
+                    user.phoneNumber.takeIf { user.haveAccess }.orEmpty(),full?.bio?.text)
             }
+            // Optional option lookup must not consume the old GetMe/full-info
+            // deadline and erase an already verified profile. This phase is
+            // separately bounded to 5s and keeps the original fallback (70).
+            val limit = if (baseline.bio != null) bioLimit { true } else baseline.bioLimit
+            check(current())
+            baseline.copy(bioLimit=limit)
         } catch (_: TimeoutCancellationException) { null }
           catch (e: CancellationException) { throw e }
           catch (_: Exception) { null }

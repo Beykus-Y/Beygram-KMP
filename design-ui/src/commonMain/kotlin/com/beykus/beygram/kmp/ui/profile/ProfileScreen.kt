@@ -31,6 +31,7 @@ import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
 import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -284,13 +285,15 @@ fun ProfileScreen(
                     onClick = onEditName,
                     colors = ButtonDefaults.buttonColors(containerColor=p.accent, contentColor=p.onAccent),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditName"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditName")
+                        .semantics { onClick(label="Изменить имя") { onEditName(); true } },
                 ) { Text("Изменить имя",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
                 if (onEditBio != null) OutlinedButton(
                     onClick = onEditBio,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor=p.accent),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditBio"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditBio")
+                        .semantics { onClick(label="Изменить описание") { onEditBio(); true } },
                 ) { Text("Изменить описание",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
             } else Row(
                 Modifier.fillMaxWidth(),

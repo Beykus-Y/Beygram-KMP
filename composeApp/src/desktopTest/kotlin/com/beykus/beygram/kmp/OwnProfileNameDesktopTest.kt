@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
@@ -11,6 +12,12 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.test.runTest
+import io.xbot.tdlib.api.GetMe
+import io.xbot.tdlib.api.GetUserFullInfo
+import io.xbot.tdlib.api.GetOption
+import io.xbot.tdlib.api.parseTdObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.*
 
@@ -264,6 +271,33 @@ class OwnProfileNameDesktopTest {
         }
     }
 
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun delayedOptionalBioLimitDoesNotEraseVerifiedProfile() = runTest {
+        val user=parseTdObject("""{"@type":"user","id":99,"first_name":"Self","last_name":"User",
+            "status":{"@type":"userStatusEmpty"},"type":{"@type":"userTypeRegular"}}""")
+        val full=parseTdObject("""{"@type":"userFullInfo","bio":{"@type":"formattedText","text":"Current bio"},
+            "gift_settings":{"@type":"giftSettings","accepted_gift_types":{"@type":"acceptedGiftTypes"}}}""")
+        val calls=mutableListOf<String>()
+        val session=SelfProfileNameSession(SelfProfileEditIdentity(99L,1L,1L),{true},Mutex()) { request, guard ->
+            check(guard())
+            when (request) {
+                GetMe -> { calls += "me"; delay(7_000); user }
+                is GetUserFullInfo -> { calls += "full"; assertEquals(99L,request.userId); delay(4_000); full }
+                is GetOption -> { calls += "option"; assertEquals("bio_length_max",request.name)
+                    delay(30_000); error("The optional lookup must time out first") }
+                else -> error("Unexpected native mutation")
+            }
+        }
+        // On the old combined timeout, 7+4+5s erased the verified name/bio.
+        val profile=assertNotNull(session.load())
+        assertEquals(16_000L,testScheduler.currentTime)
+        assertEquals("Self User",profile.title)
+        assertEquals("Current bio",profile.bio)
+        assertEquals(70,profile.bioLimit)
+        assertEquals(listOf("me","full","option"),calls)
+    }
+
     @Test fun compactActualAppOwnBio() = ownBioUi(430,800,true)
     @Test fun wideActualAppOwnBio() = ownBioUi(1280,800,false)
 
@@ -300,6 +334,17 @@ class OwnProfileNameDesktopTest {
             }
             waitUntil(timeoutMillis=8_000) { exists("ownProfileEditBio") }
             onNodeWithText("Existing description").assertIsDisplayed()
+            val oldBioAction=checkNotNull(onNodeWithTag("ownProfileEditBio").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            onNodeWithTag("ownProfileEditName").performClick()
+            onNodeWithTag("ownProfileFirstName").performTextReplacement("Unsaved name")
+            // An accessibility service retaining the prior profile action must not
+            // switch editors or discard the current name draft.
+            runOnIdle { oldBioAction() }
+            onNodeWithTag("ownProfileFirstName").assertTextContains("Unsaved name")
+            assertFalse(exists("ownProfileBio"))
+            onNodeWithTag("ownProfileEditBack").performClick()
+            onNodeWithTag("ownProfileDiscard").performClick()
+            assertTrue(native.requestsOf("setName").isEmpty())
             onNodeWithTag("ownProfileEditBio").performClick()
             onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
             onNodeWithTag("ownProfileBio").performTextReplacement("😀".repeat(71))
@@ -309,16 +354,53 @@ class OwnProfileNameDesktopTest {
             onNodeWithTag("ownProfileDiscard").assertIsDisplayed().performClick()
             assertTrue(native.requestsOf("setBio").isEmpty())
             onNodeWithTag("ownProfileEditBio").performClick()
+            val rejected="Rejected multiline\nDraft"
+            onNodeWithTag("ownProfileBio").performTextReplacement(rejected)
+            native.rejectNextSetBio=true
+            onNodeWithTag("ownProfileSaveBio").performClick()
+            waitUntil(timeoutMillis=8_000) { exists("ownProfileBioError") && native.requestsOf("setBio").size==1 }
+            onNodeWithTag("ownProfileBio").assertTextContains(rejected).assertIsEnabled()
+            onNodeWithTag("ownProfileSaveBio").assertIsEnabled()
+            assertEquals(rejected,native.requestsOf("setBio").single()["bio"]?.jsonPrimitive?.content)
+            assertEquals("Existing description",native.selfBio)
+            waitForIdle()
+            assertEquals(1,native.requestsOf("setBio").size) // no automatic resend
+            if (compact) {
+                // An unavailable readback keeps the draft read-only until explicit refresh.
+                native.selfBio=null
+                onNodeWithTag("ownProfileSaveBio").performClick()
+                waitUntil(timeoutMillis=8_000) { exists("ownProfileBioRefresh") }
+                onNodeWithTag("ownProfileBio").assertTextContains(rejected).assertIsNotEnabled()
+                onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+                assertEquals(1,native.requestsOf("setBio").size)
+                native.selfBio="Externally changed"
+                onNodeWithTag("ownProfileBioRefresh").performClick()
+                waitUntil(timeoutMillis=8_000) { exists("ownProfileBioConflict") }
+                onNodeWithTag("ownProfileBioConflict").assertTextContains("Externally changed",substring=true)
+                onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+                onNodeWithTag("ownProfileBioKeepDraft").performClick()
+                onNodeWithTag("ownProfileBio").assertTextContains(rejected).assertIsEnabled()
+                assertEquals(1,native.requestsOf("setBio").size)
+            }
             onNodeWithTag("ownProfileBio").performTextReplacement("New description 😀")
             onNodeWithTag("ownProfileSaveBio").assertIsEnabled()
             capture()
             onNodeWithTag("ownProfileSaveBio").performClick()
             waitUntil(timeoutMillis=8_000) {
-                native.requestsOf("setBio").size==1 &&
+                native.requestsOf("setBio").size==2 &&
                     onAllNodesWithText("Описание сохранено").fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithText("New description 😀").assertIsDisplayed()
-            assertEquals("New description 😀",native.requestsOf("setBio").single()["bio"]?.jsonPrimitive?.content)
+            assertEquals("New description 😀",native.requestsOf("setBio").last()["bio"]?.jsonPrimitive?.content)
+            runOnIdle { oldBioAction() }
+            assertFalse(exists("ownProfileBio"))
+            onNodeWithText("New description 😀").assertIsDisplayed()
+            val disposedAction=checkNotNull(onNodeWithTag("ownProfileEditBio").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            onNodeWithContentDescription("Закрыть профиль").performClick()
+            waitUntil(timeoutMillis=8_000) { !exists("ownProfileDialog") }
+            runOnIdle { disposedAction() }
+            assertFalse(exists("ownProfileDialog"))
+            assertEquals(2,native.requestsOf("setBio").size)
             assertTrue(native.requestsOf("setName").isEmpty())
             assertTrue(native.requestsOf("setUsername").isEmpty())
             assertTrue(native.requestsOf("downloadFile").isEmpty())

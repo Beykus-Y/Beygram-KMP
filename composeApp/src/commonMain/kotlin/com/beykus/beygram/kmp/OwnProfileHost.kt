@@ -46,15 +46,18 @@ internal fun OwnProfileDialog(
     val p = workspaceColors()
     val geometry = workspaceGeometry()
     var session by remember(identity) { mutableStateOf<SelfProfileNameSession?>(null) }
-    var profile by remember(identity) { mutableStateOf<SelfProfileNameSnapshot?>(null) }
+    var profile by remember(identity) { mutableStateOf<SelfProfileNameSnapshot?>(null,referentialEqualityPolicy()) }
     var loading by remember(identity) { mutableStateOf(true) }
     var retry by remember(identity) { mutableIntStateOf(0) }
     var editor by remember(identity) { mutableStateOf<OwnProfileEditor?>(null) }
+    var entryRevision by remember(identity) { mutableIntStateOf(0) }
     var first by remember(identity) { mutableStateOf("") }
     var last by remember(identity) { mutableStateOf("") }
     var bio by remember(identity) { mutableStateOf("") }
     var saving by remember(identity) { mutableStateOf(false) }
     var discard by remember(identity) { mutableStateOf(false) }
+    var bioNeedsRefresh by remember(identity) { mutableStateOf(false) }
+    var bioConflict by remember(identity) { mutableStateOf(false) }
     var banner by remember(identity) { mutableStateOf<String?>(null) }
     var active by remember(identity) { mutableStateOf(true) }
     DisposableEffect(identity) {
@@ -77,11 +80,30 @@ internal fun OwnProfileDialog(
         OwnProfileEditor.Bio -> baseline.bio != null && bio != baseline.bio
         null -> false
     }
+    fun finishEditor() {
+        // If readback failed after a possible write, the old profile is not
+        // an editable truth. Keep the dialog on its explicit reload screen.
+        if (editor == OwnProfileEditor.Bio && bioNeedsRefresh) profile = null
+        editor = null; discard = false; bioNeedsRefresh = false; bioConflict = false
+    }
+    fun applyBioReadback(previous: SelfProfileNameSnapshot, fresh: SelfProfileNameSnapshot?) {
+        val actual = fresh?.bio
+        if (fresh == null || actual == null) {
+            bioNeedsRefresh = true; bioConflict = false
+            return
+        }
+        // Preserve the draft. If someone changed the baseline, the user must
+        // explicitly acknowledge the displayed new version before saving again.
+        bioNeedsRefresh = false
+        bioConflict = actual != previous.bio && actual != bio
+        profile = fresh
+        onProfileRefresh()
+    }
     fun closeOrBack() {
         if (saving) return
         if (editor != null) {
             if (changed) discard = true
-            else { editor = null; discard = false }
+            else finishEditor()
         } else onDismiss()
     }
 
@@ -111,19 +133,26 @@ internal fun OwnProfileDialog(
                         }
                     }
                 } else if (editor == null) {
+                    val entrySession = checkNotNull(session)
+                    val entryRevisionAtComposition = entryRevision
+                    fun canOpenEditor(): Boolean = active && !saving && !loading && editor == null &&
+                        entryRevision == entryRevisionAtComposition && profile === baseline && session === entrySession && entrySession.isCurrent()
                     ProfileScreen(
                         profile=UiProfile(chatId=0L,title=baseline.title,username=baseline.username,
                             phone=baseline.phone,bio=baseline.bio.orEmpty()),
                         isOwnProfile=true,statusBanner=banner,onBack=::closeOrBack,
                         onEditName={
-                            if (active && editor == null && profile === baseline && session?.isCurrent()==true) {
+                            if (canOpenEditor()) {
+                                entryRevision++
                                 first=baseline.firstName; last=baseline.lastName
                                 discard=false; banner=null; editor=OwnProfileEditor.Name
                             }
                         },
                         onEditBio=if (baseline.bio != null) ({
-                            if (session?.isCurrent()==true) {
+                            if (canOpenEditor()) {
+                                entryRevision++
                                 bio=baseline.bio
+                                bioNeedsRefresh=false; bioConflict=false
                                 discard=false; banner=null; editor=OwnProfileEditor.Bio
                             }
                         }) else null,
@@ -139,7 +168,7 @@ internal fun OwnProfileDialog(
                         Text("Мой профиль",modifier=Modifier.weight(1f),fontSize=18.sp,
                             color=p.text,fontWeight=FontWeight.SemiBold)
                         TextButton(
-                            enabled=!saving && changed && (if (isBio) validSelfProfileBio(bio,baseline.bioLimit) else validSelfProfileName(first,last)),
+                            enabled=!saving && changed && (if (isBio) !bioNeedsRefresh && !bioConflict && validSelfProfileBio(bio,baseline.bioLimit) else validSelfProfileName(first,last)),
                             modifier=Modifier.heightIn(min=48.dp).testTag(if (isBio) "ownProfileSaveBio" else "ownProfileSaveName"),
                             onClick={
                                 focus.clearFocus(force=true)
@@ -148,7 +177,8 @@ internal fun OwnProfileDialog(
                                 val lastAtClick=last
                                 val bioAtClick=bio
                                 scope.launch(start=CoroutineStart.UNDISPATCHED) {
-                                    if (!active || saving || editor != field || profile !== baseline || session !== opened || !opened.isCurrent()) return@launch
+                                    if (!active || saving || editor != field || profile !== baseline || session !== opened || !opened.isCurrent() ||
+                                        (isBio && (bioNeedsRefresh || bioConflict))) return@launch
                                     saving=true; discard=false; banner=null
                                     fun currentRoute(): Boolean = active && saving && editor==field && session===opened &&
                                         profile===baseline && (if (isBio) bio==bioAtClick else first==firstAtClick && last==lastAtClick) && opened.isCurrent()
@@ -160,28 +190,40 @@ internal fun OwnProfileDialog(
                                         // automatically or keep an editable unverified baseline.
                                         val fresh=opened.load()
                                         if (!currentRoute()) return@launch
-                                        banner=if (isBio) when(outcome) {
-                                            SelfProfileNameResult.Accepted ->
-                                                if (fresh!=null && fresh.bio==bioAtClick) "Описание сохранено"
-                                                else "Telegram подтвердил запрос. Проверьте актуальное описание."
-                                            SelfProfileNameResult.ChangedExternally -> "Описание изменилось в другом сеансе. Проверьте профиль и повторите изменение."
-                                            SelfProfileNameResult.Unconfirmed -> "Не удалось подтвердить сохранение. Проверьте актуальное описание."
-                                            SelfProfileNameResult.Invalid -> "Проверьте допустимую длину описания."
-                                            SelfProfileNameResult.Unchanged -> null
-                                            SelfProfileNameResult.Retired -> "Аккаунт изменился."
-                                        } else when(outcome) {
-                                            SelfProfileNameResult.Accepted ->
-                                                if (fresh!=null && fresh.firstName==firstAtClick.trim() && fresh.lastName==lastAtClick.trim()) "Имя сохранено"
-                                                else "Telegram подтвердил запрос. Проверьте актуальное имя."
-                                            SelfProfileNameResult.ChangedExternally -> "Имя изменилось в другом сеансе. Проверьте профиль и повторите изменение."
-                                            SelfProfileNameResult.Unconfirmed -> "Не удалось подтвердить сохранение. Проверьте актуальное имя."
-                                            SelfProfileNameResult.Invalid -> "Введите имя (не более 64 символов)."
-                                            SelfProfileNameResult.Unchanged -> null
-                                            SelfProfileNameResult.Retired -> "Аккаунт изменился."
+                                        if (isBio) {
+                                            if (outcome == SelfProfileNameResult.Accepted && fresh?.bio == bioAtClick) {
+                                                banner="Описание сохранено"
+                                                profile=fresh
+                                                finishEditor()
+                                                onProfileRefresh()
+                                            } else {
+                                                // A failed/ambiguous request leaves the user's draft in
+                                                // the editor. Only fresh readback can re-enable Save.
+                                                banner=when(outcome) {
+                                                    SelfProfileNameResult.Accepted -> "Telegram подтвердил запрос, но описание не совпадает. Проверьте актуальную версию."
+                                                    SelfProfileNameResult.ChangedExternally -> "Описание изменилось в другом сеансе. Проверьте актуальную версию."
+                                                    SelfProfileNameResult.Unconfirmed -> "Не удалось подтвердить сохранение. Проверьте актуальное описание."
+                                                    SelfProfileNameResult.Invalid -> "Проверьте допустимую длину описания."
+                                                    SelfProfileNameResult.Unchanged -> null
+                                                    SelfProfileNameResult.Retired -> "Аккаунт изменился."
+                                                }
+                                                applyBioReadback(baseline,fresh)
+                                            }
+                                        } else {
+                                            banner=when(outcome) {
+                                                SelfProfileNameResult.Accepted ->
+                                                    if (fresh!=null && fresh.firstName==firstAtClick.trim() && fresh.lastName==lastAtClick.trim()) "Имя сохранено"
+                                                    else "Telegram подтвердил запрос. Проверьте актуальное имя."
+                                                SelfProfileNameResult.ChangedExternally -> "Имя изменилось в другом сеансе. Проверьте профиль и повторите изменение."
+                                                SelfProfileNameResult.Unconfirmed -> "Не удалось подтвердить сохранение. Проверьте актуальное имя."
+                                                SelfProfileNameResult.Invalid -> "Введите имя (не более 64 символов)."
+                                                SelfProfileNameResult.Unchanged -> null
+                                                SelfProfileNameResult.Retired -> "Аккаунт изменился."
+                                            }
+                                            profile=fresh
+                                            finishEditor()
+                                            if (fresh!=null) onProfileRefresh()
                                         }
-                                        profile=fresh
-                                        editor=null; discard=false
-                                        if (fresh!=null) onProfileRefresh()
                                     } finally { saving=false }
                                 }
                             },
@@ -190,7 +232,7 @@ internal fun OwnProfileDialog(
                     if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (discard) Row(Modifier.padding(12.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Text("Есть несохранённые изменения.",color=p.text,modifier=Modifier.weight(1f))
-                        TextButton(onClick={focus.clearFocus(force=true);keyboard?.hide();editor=null;discard=false},modifier=Modifier.testTag("ownProfileDiscard")) {
+                        TextButton(onClick={focus.clearFocus(force=true);keyboard?.hide();finishEditor()},modifier=Modifier.testTag("ownProfileDiscard")) {
                             Text("Не сохранять")
                         }
                     }
@@ -201,9 +243,38 @@ internal fun OwnProfileDialog(
                             OutlinedTextField(bio,{ if(it.length<=16_384) bio=it },label={Text("О себе")},
                                 supportingText={Text("$count / ${baseline.bioLimit}")},
                                 isError=!validSelfProfileBio(bio,baseline.bioLimit),
-                                minLines=3,maxLines=6,enabled=!saving,shape=RoundedCornerShape(14.dp),
+                                minLines=3,maxLines=6,enabled=!saving && !bioNeedsRefresh && !bioConflict,shape=RoundedCornerShape(14.dp),
                                 modifier=Modifier.fillMaxWidth().testTag("ownProfileBio"))
                             Text("Это описание увидят другие пользователи Telegram.",color=p.muted,fontSize=13.sp)
+                            banner?.let { Text(it,color=MaterialTheme.colorScheme.error,
+                                modifier=Modifier.testTag("ownProfileBioError")) }
+                            if (bioNeedsRefresh) {
+                                Text("Актуальное описание не загружено. Черновик сохранён.",color=p.text)
+                                TextButton(enabled=!saving,modifier=Modifier.testTag("ownProfileBioRefresh"),onClick={
+                                    scope.launch(start=CoroutineStart.UNDISPATCHED) {
+                                        if (!active || saving || !bioNeedsRefresh || editor!=field || profile!==baseline ||
+                                            session!==opened || !opened.isCurrent()) return@launch
+                                        saving=true
+                                        try {
+                                            val fresh=opened.load()
+                                            if (active && editor==field && profile===baseline && session===opened && opened.isCurrent()) {
+                                                applyBioReadback(baseline,fresh)
+                                            }
+                                        } finally { saving=false }
+                                    }
+                                }) { Text("Проверить описание") }
+                            } else if (bioConflict) {
+                                Text("Актуальное описание: "+baseline.bio.orEmpty().ifEmpty{"(пусто)"},color=p.text,
+                                    modifier=Modifier.testTag("ownProfileBioConflict"))
+                                TextButton(enabled=!saving,modifier=Modifier.testTag("ownProfileBioKeepDraft"),onClick={
+                                    if (active && !saving && bioConflict && editor==field && profile===baseline && session===opened && opened.isCurrent()) bioConflict=false
+                                }) { Text("Продолжить с моим текстом") }
+                                TextButton(enabled=!saving,modifier=Modifier.testTag("ownProfileBioUseCurrent"),onClick={
+                                    if (active && !saving && bioConflict && editor==field && profile===baseline && session===opened && opened.isCurrent()) {
+                                        bio=baseline.bio.orEmpty(); bioConflict=false; banner=null
+                                    }
+                                }) { Text("Использовать актуальное") }
+                            }
                         } else {
                             OutlinedTextField(first,{if(it.length<=64) first=it},label={Text("Имя")},
                                 singleLine=true,enabled=!saving,shape=RoundedCornerShape(14.dp),
