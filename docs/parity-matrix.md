@@ -1,5 +1,9 @@
 # Матрица функционального паритета BeyGram KMP / Android 0.0.9.0
 
+### 28.12 — Desktop adaptive workspace (candidate)
+
+[Desktop adaptive workspace and music navigation](desktop-adaptive-workspace.md): production Windows/Linux opt into a consistent desktop presentation independent of window width; only content panes collapse. Music uses the desktop feed destination with persistent rail, chat list where it fits, and visible player controls instead of replacing the workspace. Genuine Android compact presentation is unchanged. Actual desktop App regression with synthetic native fixture, window-size constraints 640/780/1024/1440/2048 logical dp, retained draft/catalog/paused deck and screenshots is added; fresh CI required, no claim of physical Windows/DPI testing.
+
 ### 27.12 — Android serial accounts (candidate, partial)
 
 [Android serial account design, exact original source, data layout and tests](android-serial-accounts.md). Reuses Desktop #57 shared raw-native close/draft fence; real Android ready/login account selector, opaque committed registry, non-destructive primary path, isolated per-slot TDLib/outbox/settings and Telegram resume/recent namespaces (owner-keyed journal inside its own slot), existing #56 exact notification binding and #59 scoped triggers. Lifecycle finishing/rapid reopen serializes raw Close; inactive native sessions not started. Concurrent background accounts, original rich account selector/avatar, account deletion/security settings and real device/database migration remain unverified/partial. Actual Android offline fixture and Desktop existing regressions require exact CI.

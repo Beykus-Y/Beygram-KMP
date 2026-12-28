@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
 import com.beykus.beygram.kmp.music.*
 import com.beykus.beygram.kmp.ui.DesktopChromeSlots
+import com.beykus.beygram.kmp.ui.desktopTwoPane
+import com.beykus.beygram.kmp.ui.desktopSidePanelFits
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopGlyphIcon
 import com.beykus.beygram.kmp.ui.workspaceGeometry
@@ -1006,6 +1008,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     playerPanelCloseSignal: Int = 0,
     telegramMusic: TelegramMusicGateway? = null,
     onOpenCalls: (() -> Unit)? = null,
+    desktopWorkspace: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
@@ -1022,10 +1025,13 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         ),
     ) {
         Surface(color=c.background, contentColor=c.onBackground) {
-            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,onOpenCalls,content)
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,onOpenCalls,desktopWorkspace,content)
         }
     }
 }
+/** Optional in-process playback backend for deterministic workspace integration proofs. */
+internal val LocalWorkspaceMusicDeck = staticCompositionLocalOf<MusicDeck?> { null }
+
 @Composable private fun MusicFrameContent(
     sessionKey: Any?,
     openAppearance: (() -> Unit)?,
@@ -1037,10 +1043,11 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     playerPanelCloseSignal: Int,
     telegramMusic: TelegramMusicGateway?,
     onOpenCalls: (() -> Unit)?,
+    desktopWorkspace: Boolean,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
-    val deck=rememberMusicDeck()
+    val deck=LocalWorkspaceMusicDeck.current ?: rememberMusicDeck()
     val scope=rememberCoroutineScope()
     val arbiter=remember { ChatAudioArbiter() }
     val s=remember(deck,scope,arbiter) { MusicSession(deck,scope,arbiter::beforeMusic) }
@@ -1093,6 +1100,16 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         { menuAction(36.dp) }
     } else null
     val navigationActions: @Composable (Dp) -> Unit = { size ->
+        if (desktopWorkspace) DesktopIconButton(
+            glyph = DesktopGlyph.Chat,
+            contentDescription = "Чаты",
+            onClick = { showMusic(false) },
+            selected = !music,
+            size = size,
+            glyphSize = 18.dp,
+            tooltip = "Чаты",
+            modifier = Modifier.testTag("desktopChatsNavButton"),
+        )
         DesktopIconButton(
             glyph = DesktopGlyph.Music,
             contentDescription = "Музыка",
@@ -1179,11 +1196,14 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-    val wideLayout = maxWidth >= 880.dp
+    Box(Modifier.fillMaxSize()) {
+    WorkspaceSafeWidth { usableWidth ->
+    val compactLayout = if (desktopWorkspace) !desktopTwoPane(usableWidth.value) else usableWidth < 880.dp
+    val wideLayout = !compactLayout
+    val panelFits = if (desktopWorkspace) desktopSidePanelFits(usableWidth.value, music) else wideLayout
     val chatListBottomDock: (@Composable () -> Unit)? = if (s.title.isNotBlank()) {
         {
-            val usableWide = !LocalDesktopChrome.current.compactLayout
+            val usableWide = panelFits
             ChatListMusicDock(
                 session = s,
                 panelOpen = playerSidePanelOpen && usableWide,
@@ -1201,13 +1221,28 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             )
         }
     } else null
-    val rightPlayerPanel: (@Composable () -> Unit)? = if (wideLayout && playerSidePanelOpen && s.title.isNotBlank()) {
+    val rightPlayerPanel: (@Composable () -> Unit)? = if (panelFits && playerSidePanelOpen && s.title.isNotBlank()) {
         {
             DesktopPlayerSidePanel(
                 session = s,
                 onExpandFocus = { openFullPlayer() },
                 onClose = { playerSidePanelOpen = false },
             )
+        }
+    } else null
+    // A real desktop catalog is the current feed destination, not a sibling
+    // window-sized overlay. Keep one provider/session owner in the frame.
+    val desktopMusicPane: (@Composable () -> Unit)? = if (desktopWorkspace && music) {
+        {
+            CompositionLocalProvider(LocalMusicRuntime provides runtime, LocalTelegramMusicLibrary provides libraryBinding,
+                LocalTelegramRecentStore provides recentStore, LocalTelegramPlaylistStore provides playlists) {
+                MusicLibraryScreen(
+                    s,
+                    onBack = { if (!playerExpanded) showMusic(false) },
+                    onOpenPlayer = { if (!playerExpanded) openFullPlayer() },
+                    desktopPresentation = true,
+                )
+            }
         }
     } else null
     val desktopSlots = DesktopChromeSlots(
@@ -1220,13 +1255,16 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         compactHeaderActions = compactHeaderActions,
         compactListNavigation = compactListNavigation,
         chatBackEnabled = !playerExpanded && !drawerOpen && !music,
+        desktopWorkspace = desktopWorkspace,
+        desktopInspectorFits = desktopSidePanelFits(usableWidth.value),
+        desktopMusicPane = desktopMusicPane,
+        onReturnToChats = if (desktopWorkspace && music) ({ showMusic(false) }) else null,
     )
-    run {
-        WorkspaceSafeContent { compactLayout ->
-            // Keep chat and its unsent draft composed while the music screen overlays it.
+            // On mobile the catalog remains its original full-screen route. Desktop
+            // places the music pane through ChatWorkspace and retains the shell.
             Box(Modifier.fillMaxSize().layout { measurable,constraints ->
                 val child=measurable.measure(constraints)
-                layout(child.width,child.height) { if(!music && !playerExpanded) child.place(0,0) }
+                layout(child.width,child.height) { if((desktopWorkspace || !music) && !playerExpanded) child.place(0,0) }
             }) {
                 CompositionLocalProvider(
                     LocalDesktopChrome provides desktopSlots.copy(compactLayout = compactLayout),
@@ -1240,7 +1278,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     content = content,
                 )
             }
-            if (music) {
+            if (music && !desktopWorkspace) {
                 // Keep the catalog, search and provider owner alive under the full player, but
                 // do not place its UI. A focusable player is not a modal hit-test interceptor.
                 Box(Modifier.fillMaxSize().layout { measurable, constraints ->
@@ -1257,7 +1295,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                     }
                 }
             }
-        }
+    }
         // Registered after the chat content so visible overlays have priority
         // over in-chat hardware Back on Android. No handler on the root list.
         WorkspaceSystemBackHandler(enabled = playerExpanded || drawerOpen || music) {
@@ -1275,14 +1313,16 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
             onNightThemeChange = { nightToggle?.invoke() },
             onSaved = {
                 drawerOpen = false
+                if (desktopWorkspace) showMusic(false)
                 onOpenSaved?.invoke()
             },
             onContacts = {
                 drawerOpen = false
+                if (desktopWorkspace) showMusic(false)
                 onOpenContacts?.invoke()
             },
             onCalls = onOpenCalls?.let { open ->
-                { drawerOpen = false; open() }
+                { drawerOpen = false; if (desktopWorkspace) showMusic(false); open() }
             },
             onMusic = {
                 drawerOpen = false
@@ -1307,7 +1347,6 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
                 FullMusicPlayer(s, onCollapse = { playerExpanded = false })
             }
         }
-    }
     }
 }
 @Composable
@@ -1351,9 +1390,15 @@ internal fun WorkspaceSafeContent(
     insets: WindowInsets = WindowInsets.safeDrawing,
     content: @Composable (compactLayout: Boolean) -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(insets)) {
-        content(maxWidth < 880.dp)
-    }
+    WorkspaceSafeWidth(insets) { width -> content(width < 880.dp) }
+}
+
+@Composable
+private fun WorkspaceSafeWidth(
+    insets: WindowInsets = WindowInsets.safeDrawing,
+    content: @Composable (Dp) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(insets)) { content(maxWidth) }
 }
 
 @Composable
@@ -1361,10 +1406,11 @@ internal fun MusicLibraryScreen(
     session: MusicSession,
     onBack: () -> Unit,
     onOpenPlayer: (() -> Unit)? = null,
+    desktopPresentation: Boolean = false,
     catalog: (@Composable () -> Unit)? = null,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val compact = maxWidth < 880.dp
+        val compact = !desktopPresentation && maxWidth < 880.dp
         WithCompactWarmWorkspace(enabled = compact) {
             val p = workspaceColors()
             val m2 = MaterialTheme.colors
@@ -1404,7 +1450,7 @@ internal fun MusicLibraryScreen(
                             Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
                         }
                         // A width change only swaps presentation, never the provider or session owner.
-                        MusicLibrary(session, catalog, Modifier.weight(1f))
+                        MusicLibrary(session, catalog, Modifier.weight(1f), fillDesktopPane = desktopPresentation)
                         if (compact && onOpenPlayer != null) CompactMusicHomeMiniPlayer(session, onOpenPlayer)
                     }
                 }
@@ -1418,6 +1464,7 @@ internal fun MusicLibrary(
     s: MusicSession,
     catalog: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier.fillMaxSize(),
+    fillDesktopPane: Boolean = false,
 ) {
     val p = workspaceColors()
     val compact = LocalCompactMusicLayout.current
@@ -1425,7 +1472,7 @@ internal fun MusicLibrary(
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
-                .widthIn(max = 1200.dp)
+                .then(if (fillDesktopPane) Modifier else Modifier.widthIn(max = 1200.dp))
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())

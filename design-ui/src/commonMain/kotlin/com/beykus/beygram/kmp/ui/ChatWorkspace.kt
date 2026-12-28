@@ -108,13 +108,17 @@ fun ChatWorkspace(
     val railBottom = hooks.folderRailBottomSlot ?: localChrome.railBottom
     val chatTopPlayer = hooks.chatTopPlayerSlot ?: localChrome.chatTopPlayer
     val chatListBottomDock = localChrome.chatListBottomDock
-    val activeRightPanel = hooks.rightInspectorSlot ?: localChrome.rightPanel
-    val activeRightWidth = if (hooks.rightInspectorSlot != null) DesktopMetrics.inspectorWidth else localChrome.rightPanelWidth
+    val desktop = localChrome.desktopWorkspace
+    val musicPane = localChrome.desktopMusicPane.takeIf { desktop }
+    val inspectorSelected = musicPane == null && hooks.rightInspectorSlot != null
+    val activeRightPanel = if (inspectorSelected) hooks.rightInspectorSlot else localChrome.rightPanel
+    val activeRightWidth = if (inspectorSelected) DesktopMetrics.inspectorWidth else localChrome.rightPanelWidth
     val hasRail = hooks.folderRailSlot != null || railTop != null || railBottom != null
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val split = isTwoPane(maxWidth.value)
-        val p = if (split) desktopPalette else compactChatPalette(desktopPalette)
+        val split = if (desktop) desktopTwoPane(maxWidth.value) else isTwoPane(maxWidth.value)
+        val desktopChrome = desktop || split
+        val p = if (desktopChrome) desktopPalette else compactChatPalette(desktopPalette)
         val bubbleMaxWidth = (maxWidth.value * 0.7f).coerceIn(292f, 480f).dp
         // The original uses a 32dp avatar in its compressed header. At a phone
         // width or enlarged font, prioritize title/status without shrinking the
@@ -126,31 +130,38 @@ fun ChatWorkspace(
         val stackedHeader = maxWidth < 300.dp || fontScale >= 1.6f
         val shortCompact = maxHeight < 480.dp
         CompositionLocalProvider(workspacePalette provides p) {
-        if (split && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
+        if (desktopChrome && geometry.glass) LiquidGlassBackdrop(Modifier.fillMaxSize())
         else Box(Modifier.fillMaxSize().background(p.feed))
         // A compact chat must never sacrifice 68dp to the wide navigation rail.
         // Legacy hook-only list clients without a folder strip retain their rail on the list.
-        val showRail = hasRail && (split || (state.selectedChatId == null && hooks.folderRailSlot != null && hooks.folderTabsSlot == null))
-        val compactProfile = !split && hooks.rightInspectorSlot != null && !hooks.composerVoiceActive
+        val showRail = hasRail && (desktopChrome || (state.selectedChatId == null && hooks.folderRailSlot != null && hooks.folderTabsSlot == null))
+        val showRightPanel = activeRightPanel != null &&
+            (if (desktop) desktopSidePanelFits(maxWidth.value, musicPane != null) else maxWidth >= 1120.dp)
+        val profileInMain = desktop && inspectorSelected && !showRightPanel && !hooks.composerVoiceActive
+        val compactProfile = !desktop && !split && hooks.rightInspectorSlot != null && !hooks.composerVoiceActive
         val compactProfileNow by rememberUpdatedState(compactProfile)
+        val primaryCovered = musicPane != null || profileInMain
+        val primaryCoveredNow by rememberUpdatedState(primaryCovered)
+        val showChatList = if (desktop && musicPane != null) desktopMusicKeepsChatList(maxWidth.value)
+            else split || (state.selectedChatId == null && !profileInMain)
+        val showMainPane = split || state.selectedChatId != null || primaryCovered
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
-        LaunchedEffect(compactProfile) {
-            if (compactProfile) {
+        LaunchedEffect(compactProfile, profileInMain) {
+            if (compactProfile || profileInMain) {
                 focus.clearFocus(force = true)
                 keyboard?.hide()
             }
         }
-        // The 3rd (inspector) column only appears when there is real room left for the chat feed.
-        val showRightPanel = activeRightPanel != null && maxWidth >= 1120.dp
-        // The original Android has a full-bleed canvas, not rounded desktop windows on a gradient.
-        val gap = if (split) geometry.panelGap else 0.dp
+        // Desktop single-pane still uses desktop surfaces; Android retains its full-bleed canvas.
+        val gap = if (desktopChrome) geometry.panelGap else 0.dp
         val panelShape = RoundedCornerShape(geometry.panelRadius)
         // Use the existing desktop width range only where the actual window
         // has room. A narrow split preserves its former list/feed allocation;
         // a genuinely wide window can show longer chat names without wasting
         // feed width on a permanent archive button.
-        val baseListWidth = if (showRightPanel) DesktopMetrics.chatListMinWidth else DesktopMetrics.chatListWidth
+        val baseListWidth = if (desktop && maxWidth < 880.dp) 232.dp
+            else if (showRightPanel) DesktopMetrics.chatListMinWidth else DesktopMetrics.chatListWidth
         val panelCount = 2 + (if (showRail) 1 else 0) + (if (showRightPanel) 1 else 0)
         val roomForList = maxWidth - (if (showRail) DesktopMetrics.railWidth else 0.dp) -
             (if (showRightPanel) activeRightWidth else 0.dp) - 540.dp - gap * (panelCount + 1).toFloat()
@@ -189,12 +200,12 @@ fun ChatWorkspace(
                     }
                     if (gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
                 }
-                if (split || state.selectedChatId == null) {
+                if (showChatList) {
                     val baseModifier = if (split) Modifier.width(listWidth) else Modifier.weight(1f)
                     Column(
-                        baseModifier.fillMaxHeight().then(if (split) Modifier.testTag("workspaceWideChatList") else Modifier).then(
+                        baseModifier.fillMaxHeight().then(if (split) Modifier.testTag("workspaceWideChatList") else if (desktop) Modifier.testTag("workspaceDesktopChatList") else Modifier).then(
                             if (gap > 0.dp) Modifier.workspaceSurface(panelShape, p.panel, elevated = true)
-                            else Modifier.background(if (split) p.panel else p.feed),
+                            else Modifier.background(if (desktopChrome) p.panel else p.feed),
                         ),
                     ) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -208,16 +219,16 @@ fun ChatWorkspace(
                                 modifier = Modifier.fillMaxSize(),
                                 hooks = hooks,
                                 showFolderTabs = !showRail,
-                                compact = !split && !showRail,
+                                compact = !desktopChrome && !showRail,
                                 shortCompact = shortCompact,
                                 compactHeaderActions = localChrome.compactHeaderActions,
                             )
                         }
-                        val compactFullHeightOverride = !split && hooks.fullHeightCompactListOverride && hooks.chatListOverride != null
+                        val compactFullHeightOverride = !desktopChrome && hooks.fullHeightCompactListOverride && hooks.chatListOverride != null
                         if (chatListBottomDock != null && !compactFullHeightOverride) {
                             chatListBottomDock.invoke()
                         }
-                        if (!split && !showRail && !compactFullHeightOverride && (localChrome.compactListNavigation != null || localChrome.compactNavigation != null || railTop != null || railBottom != null)) {
+                        if (!desktopChrome && !showRail && !compactFullHeightOverride && (localChrome.compactListNavigation != null || localChrome.compactNavigation != null || railTop != null || railBottom != null)) {
                             if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
                             Box(Modifier.fillMaxWidth().testTag("workspaceCompactNavigation")) {
                                 if (localChrome.compactListNavigation != null) localChrome.compactListNavigation.invoke(
@@ -235,13 +246,22 @@ fun ChatWorkspace(
                     }
                     if (split && gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
                 }
-                if (split) {
+                if (if (desktop) showMainPane else split) {
                     Box(
                         Modifier.weight(1f).fillMaxHeight().then(
                             if (gap > 0.dp) Modifier.workspaceSurface(panelShape, p.feed, elevated = true)
                             else Modifier.background(p.feed),
                         ),
                     ) {
+                        Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        // Keep the thread composed on the desktop destination change. Not placing
+                        // it removes its pointer/semantics surface while retaining draft, scrolling
+                        // and playback ownership. The music/profile destination is a sibling pane.
+                        Box(Modifier.fillMaxSize().then(if (desktop) Modifier.layout { measurable, constraints ->
+                            val child = measurable.measure(constraints)
+                            layout(child.width, child.height) { if (!primaryCovered) child.place(0, 0) }
+                        } else Modifier)) {
                         val id = state.selectedChatId
                         if (id != null) {
                             key(id) {
@@ -251,7 +271,11 @@ fun ChatWorkspace(
                                     actions = actions,
                                     labels = labels,
                                     hooks = hooks,
-                                    back = false,
+                                    back = desktop && !split,
+                                    compactChrome = false,
+                                    tightHeader = desktop && tightHeader,
+                                    stackedHeader = desktop && stackedHeader,
+                                    actionAllowed = { !primaryCoveredNow },
                                     drafts = drafts,
                                     pending = pending,
                                     failed = failed,
@@ -264,6 +288,17 @@ fun ChatWorkspace(
                                 Text(labels.select, color = p.muted, fontSize = 13.sp)
                             }
                         }
+                        }
+                        if (musicPane != null) {
+                            Box(Modifier.fillMaxSize().testTag("workspaceDesktopMusicPane")) { musicPane() }
+                        } else if (profileInMain) {
+                            Box(Modifier.fillMaxSize().testTag("workspaceDesktopProfilePane")) { hooks.rightInspectorSlot?.invoke() }
+                        }
+                        }
+                        // When only one desktop content pane fits, controls belong below that
+                        // pane, not in an absent chat list or a full-window overlay.
+                        if (desktop && !showChatList && chatListBottomDock != null) chatListBottomDock()
+                        }
                     }
                     if (showRightPanel && activeRightPanel != null) {
                         if (gap == 0.dp) Box(Modifier.fillMaxHeight().width(1.dp).background(p.line))
@@ -271,7 +306,7 @@ fun ChatWorkspace(
                             activeRightPanel.invoke()
                         }
                     }
-                } else {
+                } else if (!desktop) {
                     val id = state.selectedChatId
                     if (id != null) {
                         key(id) {
@@ -380,6 +415,7 @@ private fun ChatThreadSlot(
     failed: MutableMap<Long, Boolean>,
     chatTopPlayer: (@Composable () -> Unit)?,
     modifier: Modifier,
+    compactChrome: Boolean = back,
     compactBubbleMaxWidth: Dp? = null,
     tightHeader: Boolean = false,
     stackedHeader: Boolean = false,
@@ -441,6 +477,7 @@ private fun ChatThreadSlot(
         state = state,
         labels = labels,
         back = back,
+        compactChrome = compactChrome,
         compactBubbleMaxWidth = compactBubbleMaxWidth,
         tightHeader = tightHeader,
         stackedHeader = stackedHeader,
@@ -836,6 +873,7 @@ private fun ThreadPane(
     state: ChatWorkspaceState,
     labels: ChatLabels,
     back: Boolean,
+    compactChrome: Boolean,
     compactBubbleMaxWidth: Dp?,
     tightHeader: Boolean,
     stackedHeader: Boolean,
@@ -866,7 +904,7 @@ private fun ThreadPane(
     Column(modifier.fillMaxSize()) {
         WorkspaceThreadHeader(
             id = id, chat = chat, listed = listedChat != null, labels = labels,
-            back = back, tightHeader = tightHeader, stackedHeader = stackedHeader,
+            back = back, compactChrome = compactChrome, tightHeader = tightHeader, stackedHeader = stackedHeader,
             goBack = goBack, searchChat = searchChat, callChat = callChat, openProfile = openProfile,
             openChatSettings = hooks.onOpenChatSettings?.let { action -> { action(id) } },
         )
@@ -880,11 +918,11 @@ private fun ThreadPane(
         hooks.pinnedMessagesSlot?.invoke()
 
         val scroll = rememberLazyListState()
-        val grouped = remember(state.messages, state.historyStartKnown, back) {
+        val grouped = remember(state.messages, state.historyStartKnown, compactChrome) {
             val all = state.messages
-            val days = if (back) timelineDaySeparators(all, state.historyStartKnown) else emptyMap()
+            val days = if (compactChrome) timelineDaySeparators(all, state.historyStartKnown) else emptyMap()
             fun sameGroup(a: UiMessage, b: UiMessage) =
-                a.outgoing == b.outgoing && (!back || a.day?.key == b.day?.key)
+                a.outgoing == b.outgoing && (!compactChrome || a.day?.key == b.day?.key)
             all.mapIndexed { index, msg ->
                 TimelineItem(
                     message = msg,
@@ -921,12 +959,12 @@ private fun ThreadPane(
                 modifier = Modifier.weight(1f).fillMaxWidth().testTag("chatTimeline"),
                 state = scroll,
                 reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = if (back) 0.dp else 14.dp, vertical = if (back) 16.dp else 10.dp),
-                verticalArrangement = if (back) Arrangement.spacedBy(0.dp, Alignment.Bottom)
+                contentPadding = PaddingValues(horizontal = if (compactChrome) 0.dp else 14.dp, vertical = if (compactChrome) 16.dp else 10.dp),
+                verticalArrangement = if (compactChrome) Arrangement.spacedBy(0.dp, Alignment.Bottom)
                     else Arrangement.spacedBy(if (geometry.glass) 3.dp else 2.dp),
             ) {
                 items(grouped, key = { it.message.id }) { item ->
-                    if (back) {
+                    if (compactChrome) {
                         // Same native message key; chapters never change scroll-to-id indices,
                         // paging or actions. Only the bubble keeps the compact message inset.
                         Column(Modifier.fillMaxWidth()) {
@@ -939,7 +977,7 @@ private fun ThreadPane(
                 }
                 if (state.canLoadOlder || state.loadingOlder) {
                     item(key = "older") {
-                        Box(Modifier.fillMaxWidth().padding(horizontal = if (back) 14.dp else 0.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = if (compactChrome) 14.dp else 0.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                             TextButton(onClick = loadOlder, enabled = !state.loadingOlder) {
                                 Text(
                                     text = if (state.loadingOlder) "Загрузка старых сообщений…"
@@ -954,7 +992,7 @@ private fun ThreadPane(
                 }
             }
         }
-        CompositionLocalProvider(LocalCompactReplyChrome provides back) { hooks.composerTopSlot?.invoke() }
+        CompositionLocalProvider(LocalCompactReplyChrome provides compactChrome) { hooks.composerTopSlot?.invoke() }
         hooks.textDraft?.let { binding ->
             binding.statusText?.let { status ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -981,7 +1019,7 @@ private fun ThreadPane(
             voiceSlot = hooks.voiceRecorderSlot,
             voiceError = hooks.composerVoiceError,
             onClearVoiceError = hooks.onClearComposerVoiceError,
-            compact = back,
+            compact = compactChrome,
         )
     }
 }
@@ -995,6 +1033,7 @@ private fun WorkspaceThreadHeader(
     listed: Boolean,
     labels: ChatLabels,
     back: Boolean,
+    compactChrome: Boolean,
     tightHeader: Boolean,
     stackedHeader: Boolean,
     goBack: () -> Unit,
@@ -1010,7 +1049,7 @@ private fun WorkspaceThreadHeader(
             glyph = DesktopGlyph.Back,
             contentDescription = labels.back,
             onClick = goBack,
-            size = 48.dp,
+            size = if (compactChrome) 48.dp else 36.dp,
             glyphSize = 18.dp,
             tint = p.text,
             tooltip = labels.back,
@@ -1023,7 +1062,7 @@ private fun WorkspaceThreadHeader(
         val anchorShape = RoundedCornerShape(geometry.rowRadius.coerceAtMost(10.dp))
         Row(
             modifier = anchorModifier
-                .then(if (back) Modifier.heightIn(min = 48.dp) else Modifier)
+                .then(if (compactChrome) Modifier.heightIn(min = 48.dp) else Modifier)
                 .testTag("chatHeaderProfile")
                 .clip(anchorShape)
                 .background(if (anchorHovered) p.hover else Color.Transparent, anchorShape)
@@ -1041,28 +1080,28 @@ private fun WorkspaceThreadHeader(
                     } else Modifier
                 )
                 .padding(
-                    horizontal = if (stackedHeader) 8.dp else if (tightHeader) 0.dp else if (back) 2.dp else 6.dp,
+                    horizontal = if (stackedHeader) 8.dp else if (tightHeader) 0.dp else if (compactChrome) 2.dp else 6.dp,
                     vertical = 3.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (chat != null) {
-                WorkspaceAvatar(chat.title, chat.avatar, if (tightHeader) 32.dp else if (back) 40.dp else 36.dp)
-                Spacer(Modifier.width(if (tightHeader) 6.dp else if (back) 8.dp else 9.dp))
+                WorkspaceAvatar(chat.title, chat.avatar, if (tightHeader) 32.dp else if (compactChrome) 40.dp else 36.dp)
+                Spacer(Modifier.width(if (tightHeader) 6.dp else if (compactChrome) 8.dp else 9.dp))
             }
             Column(Modifier.weight(1f)) {
                 // In Compose 1.13 String Text semantics reconstructs MultiParagraph
                 // at the max constraint but keeps the actual intrinsic layout size.
                 // Measure the compact labels at the allocated width, not wrap-content:
                 // real line wrapping/ellipsis and GetTextLayoutResult agree.
-                val labelWidth = if (back) Modifier.fillMaxWidth() else Modifier
+                val labelWidth = if (compactChrome) Modifier.fillMaxWidth() else Modifier
                 Text(
                     text = chat?.title.orEmpty(),
                     modifier = labelWidth.testTag("chatHeaderTitle"),
                     color = p.text,
-                    fontSize = if (back) 17.sp else 14.sp,
-                    lineHeight = if (back) 21.sp else 17.sp,
-                    style = workspaceChatTextStyle(back),
+                    fontSize = if (compactChrome) 17.sp else 14.sp,
+                    lineHeight = if (compactChrome) 21.sp else 17.sp,
+                    style = workspaceChatTextStyle(compactChrome),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = if (tightHeader) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1080,9 +1119,9 @@ private fun WorkspaceThreadHeader(
                         text = status,
                         modifier = labelWidth.testTag("chatHeaderStatus"),
                         color = p.muted,
-                        fontSize = if (back) 13.sp else 12.sp,
-                        lineHeight = if (back) 16.sp else 14.sp,
-                        style = workspaceChatTextStyle(back),
+                        fontSize = if (compactChrome) 13.sp else 12.sp,
+                        lineHeight = if (compactChrome) 16.sp else 14.sp,
+                        style = workspaceChatTextStyle(compactChrome),
                         maxLines = if (tightHeader) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1096,13 +1135,13 @@ private fun WorkspaceThreadHeader(
             contentDescription = "Поиск по сообщениям",
             onClick = { searchChat?.invoke() },
             enabled = searchChat != null,
-            size = if (back) 48.dp else 36.dp,
+            size = if (compactChrome) 48.dp else 36.dp,
             glyphSize = 18.dp,
             tooltip = "Поиск",
         )
     }
     val secondaryActions: @Composable () -> Unit = {
-        if (back) {
+        if (compactChrome || stackedHeader) {
             CompactChatActions(callChat, openProfile?.let { action -> { action(id) } }, openChatSettings)
         } else {
             DesktopIconButton(
@@ -1132,7 +1171,7 @@ private fun WorkspaceThreadHeader(
             )
         }
     }
-    if (back && stackedHeader) {
+    if ((back || compactChrome) && stackedHeader) {
         Column(Modifier.fillMaxWidth().background(p.panel).testTag("chatHeader")) {
             Row(
                 Modifier.fillMaxWidth().height(48.dp),
@@ -1147,8 +1186,8 @@ private fun WorkspaceThreadHeader(
         }
     } else {
         Row(
-            Modifier.fillMaxWidth().then(if (back) Modifier.heightIn(min = 56.dp) else Modifier.height(DesktopMetrics.chatHeaderHeight))
-                .background(p.panel).padding(horizontal = if (tightHeader) 0.dp else if (back) 4.dp else 6.dp)
+            Modifier.fillMaxWidth().then(if (compactChrome) Modifier.heightIn(min = 56.dp) else Modifier.height(DesktopMetrics.chatHeaderHeight))
+                .background(p.panel).padding(horizontal = if (tightHeader) 0.dp else if (compactChrome) 4.dp else 6.dp)
                 .testTag("chatHeader"),
             verticalAlignment = Alignment.CenterVertically,
         ) {

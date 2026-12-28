@@ -179,6 +179,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GhostModeFilePersistenceDesktopTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTextDraftTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DraftWorkspaceDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DesktopAdaptiveWorkspaceTest.xml
+            composeApp/build/reports/chat-media-frames/desktop-adaptive-*.png
           if-no-files-found: warn
           retention-days: 5
       - name: Require isolated parity test success as well as the full suite
@@ -394,6 +396,8 @@ jobs:
             ${{ runner.temp }}/contacts-isolated/exit-code.txt
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TdTextDraftTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DraftWorkspaceDesktopTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.DesktopAdaptiveWorkspaceTest.xml
+            composeApp/build/reports/chat-media-frames/desktop-adaptive-*.png
           if-no-files-found: warn
           retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

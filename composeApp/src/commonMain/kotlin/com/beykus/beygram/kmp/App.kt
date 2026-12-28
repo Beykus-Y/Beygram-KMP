@@ -85,6 +85,8 @@ fun App(
     onPersistNotificationPreferences: ((NotificationPreferences) -> Unit)? = null,
     // Optional in-process observer for synthetic integration tests. No logging or UI disclosure.
     onGlobalNavigationFailure: ((String, Throwable) -> Unit)? = null,
+    // Set by the native desktop window, independently of its logical dimensions.
+    desktopWorkspace: Boolean = false,
 ) {
     val login by gateway.login.collectAsState(LoginStep.Loading)
     val authEpochState = gateway.authEpoch?.collectAsState() ?: remember { mutableStateOf(0L) }
@@ -182,6 +184,7 @@ fun App(
                         ({ drawerNavigation.requestCalls() }) else null,
                     onPlayerPanelOpened = { playerPanelOpenSignal++ },
                     playerPanelCloseSignal = playerPanelCloseSignal,
+                    desktopWorkspace = desktopWorkspace,
                 ) {
                     TelegramSurface(
                         gateway,
@@ -331,6 +334,8 @@ private fun TelegramSurface(
     // Retained picker/editor callbacks must observe the current compact cover,
     // including after safe-drawing inset or window-size changes.
     val compactLayout by rememberUpdatedState(LocalDesktopChrome.current.compactLayout)
+    val desktopPrimaryCovered by rememberUpdatedState(LocalDesktopChrome.current.desktopMusicPane != null)
+    val desktopProfileInMain by rememberUpdatedState(LocalDesktopChrome.current.desktopWorkspace && !LocalDesktopChrome.current.desktopInspectorFits)
     val workspaceFocus = androidx.compose.ui.platform.LocalFocusManager.current
     val workspaceKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var contactsOpen by remember(gateway) { mutableStateOf(false) }
@@ -379,9 +384,9 @@ private fun TelegramSurface(
     val draftProbe = draftGateway?.draftOwnerRevision?.collectAsState()?.value ?: -1L
     var draftSession by remember(gateway, selected?.id, draftProbe) { mutableStateOf<TextDraftSession?>(null) }
     var draftResumePending by remember(gateway, selected?.id, draftProbe) { mutableStateOf(false) }
-    fun compactProfileVisible() = compactLayout && profileChatId != null
+    fun compactProfileVisible() = (compactLayout || desktopProfileInMain) && profileChatId != null
     fun liveComposerAction() = globalJump == null && historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity &&
-        !historyRoute.preparing && !draftResumePending && !compactProfileVisible()
+        !historyRoute.preparing && !draftResumePending && !compactProfileVisible() && !desktopPrimaryCovered
     val draftView = draftSession?.state?.collectAsState()?.value
     LaunchedEffect(draftGateway, login, selected?.id, draftReady, draftProbe) {
         val chatId = selected?.id ?: return@LaunchedEffect
@@ -835,6 +840,7 @@ private fun TelegramSurface(
     
             fun toggleArchive() = leaveAttachmentReview {
                 if (!archiveOpen && !archiveOwnerCurrent()) return@leaveAttachmentReview
+                desktopChrome.onReturnToChats?.invoke()
                 archiveOpen = !archiveOpen
                 // The underlying Main/folder selection and its pagination remain intact.
                 selected = null
@@ -1044,10 +1050,10 @@ private fun TelegramSurface(
                     }
                 }
             }
-            LaunchedEffect(compactLayout, compactVoiceBusy, attachment?.hasWork() == true, profileChatId) {
+            LaunchedEffect(compactLayout, desktopProfileInMain, compactVoiceBusy, attachment?.hasWork() == true, profileChatId) {
                 // A shrinking window must not conceal an active recorder under
                 // the profile that was previously a wide side inspector.
-                if (compactLayout && (compactVoiceBusy || attachment?.hasWork() == true) && profileChatId != null) profileChatId = null
+                if ((compactLayout || desktopProfileInMain) && (compactVoiceBusy || attachment?.hasWork() == true) && profileChatId != null) profileChatId = null
             }
 
             suspend fun refreshMessageReactions(chatId: Long, messageId: Long) {
@@ -1293,7 +1299,7 @@ private fun TelegramSurface(
                     callsOpen = false
                 },
                 chatListHeaderTrailing = if (contactsGateway != null) ({
-                    TextButton(onClick = { searchOpen = false; callsOpen = false; contactsOpen = true },
+                    TextButton(onClick = { desktopChrome.onReturnToChats?.invoke(); searchOpen = false; callsOpen = false; contactsOpen = true },
                         modifier = Modifier.testTag("contactsNavButton")) { Text("Адресная книга") }
                 }) else null,
                 folderTabsSlot = if (foldersGateway != null && !archiveOpen) {
@@ -1303,7 +1309,13 @@ private fun TelegramSurface(
                 } else null,
                 folderRailSlot = if (foldersGateway != null && !archiveOpen) {
                     {
-                        FoldersWorkspaceRail(gateway = foldersGateway)
+                        FoldersWorkspaceRail(
+                            gateway = foldersGateway,
+                            onSelectionStarted = if (desktopChrome.desktopWorkspace) ({
+                                desktopChrome.onReturnToChats?.invoke()
+                                if (desktopChrome.compactLayout && selected != null) closeSelectedChat()
+                            }) else null,
+                        )
                     }
                 } else null,
                 folderRailTopSlot = desktopChrome.railTop,
@@ -1316,7 +1328,7 @@ private fun TelegramSurface(
                             onConsumedManage = { id -> if (pinRequest == id) pinRequest = null })
                     }
                 }) else null,
-                onOpenSearch = if (searchGateway != null) ({ searchOpen = true }) else null,
+                onOpenSearch = if (searchGateway != null) ({ desktopChrome.onReturnToChats?.invoke(); searchOpen = true }) else null,
                 rightInspectorSlot = if (tdGateway != null && profiles != null && openProfileId != null) {
                     {
                         ProfileWorkspaceScreen(
@@ -1366,8 +1378,8 @@ private fun TelegramSurface(
                                 if (picked.id != selected?.id) {
                                     error = ""
                                     messages = emptyList()
-                                    leaveAttachmentReview { selected = picked }
-                                }
+                                    leaveAttachmentReview { desktopChrome.onReturnToChats?.invoke(); selected = picked }
+                                } else desktopChrome.onReturnToChats?.invoke()
                             },
                             onClose = { contactsOpen = false },
                             modifier = listModifier,
@@ -1396,12 +1408,12 @@ private fun TelegramSurface(
                             recentChats = recent,
                             labels = com.beykus.beygram.kmp.ui.search.UiGlobalSearchLabels.Russian,
                             onOpenChat = { item ->
-                                leaveAttachmentReview { selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
+                                leaveAttachmentReview { desktopChrome.onReturnToChats?.invoke(); selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
                             },
                             onOpenPublicChat = { item ->
-                                leaveAttachmentReview { selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
+                                leaveAttachmentReview { desktopChrome.onReturnToChats?.invoke(); selected = ChatRow(item.id, item.title, item.avatar); searchOpen = false }
                             },
-                            onOpenMessage = ::openGlobalHit,
+                            onOpenMessage = { chatId, messageId -> desktopChrome.onReturnToChats?.invoke(); openGlobalHit(chatId, messageId) },
                             onClose = { searchOpen = false },
                         )
                     }
@@ -1568,8 +1580,14 @@ private fun TelegramSurface(
                             openChat = { id ->
                                 val target = rows.firstOrNull { it.id == id }
                                     ?: activeFolderChats.firstOrNull { it.id == id }?.let { ChatRow(it.id, it.title, it.avatar) }
-                                if (target != null && target.id != selected?.id && (!archiveOpen || archiveOwnerCurrent())) {
-                                    leaveAttachmentReview { error = ""; messages = emptyList(); selected = target }
+                                if (target != null && (!archiveOpen || archiveOwnerCurrent())) {
+                                    // Selecting the already-open chat from the desktop catalog
+                                    // returns to its existing draft without reopening TDLib.
+                                    if (target.id == selected?.id) desktopChrome.onReturnToChats?.invoke()
+                                    else leaveAttachmentReview {
+                                        desktopChrome.onReturnToChats?.invoke()
+                                        error = ""; messages = emptyList(); selected = target
+                                    }
                                 }
                             },
                             closeChat = ::closeSelectedChat,
