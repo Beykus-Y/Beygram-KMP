@@ -952,9 +952,20 @@ private fun TelegramSurface(
                             val jump = GlobalHistoricalJump(previous, previousArchive, target, window, nativeSession, searchSession,
                                 ::ownerCurrent, ::sourceCurrent)
                             failureStage = "dismiss-input"
-                            workspaceFocus.clearFocus(force = true)
-                            workspaceKeyboard?.hide()
-                            if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id || compactVoiceBusy) return@launch
+                            // A native TDLib response may resume a coroutine on a
+                            // different dispatcher (including Compose test interception).
+                            // Focus and the platform IME must be touched on the UI thread.
+                            val inputDismissed = withContext(Dispatchers.Main.immediate) {
+                                if (globalOpening !== token || !sourceCurrent() ||
+                                    selected?.id != previous?.id || compactVoiceBusy) false
+                                else {
+                                    workspaceFocus.clearFocus(force = true)
+                                    workspaceKeyboard?.hide()
+                                    true
+                                }
+                            }
+                            if (!inputDismissed || globalOpening !== token || !sourceCurrent() ||
+                                selected?.id != previous?.id || compactVoiceBusy) return@launch
                             // Both compact and wide layouts must observe an
                             // admitted handoff and its target together. Do not
                             // expose an intermediate selected-chat state that
