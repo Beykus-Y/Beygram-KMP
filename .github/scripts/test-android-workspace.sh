@@ -273,3 +273,16 @@ grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
 test "$(od -An -N8 -tx1 "build/chat-media-proof/$frame.png" | tr -d '[:space:]')" = 89504e470d0a1a0a
+
+# Real Android rename via server folder manager and pinned native DTOs.
+test_class=com.beykus.beygram.kmp.android.FolderRenameAndroidTest
+test_method=compactFolderManagerRenamesNativeFolder
+frame=folder-rename-android
+adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png"
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log"
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
+test "$(od -An -N8 -tx1 "build/chat-media-proof/$frame.png" | tr -d '[:space:]')" = 89504e470d0a1a0a

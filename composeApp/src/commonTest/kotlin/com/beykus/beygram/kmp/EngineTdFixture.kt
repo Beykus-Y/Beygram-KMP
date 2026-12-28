@@ -152,6 +152,12 @@ internal class EngineTdFixture(
     val archivedChatIds = MutableStateFlow<List<Long>>(emptyList())
     val restoredArchiveChatIds = MutableStateFlow<List<Long>>(emptyList())
     val archiveFolderPositions = mutableMapOf<Long, Map<Int, Long>>()
+    // Opt-in actual GetChatFolder/EditChatFolder boundary for rename tests.
+    val renameFolders = MutableStateFlow<Map<Int, JsonObject>>(emptyMap())
+    @Volatile var applyFolderRename = true
+    @Volatile var emitFolderRenameUpdate = false
+    @Volatile var deferNextGetFolder = false
+    @Volatile var deferredGetFolder: Pair<Pending, JsonObject>? = null
     @Volatile var autoArchiveMoveOnRequest = false
     @Volatile var rejectArchiveMove = false
     @Volatile var archiveNoMore = false
@@ -411,6 +417,33 @@ internal class EngineTdFixture(
                 }) }
             })
         })
+    }
+
+    fun renameFolderInfo(id: Int, folder: JsonObject): JsonObject = buildJsonObject {
+        put("@type", "chatFolderInfo")
+        put("id", id)
+        put("name", folder.getValue("name"))
+        put("icon", folder.getValue("icon"))
+        put("color_id", folder.getValue("color_id"))
+        put("is_shareable", folder["is_shareable"] ?: JsonPrimitive(false))
+        put("has_my_invite_links", false)
+    }
+
+    fun emitRenameFolders() {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateChatFolders")
+            put("main_chat_list_position", 0)
+            put("are_tags_enabled", true)
+            put("chat_folders", buildJsonArray {
+                renameFolders.value.forEach { (id, folder) -> add(renameFolderInfo(id, folder)) }
+            })
+        })
+    }
+
+    fun answerDeferredGetFolder() {
+        val (pending, body) = checkNotNull(deferredGetFolder)
+        deferredGetFolder = null
+        respond(pending.clientId, pending.extra, body)
     }
 
     private fun fixtureListIds(request: JsonObject): List<Long> {
@@ -1017,6 +1050,30 @@ internal class EngineTdFixture(
                     put("total_count", ids.size)
                     put("chat_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
                 })
+            }
+            "getChatFolder" -> {
+                val id = json.getValue("chat_folder_id").jsonPrimitive.int
+                val body = renameFolders.value[id] ?: error(404, "Fixture folder unavailable")
+                if (deferNextGetFolder) {
+                    deferNextGetFolder = false
+                    deferredGetFolder = Pending(clientId, extra, json) to body
+                } else answer(body)
+            }
+            "editChatFolder" -> {
+                val id = json.getValue("chat_folder_id").jsonPrimitive.int
+                val old = renameFolders.value[id]
+                if (old == null) answer(error(404, "Fixture folder unavailable"))
+                else {
+                    val requested = json.getValue("folder").jsonObject
+                    // Generated concrete nested DTO may omit its discriminator.
+                    val actual = JsonObject(requested + ("@type" to JsonPrimitive("chatFolder")))
+                    if (applyFolderRename) {
+                        renameFolders.update { it + (id to actual) }
+                        if (emitFolderRenameUpdate) emitRenameFolders()
+                    }
+                    // Ack may intentionally disagree with authoritative readback.
+                    answer(renameFolderInfo(id, actual))
+                }
             }
             "toggleChatIsPinned" -> {
                 val list = json.getValue("chat_list").jsonObject

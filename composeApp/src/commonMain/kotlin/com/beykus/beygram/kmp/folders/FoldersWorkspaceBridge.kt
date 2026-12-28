@@ -91,19 +91,22 @@ fun FoldersWorkspaceStrip(
     if (tabs.isEmpty()) return
 
     val selectedId = (activeList as? ChatListFilterTarget.Folder)?.folderId
-    FolderTabsBar(
-        tabs = tabs,
-        selectedFolderId = selectedId,
-        onSelectFolder = { folderId ->
-            val target = if (folderId == null) ChatListFilterTarget.Main else ChatListFilterTarget.Folder(folderId)
-            scope.launch {
-                gateway.selectChatList(target)
-                onFolderSelected?.invoke(target)
-            }
-        },
-        modifier = modifier,
-        labels = labels,
-    )
+    FolderManagementHost(gateway, snapshot) { manage ->
+        FolderTabsBar(
+            tabs = tabs,
+            selectedFolderId = selectedId,
+            onSelectFolder = { folderId ->
+                val target = if (folderId == null) ChatListFilterTarget.Main else ChatListFilterTarget.Folder(folderId)
+                scope.launch {
+                    gateway.selectChatList(target)
+                    onFolderSelected?.invoke(target)
+                }
+            },
+            modifier = modifier,
+            labels = labels,
+            onLongPressFolder = manage,
+        )
+    }
 }
 
 /** Hosts the 68dp vertical desktop folder rail (items are rendered by [FolderRail]). */
@@ -122,17 +125,20 @@ fun FoldersWorkspaceRail(
     }
     if (tabs.isEmpty()) return
     val selectedId = (activeList as? ChatListFilterTarget.Folder)?.folderId
-    FolderRail(
-        tabs = tabs,
-        selectedFolderId = selectedId,
-        onSelectFolder = { folderId ->
-            val target = if (folderId == null) ChatListFilterTarget.Main else ChatListFilterTarget.Folder(folderId)
-            scope.launch {
-                gateway.selectChatList(target)
-                onFolderSelected?.invoke(target)
-            }
-        },
-        modifier = modifier,
-        labels = labels,
-    )
+    FolderManagementHost(gateway, snapshot) { manage ->
+        FolderRail(
+            tabs = tabs,
+            selectedFolderId = selectedId,
+            onSelectFolder = { folderId ->
+                val target = if (folderId == null) ChatListFilterTarget.Main else ChatListFilterTarget.Folder(folderId)
+                scope.launch {
+                    gateway.selectChatList(target)
+                    onFolderSelected?.invoke(target)
+                }
+            },
+            modifier = modifier,
+            labels = labels,
+            onLongPressFolder = manage,
+        )
+    }
 }
