@@ -13,7 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customAccessibilityActions
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -247,7 +247,7 @@ internal fun FolderManagementHost(
                         enabled = canSave(),
                         onClick = { save() },
                         modifier = Modifier.testTag("folderRenameSave").semantics {
-                            if (canSave()) customAccessibilityActions =
+                            if (canSave()) customActions =
                                 listOf(CustomAccessibilityAction("Сохранить", ::save))
                         },
                     ) { Text("Сохранить") }
