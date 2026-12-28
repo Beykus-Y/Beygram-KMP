@@ -30,6 +30,9 @@ object GhostModeConfigCodec {
         line("preserve_deleted", config.preserveDeletedMessages)
         line("preserve_edited", config.preserveEditedMessages)
         line("fail_closed", config.failClosed)
+        config.chatExceptionOwner?.takeIf { it > 0L && config.chats.isNotEmpty() }?.let {
+            append("chat_owner=").append(it).append('\n')
+        }
         for ((chatId, exception) in config.chats.entries.sortedBy { it.key }) {
             if (exception != GhostChatException.Inherit) {
                 append("chat:").append(chatId).append('=').append(exception.name).append('\n')
@@ -53,6 +56,7 @@ object GhostModeConfigCodec {
         var preserveDeleted = false
         var preserveEdited = false
         var failClosed = false
+        var chatExceptionOwner: Long? = null
         val chats = LinkedHashMap<Long, GhostChatException>()
         for (raw in lines.drop(1)) {
             val separator = raw.indexOf('=')
@@ -66,6 +70,9 @@ object GhostModeConfigCodec {
                 val exception = enumValueOf<GhostChatException>(value)
                 require(exception != GhostChatException.Inherit) { "Inherit exceptions must not be persisted" }
                 chats[chatId] = exception
+            } else if (key == "chat_owner") {
+                chatExceptionOwner = value.toLongOrNull()?.takeIf { it > 0L }
+                    ?: throw IllegalArgumentException("Malformed Ghost Mode chat owner")
             } else {
                 val flag = parseBoolean(value)
                 when (key) {
@@ -91,6 +98,7 @@ object GhostModeConfigCodec {
             preserveEditedMessages = preserveEdited,
             chats = chats,
             failClosed = failClosed,
+            chatExceptionOwner = chatExceptionOwner?.takeIf { chats.isNotEmpty() },
         ).sanitized()
     }
 

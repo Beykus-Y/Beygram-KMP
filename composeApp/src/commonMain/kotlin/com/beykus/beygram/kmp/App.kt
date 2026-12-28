@@ -1063,8 +1063,13 @@ private fun TelegramSurface(
             val contactsGateway = gateway as? ContactDirectoryGateway
             val callsGateway = gateway as? CallHistoryGateway
             val replySlot = rememberTimelineReplySlot(if (globalContextOnly) null else gateway as? TimelineReplyGateway, chat?.id, historyScrollRevision)
+            val openGhostChatSettings = workspaceGhostChatSettings(
+                gateway = tdGateway, chat = chat, available = !globalContextOnly && historyRoute.anchorId == null && !compactVoiceBusy,
+                routeCurrent = ::currentComposerWindow,
+            )
             val hooks = ChatWorkspaceHooks(
                 messageReplySlot = replySlot,
+                onOpenChatSettings = openGhostChatSettings,
                 chatListLeadingSlot = if (archiveGateway != null) ({
                     if (compactLayout) {
                         val colors = workspaceColors()

@@ -507,13 +507,18 @@ class TdGateway internal constructor(
                 identityLock.withLock { recordSharedChatDenialLocked(receipt, request.chatId, fromWatch) }
             throw e
         }
-        if (response !is Chat || response.canEnterGhostArchive()) return response
+        if (response !is Chat) return response
         val matching = when (request) {
             is GetChat -> response.id == request.chatId
             is CreatePrivateChat -> response.id != 0L && (response.type as? ChatTypePrivate)?.userId == request.userId
             else -> false
         }
-        if (matching) identityLock.withLock { observeSharedChatLocked(receipt, response, fromWatch) }
+        if (matching && !response.canEnterGhostArchive()) {
+            identityLock.withLock { observeSharedChatLocked(receipt, response, fromWatch) }
+        } else if (matching && request is GetChat && ghostController.config.chats[response.id] == GhostChatException.Allow) {
+            // Re-attest a persisted allow only from an exact, ordinary native chat.
+            identityLock.withLock { rememberGhostAllowLocked(receipt, response) }
+        }
         return response
     }
 
@@ -868,7 +873,8 @@ class TdGateway internal constructor(
     private val musicGrants = MutableStateFlow<Set<MusicGrant>>(emptySet())
     private val musicFactsRevision = MutableStateFlow(0L)
 
-    private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }) { ghostController.config }
+    private val ghostAllowReceipts = MutableStateFlow<Map<Long, PinReceipt>>(emptyMap())
+    private val ghostGateway = GhostModeGateway(TdPrivacyOps { td }, ::effectiveGhostException) { ghostController.config }
     private val archive = GhostMessageArchive()
     // Eligibility and retained snapshots must change together. Unknown chat metadata
     // is never permission; a stale history response may not reopen a revoked chat.
@@ -1209,7 +1215,7 @@ class TdGateway internal constructor(
         }
         if (!allowedToSend) return
         val result = try {
-            ghostGateway.openContent(ref.chatId, message)
+            dispatchGhostChatSignal(current = { voiceStillAllowed(ref) }) { it.openContent(ref.chatId, message) }
         } catch (e: CancellationException) {
             voiceMarkLock.withLock { voiceMarks.remove(key) }
             throw e
@@ -2047,6 +2053,7 @@ class TdGateway internal constructor(
             musicFactsRevision.update { it+1L }
             musicGrants.value = emptySet()
             revokedMediaChats.value = emptySet()
+            ghostAllowReceipts.value = emptyMap()
             allowedChats.value = emptyMap()
             issuedMedia.value = emptySet()
             deletedMedia.value = emptyMap()
@@ -2964,13 +2971,140 @@ class TdGateway internal constructor(
         }
     }
     override val ghost: GhostModeController get() = ghostController
+
+    internal fun ghostExceptionOwnerCurrent(owner: NotificationOwner): Boolean =
+        !retiringAccount && notificationOwnerCurrent(owner)
+
+    private fun effectiveGhostException(config: GhostModeConfig, chat: Long, choice: GhostChatException): GhostChatException {
+        val expected = config.chatExceptionOwner
+        // Legacy unbound allowances never grant access. Keep legacy blocks conservative.
+        if (expected == null) return if (choice == GhostChatException.Block) choice else GhostChatException.Inherit
+        val owner = _notificationOwner.value
+        // During a Ready→Ready hold or retirement a previously configured chat fails closed.
+        if (owner == null || !ghostExceptionOwnerCurrent(owner)) return GhostChatException.Block
+        if (owner.userId != expected) return GhostChatException.Inherit
+        if (choice != GhostChatException.Allow) return choice
+        val receipt = ghostAllowReceipts.value[chat]
+        return if (receipt != null && receipt.owner == expected && globalPrivacyFacts(receipt, chat) != null)
+            GhostChatException.Allow else GhostChatException.Inherit
+    }
+
+    /** Caller holds identityLock. A proof stores identity only and confers no media/history grant. */
+    private fun rememberGhostAllowLocked(receipt: PinReceipt, chat: Chat) {
+        if (!chat.canEnterGhostArchive() || globalPrivacyFacts(receipt, chat.id) == null) return
+        val owner = receipt.owner ?: return
+        val current = ghostController.config.chatExceptionsFor(owner)
+        if (current[chat.id] != GhostChatException.Allow) return
+        ghostAllowReceipts.update { old ->
+            (old.filter { (id, proof) -> proof == receipt && current[id] == GhostChatException.Allow } +
+                (chat.id to receipt)).entries.takeLastBoundedGhostReceipts()
+        }
+    }
+
+    private fun Set<Map.Entry<Long, PinReceipt>>.takeLastBoundedGhostReceipts(): Map<Long, PinReceipt> =
+        toList().takeLast(GHOST_CHAT_EXCEPTION_LIMIT).associate { it.key to it.value }
+
+    private suspend fun readGhostExceptionChat(owner: NotificationOwner, chatId: Long,
+        routeCurrent: () -> Boolean): Pair<PinReceipt, Chat>? = withTimeoutOrNull(6_000) {
+        supervisorScope {
+            if (chatId == 0L) return@supervisorScope null
+            val request = GetChat(chatId = chatId)
+            val (receipt, pending) = identityLock.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!ghostExceptionOwnerCurrent(owner) || !routeCurrent()) return@withLock null
+                val exact = callPrivacyReceipt()
+                if (globalPrivacyFacts(exact, chatId) == null) return@withLock null
+                exact to async(start = CoroutineStart.UNDISPATCHED) { exact.source.send(request) }
+            } ?: return@supervisorScope null
+            val chat = try { observeChatPrivacyResponse(receipt, request, pending) as? Chat }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null } ?: return@supervisorScope null
+            identityLock.withLock {
+                if (chat.id == chatId && chat.canEnterGhostArchive() && globalPrivacyFacts(receipt, chatId) != null &&
+                    ghostExceptionOwnerCurrent(owner) && routeCurrent()) receipt to chat
+                else null
+            }
+        }
+    }
+
+    internal suspend fun inspectGhostExceptionChat(owner: NotificationOwner, chatId: Long,
+        routeCurrent: () -> Boolean): Boolean = readGhostExceptionChat(owner, chatId, routeCurrent) != null
+
+    internal suspend fun setGhostChatException(owner: NotificationOwner, chatId: Long, expected: GhostChatException,
+        choice: GhostChatException, routeCurrent: () -> Boolean): GhostExceptionChange {
+        if (chatId == 0L) return GhostExceptionChange.Unavailable
+        // Blocking an effect cannot grant media/history/typing access. A secret,
+        // protected or auto-delete chat must still be able to opt into silence.
+        val proof = if (choice == GhostChatException.Allow)
+            readGhostExceptionChat(owner, chatId, routeCurrent) ?: return GhostExceptionChange.Unavailable
+        else null
+        return identityLock.withLock {
+            currentCoroutineContext().ensureActive()
+            if (!ghostExceptionOwnerCurrent(owner) || !routeCurrent() ||
+                (proof != null && globalPrivacyFacts(proof.first, chatId) == null))
+                return@withLock GhostExceptionChange.Unavailable
+            val before = ghostController.config
+            if (before.failClosed) return@withLock GhostExceptionChange.Unavailable
+            val entries = before.chatExceptionsFor(owner.userId)
+            if ((entries[chatId] ?: GhostChatException.Inherit) != expected)
+                return@withLock GhostExceptionChange.Changed
+            if (choice == expected) return@withLock GhostExceptionChange.Applied
+            // chatExceptionsFor admits only conservative legacy blocks, so
+            // explicit Inherit removes them and no legacy Allow gets promoted.
+            if (choice != GhostChatException.Inherit && chatId !in entries && entries.size >= GHOST_CHAT_EXCEPTION_LIMIT)
+                return@withLock GhostExceptionChange.Limit
+            val next = if (choice == GhostChatException.Inherit) entries - chatId else entries + (chatId to choice)
+            val actual = ghostController.update {
+                if (it.failClosed || it.chats != before.chats || it.chatExceptionOwner != before.chatExceptionOwner) it
+                else it.copy(chats = next, chatExceptionOwner = owner.userId.takeIf { next.isNotEmpty() })
+            }
+            if (actual.failClosed || actual.chatExceptionsFor(owner.userId) != next)
+                return@withLock GhostExceptionChange.Changed
+            if (choice == GhostChatException.Allow && proof != null) rememberGhostAllowLocked(proof.first, proof.second)
+            else ghostAllowReceipts.update { it - chatId }
+            GhostExceptionChange.Applied
+        }
+    }
+
+    internal suspend fun resetGhostChatExceptions(owner: NotificationOwner, expected: Map<Long, GhostChatException>,
+        routeCurrent: () -> Boolean): GhostExceptionChange = identityLock.withLock {
+        currentCoroutineContext().ensureActive()
+        if (!ghostExceptionOwnerCurrent(owner) || !routeCurrent() || ghostController.config.failClosed)
+            return@withLock GhostExceptionChange.Unavailable
+        val before = ghostController.config
+        if (before.chatExceptionsFor(owner.userId) != expected) return@withLock GhostExceptionChange.Changed
+        if (expected.isEmpty()) return@withLock GhostExceptionChange.Applied
+        val actual = ghostController.update {
+            if (it.failClosed || it.chats != before.chats || it.chatExceptionOwner != before.chatExceptionOwner) it
+            else it.copy(chats = emptyMap(), chatExceptionOwner = null)
+        }
+        if (actual.failClosed || actual.chatExceptionsFor(owner.userId).isNotEmpty())
+            return@withLock GhostExceptionChange.Changed
+        ghostAllowReceipts.value = emptyMap()
+        GhostExceptionChange.Applied
+    }
+    /** Start the exact chat-scoped native operation under the same gate as
+     * identity and privacy receipts. The wrapper hands the RPC to TDLib before
+     * its first suspension, so a denial cannot land between policy and dispatch. */
+    private suspend fun dispatchGhostChatSignal(current: () -> Boolean = { true },
+        send: suspend (GhostModeGateway) -> GhostRequestResult): GhostRequestResult = supervisorScope {
+        val expected = callPrivacyReceipt()
+        val pending = identityLock.withLock {
+            currentCoroutineContext().ensureActive()
+            if (shuttingDown || retiringAccount || expected != callPrivacyReceipt() || !current()) return@withLock null
+            val exact = GhostModeGateway(TdPrivacyOps(expected.source), ::effectiveGhostException) { ghostController.config }
+            async(start = CoroutineStart.UNDISPATCHED) { send(exact) }
+        } ?: return@supervisorScope GhostRequestResult.Suppressed
+        pending.await()
+    }
+
     override suspend fun sendTyping(chat: Long, typing: Boolean): GhostRequestResult =
-        ghostGateway.sendTyping(chat, if (typing) ChatActionTyping else ChatActionCancel)
+        dispatchGhostChatSignal { it.sendTyping(chat, if (typing) ChatActionTyping else ChatActionCancel) }
     override suspend fun markRead(chat: Long, ids: List<Long>, forceRead: Boolean): GhostRequestResult =
-        ghostGateway.markRead(chat, ids, forceRead)
+        dispatchGhostChatSignal { it.markRead(chat, ids, forceRead) }
     override suspend fun setOnline(online: Boolean): GhostRequestResult = ghostGateway.setOnline(online)
     override suspend fun openContent(chat: Long, messageId: Long): GhostRequestResult =
-        ghostGateway.openContent(chat, messageId)
+        dispatchGhostChatSignal { it.openContent(chat, messageId) }
 
     override val archivedChats: StateFlow<List<FolderChatItem>> get() = foldersController.archivedChats
     override val archiveLoadState: StateFlow<ChatFolderLoadState> get() = foldersController.archiveLoadState

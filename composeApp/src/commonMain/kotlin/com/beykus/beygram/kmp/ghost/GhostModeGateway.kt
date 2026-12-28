@@ -19,10 +19,23 @@ import io.xbot.tdlib.api.MessageSourceChatList
  */
 class GhostModeGateway(
     private val transport: GhostTransport,
+    private val resolveException: (GhostModeConfig, Long, GhostChatException) -> GhostChatException,
     private val config: () -> GhostModeConfig,
 ) {
+    constructor(transport: GhostTransport, config: () -> GhostModeConfig) :
+        this(transport, { _, _, mode -> mode }, config)
+
     /** Whether [effect] is allowed for [chatId] under the current config. */
-    fun allows(effect: GhostEffect, chatId: Long? = null): Boolean = GhostPolicy.allows(config(), effect, chatId)
+    fun allows(effect: GhostEffect, chatId: Long? = null): Boolean {
+        val current = config()
+        if (current.failClosed || effect == GhostEffect.ONLINE || chatId == null)
+            return GhostPolicy.allows(current, effect)
+        return when (current.chats[chatId]?.let { resolveException(current, chatId, it) }) {
+            GhostChatException.Allow -> true
+            GhostChatException.Block -> false
+            GhostChatException.Inherit, null -> GhostPolicy.allows(current, effect)
+        }
+    }
 
     /**
      * Sends a typing/upload/cancel chat action unless [GhostEffect.TYPING] is hidden for [chatId].

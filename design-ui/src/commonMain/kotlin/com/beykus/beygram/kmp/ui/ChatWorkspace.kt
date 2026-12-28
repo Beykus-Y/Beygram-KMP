@@ -863,6 +863,7 @@ private fun ThreadPane(
             id = id, chat = chat, listed = listedChat != null, labels = labels,
             back = back, tightHeader = tightHeader, stackedHeader = stackedHeader,
             goBack = goBack, searchChat = searchChat, callChat = callChat, openProfile = openProfile,
+            openChatSettings = hooks.onOpenChatSettings?.let { action -> { action(id) } },
         )
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
 
@@ -995,6 +996,7 @@ private fun WorkspaceThreadHeader(
     searchChat: (() -> Unit)?,
     callChat: (() -> Unit)?,
     openProfile: ((Long) -> Unit)?,
+    openChatSettings: (() -> Unit)?,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -1096,7 +1098,7 @@ private fun WorkspaceThreadHeader(
     }
     val secondaryActions: @Composable () -> Unit = {
         if (back) {
-            CompactChatActions(callChat, openProfile?.let { action -> { action(id) } })
+            CompactChatActions(callChat, openProfile?.let { action -> { action(id) } }, openChatSettings)
         } else {
             DesktopIconButton(
                 glyph = DesktopGlyph.Phone,
@@ -1113,6 +1115,15 @@ private fun WorkspaceThreadHeader(
                 size = 36.dp,
                 glyphSize = 18.dp,
                 tooltip = "Профиль",
+            )
+            if (openChatSettings != null) DesktopIconButton(
+                glyph = DesktopGlyph.Settings,
+                contentDescription = "Настройки чата",
+                onClick = openChatSettings,
+                size = 36.dp,
+                glyphSize = 18.dp,
+                tooltip = "Настройки чата",
+                modifier = Modifier.testTag("chatGhostSettings"),
             )
         }
     }
@@ -1147,7 +1158,7 @@ private fun WorkspaceThreadHeader(
 /** Narrow headers keep direct Search and one overflow for secondary actions.
  * Profile remains available both via the title/avatar and the explicit menu item. */
 @Composable
-private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit)?) {
+private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit)?, openChatSettings: (() -> Unit)?) {
     val p = workspacePalette.current
     var open by remember { mutableStateOf(false) }
     Box {
@@ -1172,6 +1183,11 @@ private fun CompactChatActions(callChat: (() -> Unit)?, openProfile: (() -> Unit
                 enabled = openProfile != null,
                 onClick = { open = false; openProfile?.invoke() },
                 modifier = Modifier.testTag("chatOverflowProfile"),
+            )
+            if (openChatSettings != null) DropdownMenuItem(
+                text = { Text("Настройки чата") },
+                onClick = { open = false; openChatSettings() },
+                modifier = Modifier.testTag("chatGhostSettings"),
             )
         }
     }
