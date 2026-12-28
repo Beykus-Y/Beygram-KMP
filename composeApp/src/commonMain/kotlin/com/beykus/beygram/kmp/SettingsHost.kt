@@ -28,7 +28,7 @@ import com.beykus.beygram.kmp.ui.workspaceColors
 import com.beykus.beygram.kmp.ui.workspaceGeometry
 import com.beykus.beygram.kmp.ui.workspaceSurface
 
-private enum class SettingsSubScreen { Storage, Sessions, Proxy, Ghost, Notifications }
+private enum class SettingsSubScreen { Storage, Sessions, Proxy, Ghost, GhostExceptions, Notifications }
 
 @Composable
 internal fun WorkspaceSettingsDialog(
@@ -45,6 +45,11 @@ internal fun WorkspaceSettingsDialog(
     var compactQuery by remember { mutableStateOf("") }
     val tdGateway = gateway as? TdGateway
     val storageAndSessions = tdGateway?.storageAndSessions
+    val ghostOwner = tdGateway?.notificationOwner?.collectAsState()?.value
+    fun backFromGhostExceptions() { subScreen = if (compactDialog) SettingsSubScreen.Ghost else null }
+    val openGhostExceptions: (() -> Unit)? = tdGateway?.let {
+        { subScreen = SettingsSubScreen.GhostExceptions }
+    }
     val hasTriggerWords = tdGateway != null && triggerWordsSupported
     val p = workspaceColors()
     val geometry = workspaceGeometry()
@@ -92,8 +97,13 @@ internal fun WorkspaceSettingsDialog(
             }
             SettingsSubScreen.Ghost -> {
                 val ghost = gateway.ghost
-                if (compact && ghost != null) CompactGhostSettings(ghost, onBack = { subScreen = null })
+                if (compact && ghost != null) CompactGhostSettings(ghost, onBack = { subScreen = null },
+                    onOpenExceptions = openGhostExceptions, exceptionOwner = ghostOwner?.userId)
                 else SideEffect { subScreen = null }
+            }
+            SettingsSubScreen.GhostExceptions -> {
+                if (tdGateway != null) GhostExceptionsSettings(tdGateway, ::backFromGhostExceptions)
+                else SideEffect { backFromGhostExceptions() }
             }
             SettingsSubScreen.Notifications -> {
                 if (compact) CompactNotificationSettings(
@@ -122,6 +132,8 @@ internal fun WorkspaceSettingsDialog(
                 onDismiss = onDismiss,
             ) else SettingsMainContent(
                 ghost = gateway.ghost,
+                ghostExceptionOwner = ghostOwner?.userId,
+                onOpenGhostExceptions = openGhostExceptions,
                 hasStorageAndSessions = storageAndSessions != null,
                 hasProxy = showProxyOverride ?: (tdGateway != null),
                 triggerGateway = tdGateway,
@@ -141,7 +153,8 @@ internal fun WorkspaceSettingsDialog(
         onDismissRequest = {
             // Modal owns Android Back; do not close the settings root before
             // the visible compact subpage. Desktop dismissal stays unchanged.
-            if (compactDialog && subScreen != null) subScreen = null else onDismiss()
+            if (subScreen == SettingsSubScreen.GhostExceptions) backFromGhostExceptions()
+            else if (compactDialog && subScreen != null) subScreen = null else onDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
@@ -192,6 +205,8 @@ private fun SettingsSection(
 @Composable
 private fun SettingsMainContent(
     ghost: GhostModeController?,
+    ghostExceptionOwner: Long?,
+    onOpenGhostExceptions: (() -> Unit)?,
     triggerGateway: TdGateway?,
     hasStorageAndSessions: Boolean,
     hasProxy: Boolean,
@@ -220,7 +235,7 @@ private fun SettingsMainContent(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (ghost != null) {
-                GhostModeSection(ghost)
+                GhostModeSection(ghost, ghostExceptionOwner, onOpenGhostExceptions)
                 if (geometry.dividers) HorizontalDivider(color = p.line)
             }
 
@@ -274,7 +289,7 @@ private fun SettingsMainContent(
 }
 
 @Composable
-private fun GhostModeSection(ghost: GhostModeController) {
+private fun GhostModeSection(ghost: GhostModeController, exceptionOwner: Long?, onOpenExceptions: (() -> Unit)?) {
     val p = workspaceColors()
     val config by ghost.state.collectAsState()
     val activePreset = config.preset
@@ -294,6 +309,10 @@ private fun GhostModeSection(ghost: GhostModeController) {
         SettingsSwitchRow("Скрывать набор текста", config.hideTyping) { ghost.setHideTyping(it) }
         SettingsSwitchRow("Скрывать статус «в сети»", config.hideOnline) { ghost.setHideOnline(it) }
         SettingsSwitchRow("Скрывать открытие контента", config.hideOpenContent) { ghost.setHideOpenContent(it) }
+        if (onOpenExceptions != null) OutlinedButton(onClick = onOpenExceptions,
+            modifier = Modifier.testTag("settingsGhostExceptions")) {
+            Text("Исключения для чатов · ${exceptionOwner?.let { config.chatExceptionsFor(it).size } ?: 0}")
+        }
         SettingsSwitchRow("Сохранять удалённые сообщения", config.preserveDeletedMessages) { ghost.setPreserveDeletedMessages(it) }
         SettingsSwitchRow("Сохранять изменённые сообщения", config.preserveEditedMessages) { ghost.setPreserveEditedMessages(it) }
         if (config == GhostModeConfig.Normal) {

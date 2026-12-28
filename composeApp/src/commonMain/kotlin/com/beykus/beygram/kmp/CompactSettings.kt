@@ -184,7 +184,8 @@ internal fun CompactNotificationSettings(
 }
 
 @Composable
-internal fun CompactGhostSettings(ghost: GhostModeController, onBack: () -> Unit) {
+internal fun CompactGhostSettings(ghost: GhostModeController, onBack: () -> Unit,
+    onOpenExceptions: (() -> Unit)? = null, exceptionOwner: Long? = null) {
     val config by ghost.state.collectAsState()
     val activePreset = config.preset
     CompactSettingsPage("Режим призрака", "settingsCompactGhost", onBack) { colors ->
@@ -225,6 +226,13 @@ internal fun CompactGhostSettings(ghost: GhostModeController, onBack: () -> Unit
             CompactSettingsToggle("settingsGhostOnline", DesktopGlyph.Users, "Скрывать статус «в сети»", config.hideOnline, colors) { ghost.setHideOnline(it) }
             CompactSettingsDivider(colors)
             CompactSettingsToggle("settingsGhostContent", DesktopGlyph.Image, "Скрывать открытие контента", config.hideOpenContent, colors) { ghost.setHideOpenContent(it) }
+        }
+        if (onOpenExceptions != null) CompactSettingsGroup("Исключения", colors) {
+            CompactSettingsLink(CompactDestination(
+                "settingsGhostExceptions", DesktopGlyph.Chat, "Исключения для чатов",
+                "Исключений: ${exceptionOwner?.let { config.chatExceptionsFor(it).size } ?: 0}",
+                open = onOpenExceptions,
+            ), colors)
         }
         CompactSettingsGroup("Память чатов", colors) {
             CompactSettingsToggle("settingsGhostDeleted", DesktopGlyph.File, "Сохранять удалённые сообщения", config.preserveDeletedMessages, colors) { ghost.setPreserveDeletedMessages(it) }

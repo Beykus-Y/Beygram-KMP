@@ -1060,8 +1060,13 @@ private fun TelegramSurface(
             val contactsGateway = gateway as? ContactDirectoryGateway
             val callsGateway = gateway as? CallHistoryGateway
             val replySlot = rememberTimelineReplySlot(if (globalContextOnly) null else gateway as? TimelineReplyGateway, chat?.id, historyScrollRevision)
+            val openGhostChatSettings = workspaceGhostChatSettings(
+                gateway = tdGateway, chat = chat, available = !globalContextOnly && historyRoute.anchorId == null && !compactVoiceBusy,
+                routeCurrent = ::currentComposerWindow,
+            )
             val hooks = ChatWorkspaceHooks(
                 messageReplySlot = replySlot,
+                onOpenChatSettings = openGhostChatSettings,
                 chatListLeadingSlot = if (archiveGateway != null) ({
                     if (compactLayout) {
                         val colors = workspaceColors()
@@ -1448,7 +1453,8 @@ private fun TelegramSurface(
                             chats = displayChats,
                             selectedChatId = chat?.id,
                             selectedChat = chat?.let { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) },
-                            messages = projectWorkspaceMessages(shownMessages, readThrough, reactionsByMessage, ::chatTime),
+                            messages = workspaceTimelineMessages(shownMessages, readThrough, reactionsByMessage, ::chatTime,
+                                tdGateway, chat?.id?.takeIf { !globalContextOnly && historyRoute.anchorId == null }),
                             sendEnabled = !loading && liveComposerAction() && (draftGateway == null || (draftReady && draftSession?.isCurrent() == true)),
                             scrollToMessageId = jumpToMessageId,
                             historyScrollRevision = historyScrollRevision,

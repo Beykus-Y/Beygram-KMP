@@ -108,7 +108,7 @@ internal class ChatTimeline {
                 // but an old plain-text snapshot cannot expose a newly hidden word.
                 rows = rows.map { row -> if (row.id != id) row else row.copy(
                     body = CONCEALED_MESSAGE_TEXT, textStyles = emptyList(), hasConcealedText = true,
-                    originalBody = null, replyTargetId = null, media = null,
+                    originalBody = null, replyTargetId = null, media = null, linkPreview = null,
                 ) }
             }
         }

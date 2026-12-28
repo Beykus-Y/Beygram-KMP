@@ -157,6 +157,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NativeMessageTextTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.IncomingFormattingAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineLinkPreviewNativeTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineLinkPreviewAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatTimelineTest.xml
@@ -280,6 +282,13 @@ jobs:
             composeApp/build/reports/chat-media-frames/incoming-formatting-wide.png
           if-no-files-found: warn
           retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: timeline-link-preview-proof-linux
+          path: composeApp/build/reports/chat-media-frames/timeline-link-preview-*.png
+          if-no-files-found: warn
+          retention-days: 5
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -354,6 +363,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineReplyAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.NativeMessageTextTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.IncomingFormattingAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineLinkPreviewNativeTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TimelineLinkPreviewAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.PreviewConcealmentAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatTimelineTest.xml
