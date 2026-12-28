@@ -12,6 +12,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.beykus.beygram.kmp.profiles.ProfileGateway
+import com.beykus.beygram.kmp.profiles.ProfileKind
+import com.beykus.beygram.kmp.profiles.ProfilePresence
+import com.beykus.beygram.kmp.notifications.ChatMuteGateway
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.profile.ProfileScreen
@@ -51,6 +54,8 @@ internal fun ProfileWorkspaceScreen(
     onOpenSearch: (() -> Unit)? = null,
     onOpenNotifications: () -> Unit = {},
     modifier: Modifier = Modifier,
+    muteGateway: ChatMuteGateway? = null,
+    muteRouteCurrent: () -> Boolean = { false },
 ) {
     val p = workspaceColors()
     val scheme = MaterialTheme.colorScheme
@@ -62,7 +67,15 @@ internal fun ProfileWorkspaceScreen(
     var selectedTab by remember(gateway, chatId) { mutableStateOf(UiSharedMediaTab.Media) }
     val tabStates = remember(gateway, chatId) { mutableStateMapOf<UiSharedMediaTab, UiSharedMediaTabState>() }
     val tabCursors = remember(gateway, chatId) { mutableStateMapOf<UiSharedMediaTab, Long>() }
-    var muted by remember(gateway, chatId) { mutableStateOf(false) }
+    var muteRoleAllowed by remember(gateway, chatId) { mutableStateOf(false) }
+    val muteSnapshot = muteGateway?.chatMuteSnapshot?.collectAsState()?.value
+    val muteOwner = muteSnapshot?.owner
+    val mounted = remember(gateway, chatId) { mutableStateOf(true) }
+    DisposableEffect(mounted) { onDispose { mounted.value = false } }
+    fun muteRouteLive() = mounted.value && muteRouteCurrent()
+    LaunchedEffect(muteGateway, chatId, muteOwner) {
+        if (muteGateway != null && muteOwner != null && muteRouteLive()) muteGateway.refreshProfileMute(muteOwner, chatId, ::muteRouteLive)
+    }
     var statusBanner by remember(gateway, chatId) { mutableStateOf<String?>(null) }
 
     suspend fun loadTabPage(tab: UiSharedMediaTab, reset: Boolean) {
@@ -86,6 +99,8 @@ internal fun ProfileWorkspaceScreen(
         profileError = null
         try {
             val info = gateway.chatProfile(chatId)
+            muteRoleAllowed = !info.isSelf && info.status != ProfilePresence.Bot && info.status != ProfilePresence.DeletedAccount &&
+                info.kind in setOf(ProfileKind.Person, ProfileKind.Group, ProfileKind.Channel)
             val counts = try {
                 gateway.sharedMediaCounts(chatId).toUiCounts()
             } catch (e: CancellationException) {
@@ -130,6 +145,8 @@ internal fun ProfileWorkspaceScreen(
             else item
         })
     }
+    val muteView = muteSnapshot?.chats?.get(chatId)?.takeIf { it.profileAllowed && muteRoleAllowed && muteRouteLive() }
+    val mutePending = muteSnapshot?.pending?.contains(chatId) == true
     // Keep media refs/paging; only affected cached title/link snippets are concealed.
     ProfileScreen(
         profile = loaded,
@@ -155,29 +172,32 @@ internal fun ProfileWorkspaceScreen(
                 onBack()
             }
         },
-        muted = muted,
+        muted = muteView?.muted == true,
+        mutePending = mutePending,
         onCall = { statusBanner = "Голосовые звонки пока недоступны в этой сборке KMP." },
         // The active route owns the close/navigation decision. It may
         // reject a retained profile callback after owner or chat changes.
         onSearch = onOpenSearch,
-        onToggleMute = {
-            val next = !muted
-            statusBanner = null
-            scope.launch {
-                try {
-                    gateway.setMuted(chatId, next)
-                        .onSuccess {
-                            muted = next
-                            statusBanner = if (next) "Уведомления для этого чата отключены." else "Уведомления для этого чата включены."
-                        }
-                        .onFailure { statusBanner = "Не удалось изменить уведомления чата." }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    statusBanner = "Не удалось изменить уведомления чата."
+        onToggleMute = if (muteGateway != null && muteOwner != null && muteView != null) ({
+            fun actionCurrent() = muteRouteLive() && muteGateway.chatMuteSnapshot.value.owner == muteOwner
+            if (actionCurrent() && !mutePending && muteGateway.chatMuteSnapshot.value.chats[chatId] == muteView &&
+                chatId !in muteGateway.chatMuteSnapshot.value.pending) {
+                statusBanner = null
+                scope.launch {
+                    try {
+                        val result = muteGateway.changeChatMute(muteOwner, chatId, muteView,
+                            fromProfile = true, current = ::actionCurrent)
+                        if (actionCurrent()) statusBanner = if (result.isSuccess) {
+                            if (muteView.muted) "Уведомления для этого чата включены."
+                            else "Уведомления для этого чата отключены."
+                        } else "Не удалось подтвердить изменение уведомлений чата."
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        if (actionCurrent()) statusBanner = "Не удалось подтвердить изменение уведомлений чата."
+                    }
                 }
             }
-        },
+        }) else null,
         onNotifications = onOpenNotifications,
         statusBanner = statusBanner,
         modifier = modifier,

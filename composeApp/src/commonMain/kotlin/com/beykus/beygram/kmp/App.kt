@@ -35,6 +35,8 @@ import com.beykus.beygram.kmp.folders.isArchived
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceRail
 import com.beykus.beygram.kmp.folders.FoldersWorkspaceStrip
 import com.beykus.beygram.kmp.folders.toUiChat
+import com.beykus.beygram.kmp.notifications.ChatMuteGateway
+import com.beykus.beygram.kmp.notifications.ChatMuteView
 import com.beykus.beygram.kmp.notifications.NotificationPresentation
 import com.beykus.beygram.kmp.notifications.NotificationPreferences
 import com.beykus.beygram.kmp.notifications.NotificationsController
@@ -268,6 +270,12 @@ private fun TelegramSurface(
     val archiveGateway = remember(gateway) { gateway as? ChatArchiveGateway }
     val chatListPinGateway = remember(gateway) { gateway as? com.beykus.beygram.kmp.folders.ChatListPinGateway }
     val nativeChatPinPending = chatListPinGateway?.chatListPinPending?.collectAsState()?.value.orEmpty()
+    val chatMuteGateway = remember(gateway) { gateway as? ChatMuteGateway }
+    val chatMuteSnapshot = chatMuteGateway?.chatMuteSnapshot?.collectAsState()?.value
+    val actualMuteOwner = (gateway as? NotificationsController)?.notificationOwner?.collectAsState()?.value
+    val chatMuteOwner = chatMuteSnapshot?.owner?.takeIf { it == actualMuteOwner }
+    val nativeChatMutes: Map<Long, ChatMuteView> = if (chatMuteOwner != null) chatMuteSnapshot?.chats.orEmpty() else emptyMap()
+    val nativeMutePending: Set<Long> = if (chatMuteOwner != null) chatMuteSnapshot?.pending.orEmpty() else emptySet()
     val archivedChatsState = archiveGateway?.archivedChats?.collectAsState()
     val archiveLoadStateState = archiveGateway?.archiveLoadState?.collectAsState()
     val nativeArchivePending = archiveGateway?.archivePendingMoves?.collectAsState()?.value.orEmpty()
@@ -698,6 +706,15 @@ private fun TelegramSurface(
         val activeFolderChats = if (archiveOpen) {
             if (archiveVerified) archivedChatsState?.value.orEmpty() else emptyList()
         } else activeFolderChatsState?.value.orEmpty()
+        val listMuteIds = remember(activeFolderChats) { activeFolderChats.map { it.id } }
+        LaunchedEffect(chatMuteGateway, chatMuteOwner, listMuteIds, chatListScopeKey) {
+            if (chatMuteGateway != null && chatMuteOwner != null && listMuteIds.isNotEmpty()) {
+                chatMuteGateway.refreshMissingChatMutes(chatMuteOwner, listMuteIds) {
+                    pinViewMounted.value && currentListScope === chatListScopeKey &&
+                        (gateway as? NotificationsController)?.notificationOwnerCurrent(chatMuteOwner) == true
+                }
+            }
+        }
         val folderLoadStates = folderLoadStatesState?.value.orEmpty()
         val mainLoadState = mainLoadStateState?.value ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState(hasMore = false)
         val activeLoadState = if (archiveOpen) {
@@ -708,9 +725,9 @@ private fun TelegramSurface(
             is com.beykus.beygram.kmp.folders.ChatListFilterTarget.Folder ->
                 folderLoadStates[activeChatList.folderId] ?: com.beykus.beygram.kmp.folders.ChatFolderLoadState()
         }
-        val displayChats = remember(rows, activeFolderChats, foldersGateway, previewConcealment) {
+        val displayChats = remember(rows, activeFolderChats, foldersGateway, previewConcealment, nativeChatMutes) {
             if (foldersGateway != null) {
-                activeFolderChats.map { it.toUiChat(previewConcealment) }
+                activeFolderChats.map { it.toUiChat(previewConcealment).copy(nativeMuted = nativeChatMutes[it.id]?.muted) }
             } else {
                 rows.map { UiChat(it.id, it.title, avatar = it.avatar?.workspaceRef()) }
             }
@@ -1115,6 +1132,34 @@ private fun TelegramSurface(
                         chatListPinGateway != null)) ({ ui ->
                     val item = activeFolderChats.firstOrNull { it.id == ui.id }
                     if (item != null) {
+                        if (!archiveOpen && chatMuteGateway != null && chatMuteOwner != null) {
+                            val expectedMute = nativeChatMutes[ui.id]
+                            val muteViewList = activeChatList
+                            if (expectedMute != null) {
+                                fun muteViewCurrent(): Boolean =
+                                    pinViewMounted.value && archiveOwnerCurrent() && !archiveOpen &&
+                                        currentListScope === chatListScopeKey &&
+                                        foldersGateway?.activeChatList?.value == muteViewList &&
+                                        foldersGateway?.activeChats?.value.orEmpty().any { it.id == ui.id } &&
+                                        (gateway as? NotificationsController)?.notificationOwnerCurrent(chatMuteOwner) == true
+                                DesktopIconButton(
+                                    glyph = if (expectedMute.muted) DesktopGlyph.Bell else DesktopGlyph.BellOff,
+                                    contentDescription = if (expectedMute.muted) "Включить звук" else "Выключить звук",
+                                    enabled = muteViewCurrent() && ui.id !in nativeMutePending,
+                                    onClick = {
+                                        val live = chatMuteGateway.chatMuteSnapshot.value
+                                        if (muteViewCurrent() && live.owner == chatMuteOwner &&
+                                            live.chats[ui.id] == expectedMute && ui.id !in live.pending) scope.launch {
+                                            val result = chatMuteGateway.changeChatMute(chatMuteOwner, ui.id, expectedMute,
+                                                fromProfile = false, current = ::muteViewCurrent)
+                                            if (muteViewCurrent() && result.isFailure)
+                                                error = "Не удалось подтвердить изменение уведомлений чата"
+                                        }
+                                    },
+                                    size = 48.dp, glyphSize = 18.dp, modifier = Modifier.testTag("chatListMute-${ui.id}"),
+                                )
+                            }
+                        }
                         if (!archiveOpen && chatListPinGateway != null) {
                             val viewList = activeChatList
                             val expectedPinned = item.isPinned
@@ -1254,6 +1299,13 @@ private fun TelegramSurface(
                                 } else null,
                             onOpenNotifications = onOpenSettings,
                             modifier = Modifier.fillMaxSize(),
+                            muteGateway = chatMuteGateway,
+                            muteRouteCurrent = {
+                                profileRouteCurrent(openProfileId) && selected?.id == openProfileId &&
+                                    profileRouteOwnerRevision == chatSearchGateway?.chatSearchOwnerRevision?.value &&
+                                    profileRouteAuthEpoch == gateway.authEpoch?.value &&
+                                    archiveOwnerCurrent() && !globalContextOnly && historyRoute.anchorId == null
+                            },
                         )
                     }
                 } else null,

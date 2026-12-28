@@ -97,12 +97,17 @@ internal fun CompactChatListRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (chat.nativeMuted == true) {
+                        DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
+                            Modifier.padding(start = 4.dp).size(16.dp)
+                                .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
+                    }
                     if (chat.lastMessageTime.isNotBlank()) {
                         Spacer(Modifier.width(6.dp))
                         Text(
                             chat.lastMessageTime,
                             Modifier.widthIn(max = 72.dp).testTag("compactListTime-${chat.id}"),
-                            color = if (unread) p.accent else p.muted,
+                            color = if (unread && chat.nativeMuted != true) p.accent else p.muted,
                             style = workspaceChatTextStyle(),
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
@@ -146,14 +151,14 @@ internal fun CompactChatListRow(
                                 Box(
                                     Modifier.heightIn(min = badge).widthIn(min = badge)
                                         .clip(RoundedCornerShape(11.dp * scale))
-                                        .background(p.accent).testTag("compactListUnread-${chat.id}")
+                                        .background(if (chat.nativeMuted == true) p.muted else p.accent).testTag("compactListUnread-${chat.id}")
                                         .clearAndSetSemantics { contentDescription = labels.unread(chat.unreadCount) }
                                         .padding(horizontal = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
-                                        color = p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
+                                        color = if (chat.nativeMuted == true) p.panel else p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
                                         style = workspaceChatTextStyle(),
                                         fontWeight = FontWeight.Bold, maxLines = 1,
                                     )
