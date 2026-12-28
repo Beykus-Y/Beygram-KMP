@@ -6,8 +6,8 @@ import com.beykus.beygram.kmp.PreviewConcealmentSource
 import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
 import com.beykus.beygram.kmp.SearchPreviewChanged
 import com.beykus.beygram.kmp.emptyPreviewConcealmentFlow
-import kotlinx.coroutines.flow.StateFlow
 import io.xbot.tdlib.api.*
+import kotlinx.coroutines.flow.StateFlow
 
 internal const val CHAT_SEARCH_PAGE_SIZE = 50
 internal const val CHAT_SEARCH_CONTEXT_LIMIT = 40
@@ -39,12 +39,16 @@ internal class TdChatSearchSession(
     private val visibilityVersion: () -> Long,
     private val stillVisible: (Message, Long) -> Boolean,
     private val contextWindow: suspend (Long) -> ChatSearchWindow?,
+    private val windowCurrent: suspend (ChatSearchWindow) -> Boolean = { true },
+    override val privacyRevoked: StateFlow<Boolean>? = null,
+    private val releaseGlobalContext: () -> Unit = {},
     override val previewConcealment: StateFlow<PreviewConcealmentSnapshot> = emptyPreviewConcealmentFlow,
 ) : ChatSearchSession, PreviewConcealmentSource {
     override fun isCurrent(): Boolean = current()
+    override fun closeGlobalContext() = releaseGlobalContext()
     private fun assertCurrent() { if (!current()) throw ChatSearchOwnerChanged() }
 
-    override val supportsHistoricalPaging = true
+    override val supportsHistoricalPaging: Boolean get() = privacyRevoked?.value != true
     override suspend fun olderPage(before: Long): com.beykus.beygram.kmp.HistoryPage {
         assertCurrent(); require(before > 0)
         return historicalOlder(before).also { assertCurrent() }
@@ -77,6 +81,10 @@ internal class TdChatSearchSession(
         return ChatSearchPage(hits, found.nextFromMessageId, found.totalCount)
     }
 
+    override suspend fun isWindowCurrent(window: ChatSearchWindow): Boolean =
+        super<ChatSearchSession>.isWindowCurrent(window) && previewConcealment.value.version == window.previewVersion &&
+            windowCurrent(window) && isCurrent() && previewConcealment.value.version == window.previewVersion
+
     override suspend fun window(messageId: Long): ChatSearchWindow? {
         assertCurrent()
         require(messageId > 0)
@@ -84,6 +92,6 @@ internal class TdChatSearchSession(
         val window = contextWindow(messageId)
         assertCurrent()
         if (previewConcealment.value.version != previewVersion) throw SearchPreviewChanged()
-        return window?.copy(previewVersion = previewVersion)
+        return window?.let { if (it.previewVersion == previewVersion) it else it.copy(previewVersion = previewVersion) }
     }
 }

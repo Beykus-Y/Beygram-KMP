@@ -18,6 +18,9 @@ class PreviewConcealmentSnapshot internal constructor(
         return receipt.concealed || requestedAt < receipt.version
     }
 
+    /** Exact positive concealment is narrower than a stale/overflow mask; it grants no content. */
+    internal fun hasActiveConcealment(chatId: Long, messageId: Long): Boolean = receipts[chatId to messageId]?.concealed == true
+
     /** Old pages are masked after overflow; no unbounded per-message storage. */
     internal fun record(chatId: Long, messageId: Long, concealed: Boolean): PreviewConcealmentSnapshot {
         if (chatId == 0L || messageId <= 0L) return this

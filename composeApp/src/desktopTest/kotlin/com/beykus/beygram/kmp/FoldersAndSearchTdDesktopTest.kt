@@ -206,9 +206,9 @@ private class FoldersAndSearchTdFixture : TdLib {
                     }
                     obj.forEach { (k, v) -> put(k, v) }
                 }
-                "getUser" -> {
+                "getMe", "getUser" -> {
                     put("@type", "user")
-                    put("id", json.getValue("user_id").jsonPrimitive.content.toLong())
+                    put("id", if (kind == "getMe") 99L else json.getValue("user_id").jsonPrimitive.content.toLong())
                     put("first_name", "Alice")
                     put("last_name", "Smith")
                     put("status", buildJsonObject { put("@type", "userStatusEmpty") })
@@ -251,7 +251,7 @@ private class FoldersAndSearchTdFixture : TdLib {
                                         put("chat_id", 101L)
                                         put("date", 1_700_000_000)
                                         put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
-                                        put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
+                                        put("can_be_saved", true)
                                         put(
                                             "content",
                                             buildJsonObject {
@@ -268,6 +268,7 @@ private class FoldersAndSearchTdFixture : TdLib {
                                         put("chat_id", 999L)
                                         put("date", 1_700_000_001)
                                         put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
+                                        put("can_be_saved", false)
                                         put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
                                         put(
                                             "content",
@@ -286,7 +287,7 @@ private class FoldersAndSearchTdFixture : TdLib {
                                         put("chat_id", 102L)
                                         put("date", 1_700_000_010)
                                         put("sender_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 7L) })
-                                        put("receiver_id", buildJsonObject { put("@type", "messageSenderUser"); put("user_id", 8L) })
+                                        put("can_be_saved", true)
                                         put(
                                             "content",
                                             buildJsonObject {
@@ -410,6 +411,7 @@ class FoldersAndSearchTdDesktopTest {
                 withTimeout(12_000) {
                     gateway.start()
                     gateway.login.first { it == LoginStep.Ready }
+                    gateway.verifiedDocumentOwner.first { it == 99L }
 
                     // Resilient chat search even if server side fails
                     fixture.failServerChatSearch = true

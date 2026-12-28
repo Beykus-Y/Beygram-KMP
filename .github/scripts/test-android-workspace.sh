@@ -173,3 +173,40 @@ grep -Fxq 'OK (1 test)' "$test_log"
 grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
 adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$frame.png" > "build/chat-media-proof/$frame.png"
 test -s "build/chat-media-proof/$frame.png"
+# Exact global history jump and native Back; preserve actual failure evidence.
+test_class=com.beykus.beygram.kmp.android.GlobalMessageNavigationAndroidTest
+test_method=exactGlobalMessageAndNativeBackReturnLatestThenSearch
+frame=global-message-android
+adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png" "files/$frame-failure.png" "files/$frame-diagnostic.txt"
+instrument_exit=0
+adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log" || instrument_exit=$?
+for proof in "$frame.png" "$frame-failure.png" "$frame-diagnostic.txt"; do
+    out="build/chat-media-proof/$proof"
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$proof" > "$out"; then
+        rm -f "$out"
+        continue
+    fi
+    # adb exec-out can report success while writing remote cat/run-as error
+    # text to stdout. Never publish that text as PNG evidence or a diagnostic.
+    case "$proof" in
+        *.png)
+            if [[ "$(od -An -N8 -tx1 "$out" | tr -d '[:space:]')" != 89504e470d0a1a0a ]]; then
+                rm -f "$out"
+            fi
+            ;;
+        *-diagnostic.txt)
+            if ! grep -q '^Global navigation route:' "$out"; then
+                rm -f "$out"
+            fi
+            ;;
+    esac
+done
+if test -f "build/chat-media-proof/$frame-diagnostic.txt"; then
+    cat "build/chat-media-proof/$frame-diagnostic.txt"
+fi
+test "$instrument_exit" -eq 0
+grep -Fxq "INSTRUMENTATION_STATUS: test=$test_method" "$test_log"
+grep -Fxq 'INSTRUMENTATION_STATUS_CODE: 0' "$test_log"
+grep -Fxq 'OK (1 test)' "$test_log"
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$test_log"
+test -s "build/chat-media-proof/$frame.png"

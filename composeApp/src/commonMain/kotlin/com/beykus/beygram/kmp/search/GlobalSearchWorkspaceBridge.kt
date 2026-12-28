@@ -58,6 +58,13 @@ class GlobalSearchSessionState(initialQuery: String = "") {
     var publicFailed by mutableStateOf(false)
     var publicRetryVersion by mutableIntStateOf(0)
 
+    // Stamp the actual published page, not merely the currently typed query.
+    // A previous page or retained UI row cannot authorize a different query,
+    // including leave-and-return to the identical text/filter.
+    internal var messageRequestVersion by mutableLongStateOf(0L)
+    internal var publishedMessageVersion by mutableLongStateOf(-1L)
+    internal var messagePublication by mutableLongStateOf(0L)
+        private set
     var messagePreviewVersion by mutableLongStateOf(0L)
     var messageHits by mutableStateOf<List<GlobalSearchMessageHit>>(emptyList())
     var messageChats by mutableStateOf<Map<Long, GlobalSearchChatItem>>(emptyMap())
@@ -71,10 +78,44 @@ class GlobalSearchSessionState(initialQuery: String = "") {
     internal var chatsMoreJob: Job? = null
     internal var messagesMoreJob: Job? = null
 
+    internal fun invalidateMessageRows() {
+        messagesMoreJob?.cancel()
+        messageRequestVersion++
+        publishedMessageVersion = -1L
+        messagePublication++
+        messageHits = emptyList()
+        messageChats = emptyMap()
+        messagesNextOffset = ""
+    }
+
+    internal fun publishMessages(page: GlobalMessageSearchPage, requestVersion: Long, append: Boolean = false) {
+        if (requestVersion != messageRequestVersion) return
+        if (!append) { messagesMoreJob?.cancel(); messagesLoadingMore = false; messagesMoreFailed = false }
+        messageHits = if (append) appendDistinctBy(messageHits, page.messages) { it.chatId to it.messageId } else page.messages
+        messageChats = if (append) messageChats + page.chats else page.chats
+        messagesNextOffset = page.nextOffset
+        publishedMessageVersion = requestVersion
+        messagePublication++
+    }
+
+    internal fun selectMessage(chatId: Long, messageId: Long, publication: Long = messagePublication): GlobalSearchSelection? {
+        if (chatId == 0L || messageId <= 0L || publication != messagePublication || publishedMessageVersion != messageRequestVersion) return null
+        val chat = messageChats[chatId]?.takeIf { it.id == chatId && !it.isSecret } ?: return null
+        val hit = messageHits.firstOrNull { it.chatId == chatId && it.messageId == messageId && it.navigationAllowed } ?: return null
+        return GlobalSearchSelection(hit, chat, generation, query, filter, messageRequestVersion, messagePublication, messagePreviewVersion)
+    }
+
+    internal fun isCurrent(selection: GlobalSearchSelection): Boolean =
+        generation == selection.generation && query == selection.query && filter == selection.filter &&
+            selection.version == messageRequestVersion && publishedMessageVersion == selection.version &&
+            selection.publication == messagePublication && selection.previewVersion == messagePreviewVersion &&
+            messageHits.any { it == selection.hit } && messageChats[selection.hit.chatId] == selection.chat
+
     fun reset(newQuery: String = "") {
         chatsMoreJob?.cancel()
         messagesMoreJob?.cancel()
         generation++
+        invalidateMessageRows()
         query = newQuery
         category = UiSearchCategory.All
         filter = GlobalSearchFilter()
@@ -100,6 +141,12 @@ class GlobalSearchSessionState(initialQuery: String = "") {
     }
 }
 
+internal data class GlobalSearchSelection(
+    val hit: GlobalSearchMessageHit, val chat: GlobalSearchChatItem,
+    val generation: Long, val query: String, val filter: GlobalSearchFilter, val version: Long, val publication: Long,
+    val previewVersion: Long,
+)
+
 /**
  * Drop-in Compose host wiring [GlobalSearchGateway] to [GlobalSearchPane].
  */
@@ -124,7 +171,7 @@ fun GlobalSearchWorkspaceHost(
     val previewsVisible = session.messagePreviewVersion == previewVersion
 
     // Debounced local+server chat search
-    LaunchedEffect(session.query, session.generation, session.chatsRetryVersion) {
+    LaunchedEffect(session, session.query, session.generation, session.chatsRetryVersion) {
         session.chatsMoreJob?.cancel()
         session.chatsLoadingMore = false
         session.chatsMoreFailed = false
@@ -159,7 +206,7 @@ fun GlobalSearchWorkspaceHost(
     }
 
     // Debounced public chat search
-    LaunchedEffect(session.query, session.generation, session.publicRetryVersion) {
+    LaunchedEffect(session, session.query, session.generation, session.publicRetryVersion) {
         session.publicFailed = false
         val reqQuery = session.query
         val reqGen = session.generation
@@ -184,21 +231,21 @@ fun GlobalSearchWorkspaceHost(
     }
 
     // Debounced global message search
-    LaunchedEffect(session.query, session.filter, session.generation, session.messagesRetryVersion, previewVersion) {
+    LaunchedEffect(session, session.query, session.filter, session.generation, session.messagesRetryVersion, session.messageRequestVersion, previewVersion) {
         if (!previewsCurrent(previewVersion)) return@LaunchedEffect
         session.messagesMoreJob?.cancel()
         session.messagesLoadingMore = false
         session.messagesMoreFailed = false
         session.messagesFailed = false
         if (session.messagePreviewVersion != previewVersion) {
-            session.messageHits = emptyList()
-            session.messageChats = emptyMap()
-            session.messagesNextOffset = ""
+            session.invalidateMessageRows()
             session.messagePreviewVersion = previewVersion
+            return@LaunchedEffect
         }
         val reqQuery = session.query
         val reqFilter = session.filter
         val reqGen = session.generation
+        val reqVersion = session.messageRequestVersion
         if (reqQuery.isBlank()) {
             session.messageHits = emptyList()
             session.messageChats = emptyMap()
@@ -208,7 +255,7 @@ fun GlobalSearchWorkspaceHost(
         }
         val isCurrent = {
             !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
-                session.filter == reqFilter && previewsCurrent(previewVersion)
+                session.filter == reqFilter && session.messageRequestVersion == reqVersion && previewsCurrent(previewVersion)
         }
         session.messagesLoading = true
         try {
@@ -217,9 +264,7 @@ fun GlobalSearchWorkspaceHost(
             gateway.searchGlobalMessages(reqQuery, offset = "", filter = reqFilter, limit = SEARCH_PAGE_SIZE)
                 .onSuccess { page ->
                     if (isCurrent()) {
-                        session.messageHits = page.messages
-                        session.messageChats = page.chats
-                        session.messagesNextOffset = page.nextOffset
+                        session.publishMessages(page, reqVersion)
                     }
                 }
                 .onFailure { if (isCurrent()) session.messagesFailed = true }
@@ -258,17 +303,19 @@ fun GlobalSearchWorkspaceHost(
             loading = session.publicLoading,
             failed = session.publicFailed,
         ),
-        messages = session.messageHits.takeIf { previewsVisible }.orEmpty().map { hit ->
-            val chat = session.messageChats[hit.chatId]
+        messages = session.messageHits.takeIf { previewsVisible && session.publishedMessageVersion == session.messageRequestVersion }.orEmpty().mapNotNull { hit ->
+            val chat = session.messageChats[hit.chatId]?.takeIf { it.id == hit.chatId && !it.isSecret } ?: return@mapNotNull null
+            if (hit.messageId <= 0L || hit.chatId == 0L) return@mapNotNull null
             UiSearchMessageResult(
                 chatId = hit.chatId,
                 messageId = hit.messageId,
-                chatTitle = chat?.title ?: "Чат #${hit.chatId}",
-                chatAvatar = chat?.avatar?.workspaceRef(),
+                chatTitle = chat.title,
+                chatAvatar = chat.avatar?.workspaceRef(),
                 senderName = hit.senderName,
                 preview = hit.text,
                 dateLabel = "",
                 mediaLabel = hit.mediaKind?.toUiMediaLabel(),
+                navigationAllowed = hit.navigationAllowed,
             )
         },
         messagesStatus = UiSearchSourceStatus(
@@ -284,10 +331,24 @@ fun GlobalSearchWorkspaceHost(
         (immediateLocalChats + session.publicChats).associateBy { it.id }
     }
 
+    val displayedMessagePublication = session.messagePublication
+    val displayedMessagePreview = session.messagePreviewVersion
+    val openRenderedMessage: (Long, Long) -> Boolean = { chatId, messageId ->
+        if (previewsCurrent(displayedMessagePreview) && session.messagePreviewVersion == displayedMessagePreview &&
+            session.selectMessage(chatId, messageId, displayedMessagePublication) != null) {
+            onOpenMessage(chatId, messageId)
+            true
+        } else false
+    }
     val actions = UiGlobalSearchActions(
-        onQueryChange = { session.query = it },
+        onQueryChange = {
+            if (session.query != it) { session.invalidateMessageRows(); session.query = it }
+        },
         onSelectCategory = { session.category = it },
-        onFilterChange = { session.filter = it.toDomainFilter() },
+        onFilterChange = { ui ->
+            val filter = ui.toDomainFilter()
+            if (session.filter != filter) { session.invalidateMessageRows(); session.filter = filter }
+        },
         onToggleFiltersExpanded = { session.filtersExpanded = !session.filtersExpanded },
         onOpenChat = { ui ->
             val match = chatItemById[ui.id] ?: recentChats.firstOrNull { it.id == ui.id }
@@ -297,10 +358,8 @@ fun GlobalSearchWorkspaceHost(
             val match = session.publicChats.firstOrNull { it.id == ui.id }
             if (match != null) onOpenPublicChat(match)
         },
-        onOpenMessage = { chatId, messageId ->
-            if (previewsCurrent(session.messagePreviewVersion) && session.messageHits.any { it.chatId == chatId && it.messageId == messageId })
-                onOpenMessage(chatId, messageId)
-        },
+        onOpenMessage = { chatId, messageId -> openRenderedMessage(chatId, messageId) },
+        tryOpenMessage = openRenderedMessage,
         onLoadMoreChats = {
             if (!session.chatsLoadingMore && session.chatsHasMore) {
                 val reqQuery = session.query
@@ -334,11 +393,14 @@ fun GlobalSearchWorkspaceHost(
             }
         },
         onLoadMoreMessages = {
-            if (previewsCurrent(session.messagePreviewVersion) && !session.messagesLoadingMore && session.messagesNextOffset.isNotEmpty()) {
+            if (previewsCurrent(session.messagePreviewVersion) && !session.messagesLoadingMore && session.messagesNextOffset.isNotEmpty() &&
+                session.publishedMessageVersion == session.messageRequestVersion) {
                 val reqPreview = session.messagePreviewVersion
                 val reqQuery = session.query
                 val reqFilter = session.filter
                 val reqGen = session.generation
+                val reqVersion = session.messageRequestVersion
+                val reqPublication = session.messagePublication
                 val reqOffset = session.messagesNextOffset
                 session.messagesLoadingMore = true
                 session.messagesMoreFailed = false
@@ -348,22 +410,19 @@ fun GlobalSearchWorkspaceHost(
                         gateway.searchGlobalMessages(reqQuery, reqOffset, reqFilter, SEARCH_PAGE_SIZE)
                             .onSuccess { page ->
                                 val same = !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
-                                    session.filter == reqFilter && previewsCurrent(reqPreview)
-                                if (same) {
-                                    session.messageHits = appendDistinctBy(session.messageHits, page.messages) { it.chatId to it.messageId }
-                                    session.messageChats = session.messageChats + page.chats
-                                    session.messagesNextOffset = page.nextOffset
-                                }
+                                    session.filter == reqFilter && previewsCurrent(reqPreview) && session.messageRequestVersion == reqVersion &&
+                                    session.publishedMessageVersion == reqVersion && session.messagePublication == reqPublication
+                                if (same) { session.messagesLoadingMore = false; session.publishMessages(page, reqVersion, append = true) }
                             }
                             .onFailure {
-                                if (previewsCurrent(reqPreview) &&
-                                    !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation)) {
+                                if (previewsCurrent(reqPreview) && !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
+                                    session.filter == reqFilter && session.messageRequestVersion == reqVersion && session.publishedMessageVersion == reqVersion && session.messagePublication == reqPublication) {
                                     session.messagesMoreFailed = true
                                 }
                             }
                     } finally {
-                        if (previewsCurrent(reqPreview) &&
-                            !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation)) {
+                        if (previewsCurrent(reqPreview) && !isStaleGlobalSearchRequest(GlobalSearchRequest(reqQuery, reqGen), session.query, session.generation) &&
+                                    session.filter == reqFilter && session.messageRequestVersion == reqVersion && session.publishedMessageVersion == reqVersion && session.messagePublication == reqPublication) {
                             session.messagesLoadingMore = false
                         }
                     }
@@ -372,16 +431,19 @@ fun GlobalSearchWorkspaceHost(
         },
         onRetryChats = { session.chatsRetryVersion++ },
         onRetryPublic = { session.publicRetryVersion++ },
-        onRetryMessages = { session.messagesRetryVersion++ },
+        onRetryMessages = { session.invalidateMessageRows(); session.messagesRetryVersion++ },
         onSubmitSearch = {
             val raw = session.query
             val submitted = raw.trim()
             if (submitted.isNotBlank()) {
+                val reqGen = session.generation
+                val reqFilter = session.filter
+                val reqVersion = session.messageRequestVersion
                 val reqPreview = previews?.value?.version ?: 0L
                 scope.launch {
                     val parsed = parseGlobalSearchQuery(raw)
-                    val reqGen = session.generation
-                    fun stillCurrent() = session.query.trim() == submitted && session.generation == reqGen && previewsCurrent(reqPreview)
+                    fun stillCurrent() = session.query.trim() == submitted && session.generation == reqGen &&
+                        session.filter == reqFilter && session.messageRequestVersion == reqVersion && previewsCurrent(reqPreview)
                     if (!stillCurrent()) return@launch
                     val cached = if (parsed.publicText.isNotBlank()) recentChats.firstOrNull {
                         it.title.contains(parsed.publicText, ignoreCase = true)
@@ -395,16 +457,18 @@ fun GlobalSearchWorkspaceHost(
                         onOpenChat(chat)
                         return@launch
                     }
-                    val messagePage = gateway.searchGlobalMessages(submitted, offset = "", filter = session.filter, limit = 10).getOrNull()
+                    val messagePage = gateway.searchGlobalMessages(submitted, offset = "", filter = reqFilter, limit = 10).getOrNull()
                     if (!stillCurrent()) return@launch
                     if (messagePage != null) {
-                        val firstMessage = messagePage.messages.firstOrNull()
-                        if (firstMessage != null) {
+                        val firstMessage = messagePage.messages.firstOrNull { hit ->
+                            hit.navigationAllowed && hit.messageId > 0L && messagePage.chats[hit.chatId]?.let { it.id == hit.chatId && !it.isSecret } == true
+                        }
+                        if (messagePage.messages.isNotEmpty()) {
                             session.messagePreviewVersion = reqPreview
-                            session.messageHits = messagePage.messages
-                            session.messageChats = messagePage.chats
-                            session.messagesNextOffset = messagePage.nextOffset
-                            onOpenMessage(firstMessage.chatId, firstMessage.messageId)
+                            session.publishMessages(messagePage, reqVersion)
+                            if (firstMessage != null && session.selectMessage(firstMessage.chatId, firstMessage.messageId) != null)
+                                onOpenMessage(firstMessage.chatId, firstMessage.messageId)
+                            // A redacted result isn't an instruction to open another chat.
                             return@launch
                         }
                     }

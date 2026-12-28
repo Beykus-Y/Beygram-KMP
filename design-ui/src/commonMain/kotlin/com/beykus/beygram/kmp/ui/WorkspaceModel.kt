@@ -193,6 +193,8 @@ data class ChatWorkspaceHooks(
     /** Scope for closing a wide row context menu on real owner/list changes, including Archive. */
     val chatRowMenuScope: Any? = null,
     val messageEdit: UiMessageEditBinding? = null,
+    /** Dedicated compact search surface uses the full height; ordinary chat list chrome remains unchanged. */
+    val fullHeightCompactListOverride: Boolean = false,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */

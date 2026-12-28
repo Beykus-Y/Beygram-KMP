@@ -201,6 +201,8 @@ internal class EngineTdFixture(
     @Volatile var deferNextMusicDownload = false
     @Volatile var deferredMusicDownload: Pair<Pending,JsonObject>? = null
     private val completeMusicFiles = MutableStateFlow<Map<Int,JsonObject>>(emptyMap())
+    @Volatile var deferGlobalSearchUserId: Long? = null
+    @Volatile var deferredGlobalSearchUser: Pair<Pending, JsonObject>? = null
     val deferredGetChatIds = mutableSetOf<Long>()
     val deferredGetChats = mutableMapOf<Long, Pending>()
     val downloadRequests = mutableListOf<JsonObject>()
@@ -500,6 +502,11 @@ internal class EngineTdFixture(
         })
     }
 
+    fun answerDeferredGlobalSearchUser() {
+        val (pending, body) = checkNotNull(deferredGlobalSearchUser)
+        deferredGlobalSearchUser = null
+        respond(pending.clientId, pending.extra, body)
+    }
     fun answerDeferredGetChat(chatId: Long, chat: JsonObject = chatJson(chatId)) {
         val pending = deferredGetChats.remove(chatId) ?: error("No deferred GetChat for $chatId")
         respond(pending.clientId, pending.extra, chat)
@@ -801,8 +808,11 @@ internal class EngineTdFixture(
             "getUser" -> {
                 val id = json.getValue("user_id").jsonPrimitive.long
                 val fields = contactUsers[id]
-                if (fields == null) answer(error(404, "USER_NOT_FOUND"))
-                else answer(contactUserJson(id, fields))
+                val body = if (fields == null) error(404, "USER_NOT_FOUND") else contactUserJson(id, fields)
+                if (deferGlobalSearchUserId == id) {
+                    deferGlobalSearchUserId = null
+                    deferredGlobalSearchUser = Pending(clientId, extra, json) to body
+                } else answer(body)
             }
             "importContacts" -> {
                 val contact = json.getValue("contacts").jsonArray.single().jsonObject
