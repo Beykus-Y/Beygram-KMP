@@ -652,7 +652,8 @@ private fun TelegramSurface(
             return@LaunchedEffect
         }
         val recentIds = messages.takeLast(30).map { it.id }.filter { it > 0L }
-        val loaded = buildMap {
+        val loaded = buildMap<Long, Pair<TdGateway.ReactionProjectionStamp?,
+            List<com.beykus.beygram.kmp.interactions.MessageReactionSummary>>> {
             for (msgId in recentIds) {
                 val before = tdGateway?.reactionProjectionStamp(chatId, msgId, pinnedOwner, pinnedProbe)
                 val list = try { interactions.reactions(chatId, msgId) }
@@ -670,7 +671,7 @@ private fun TelegramSurface(
     val reactionRevision = tdGateway?.reactionPresentationRevision?.collectAsState()?.value
     val reactionContextSuppressed = globalJump != null ||
         (globalReturn?.nativeSession === historyRoute.session && historyRoute.anchorId != null)
-    val reactionsByMessage = remember(reactionSnapshots, reactionRevision, pinnedOwner, pinnedProbe, selected?.id, reactionContextSuppressed) {
+    val reactionsByMessage = remember<Map<Long, List<UiReaction>>>(reactionSnapshots, reactionRevision, pinnedOwner, pinnedProbe, selected?.id, reactionContextSuppressed) {
         selected?.id?.takeUnless { reactionContextSuppressed }?.let { chatId ->
             reactionSnapshots.mapValues { (id, value) -> projectReactionSummary(chatId, id, value.first, value.second) }
         }.orEmpty()
