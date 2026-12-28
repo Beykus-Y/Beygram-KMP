@@ -54,6 +54,23 @@ class GhostModePersistenceTest {
         assertEquals(saved, controller.config)
     }
 
+    @Test fun scopedExceptionsRoundTripAndLegacyRecordsDoNotAcquireAnOwner() {
+        val legacy = GhostModeConfig(chats = mapOf(7L to GhostChatException.Allow, 8L to GhostChatException.Block))
+        val legacyStorage = FakeGhostStorage(GhostModeConfigCodec.encode(legacy))
+        val legacyConfig = GhostModePersistence.load(legacyStorage).config
+        assertEquals(legacy.chats, legacyConfig.chats)
+        assertEquals(mapOf(8L to GhostChatException.Block), legacyConfig.chatExceptionsFor(5L))
+        assertEquals(emptyMap(), legacyConfig.chatExceptionsFor(0L))
+        val scoped = legacy.copy(chatExceptionOwner = 5L, hideOnline = true)
+        val decoded = GhostModePersistence.load(FakeGhostStorage(GhostModeConfigCodec.encode(scoped))).config
+        assertEquals(scoped, decoded)
+        assertEquals(scoped.chats, decoded.chatExceptionsFor(5L))
+        assertEquals(emptyMap(), decoded.chatExceptionsFor(6L))
+        assertTrue(GhostModePersistence.load(FakeGhostStorage(
+            GhostModeConfigCodec.encode(scoped).replace("chat_owner=5", "chat_owner=0"),
+        )).config.failClosed)
+    }
+
     @Test fun corruptOrUnreadableStorageFailsClosed() {
         val corrupt = GhostModePersistence.fromStorage(FakeGhostStorage("garbage"))
         assertTrue(corrupt.config.failClosed)
