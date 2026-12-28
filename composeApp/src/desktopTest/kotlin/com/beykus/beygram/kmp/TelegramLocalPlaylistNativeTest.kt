@@ -4,9 +4,79 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import java.nio.file.Files
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.*
 
 class TelegramLocalPlaylistNativeTest {
+    // A native Compose window has its own continuation dispatcher. Model a
+    // retired window by holding all of its queued continuations until after
+    // another live store has read the same atomic record.
+    private class PausedCallerDispatcher : CoroutineDispatcher() {
+        private var paused = false
+        private val pending = ArrayList<Pair<CoroutineContext, Runnable>>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val held = synchronized(this) {
+                if (paused) { pending.add(context to block); true } else false
+            }
+            if (!held) Dispatchers.Default.dispatch(context, block)
+        }
+        fun pause() = synchronized(this) { paused = true }
+        fun resume() {
+            val queued = synchronized(this) {
+                paused = false
+                pending.toList().also { pending.clear() }
+            }
+            for ((context, block) in queued) Dispatchers.Default.dispatch(context, block)
+        }
+    }
+
+    @Test fun retiredCallerDispatcherCannotStrandGlobalPlaylistDiskFence() = runBlocking {
+        val dispatcher = PausedCallerDispatcher()
+        val window = CoroutineScope(Job() + dispatcher)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val disk = object : TelegramRecentStorage {
+            val records = mutableMapOf<Long, String>()
+            val pending = mutableMapOf<Long, String>()
+            override suspend fun read(owner: Long) = records[owner]
+            override suspend fun write(owner: Long, value: String) {
+                if (value.contains("Cancelled candidate")) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                records[owner] = value
+            }
+            override suspend fun clear(owner: Long) { records.remove(owner) }
+            override suspend fun readJournal(owner: Long) = pending[owner]
+            override suspend fun writeJournal(owner: Long, value: String) { pending[owner] = value }
+            override suspend fun clearJournal(owner: Long) { pending.remove(owner) }
+        }
+        val store = TelegramLocalPlaylistStore(disk)
+        val id = assertIs<TelegramPlaylistWrite.Applied>(store.create(99, "Committed") { true }).id
+        val abandoned = window.launch { store.rename(99, id, "Cancelled candidate") { true } }
+        try {
+            withTimeout(5_000) { entered.await() }
+            dispatcher.pause()
+            abandoned.cancel()
+            release.complete(Unit)
+            // Do not drain the retired caller dispatcher. The guarded write must
+            // roll back and release its process-wide lock on its own lifetime.
+            withTimeout(5_000) {
+                val reopened = TelegramLocalPlaylistStore(disk)
+                assertEquals("Committed", assertNotNull(reopened.load(99) { true }).playlists.single().title)
+                assertFalse(disk.pending.containsKey(99))
+                assertFalse(disk.records.getValue(99).contains("Cancelled candidate"))
+                assertIs<TelegramPlaylistWrite.Applied>(reopened.rename(99, id, "Recovered") { true })
+                assertEquals("Recovered", assertNotNull(reopened.load(99) { true }).playlists.single().title)
+            }
+        } finally {
+            release.complete(Unit)
+            dispatcher.resume()
+            window.cancel()
+            withTimeout(5_000) { abandoned.join() }
+        }
+    }
+
     private fun audioMessage(id: Long, chat: Long, file: Int, title: String) =
         tdMessageBase(id, chat, buildJsonObject {
             put("@type", "messageAudio")

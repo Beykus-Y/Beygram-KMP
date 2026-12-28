@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -57,6 +58,14 @@ internal sealed interface TelegramPlaylistWrite {
 // UI remounts may refer to the same atomic record through a different object.
 private val playlistDiskLock = Mutex()
 private val playlistDiskRevision = MutableStateFlow(0L)
+
+// A Compose surface can disappear while local I/O is suspended. Acquire and
+// release the process-wide fence on a dispatcher which outlives that surface;
+// otherwise cancellation/teardown can strand the lock on its retired dispatcher.
+// This does not detach the caller Job or relax any live owner/row guards.
+private suspend fun <T> withPlaylistDiskLock(action: suspend () -> T): T = withContext(Dispatchers.Default) {
+    playlistDiskLock.withLock { action() }
+}
 
 /** Reuses the recent library's private atomic data and prior-state journal contract,
  * in a separate platform namespace. Only user-entered names and stable origins
@@ -132,7 +141,7 @@ internal class TelegramLocalPlaylistStore(private val disk: TelegramRecentStorag
     }
 
     suspend fun load(owner: Long, current: () -> Boolean): TelegramLocalPlaylistState? =
-        playlistDiskLock.withLock { readLocked(owner, current) }
+        withPlaylistDiskLock { readLocked(owner, current) }
 
     private suspend fun commit(
         owner: Long, before: TelegramLocalPlaylistState, after: TelegramLocalPlaylistState, current: () -> Boolean,
@@ -171,10 +180,10 @@ internal class TelegramLocalPlaylistStore(private val disk: TelegramRecentStorag
     private suspend fun mutate(
         owner: Long, current: () -> Boolean,
         edit: (TelegramLocalPlaylistState) -> Pair<TelegramLocalPlaylistState, TelegramPlaylistWrite>,
-    ): TelegramPlaylistWrite = playlistDiskLock.withLock {
-        val before = readLocked(owner, current) ?: return@withLock TelegramPlaylistWrite.Refused.Unavailable
+    ): TelegramPlaylistWrite = withPlaylistDiskLock {
+        val before = readLocked(owner, current) ?: return@withPlaylistDiskLock TelegramPlaylistWrite.Refused.Unavailable
         val (after, result) = edit(before)
-        if (result is TelegramPlaylistWrite.Refused) return@withLock result
+        if (result is TelegramPlaylistWrite.Refused) return@withPlaylistDiskLock result
         if (commit(owner, before, after, current)) result else TelegramPlaylistWrite.Refused.Unavailable
     }
 
@@ -256,14 +265,14 @@ internal class TelegramLocalPlaylistStore(private val disk: TelegramRecentStorag
     suspend fun removeDenied(identity: TelegramMusicIdentity, denials: Set<TelegramMusicDenial>, current: () -> Boolean): Boolean {
         val scoped = denials.filter { it.identity == identity }
         if (scoped.isEmpty()) return true
-        return playlistDiskLock.withLock {
+        return withPlaylistDiskLock {
             val owner = identity.owner
-            val before = readLocked(owner, current) ?: return@withLock false
+            val before = readLocked(owner, current) ?: return@withPlaylistDiskLock false
             val after = before.copy(playlists = before.playlists.map { list ->
                 list.copy(origins = list.origins.filterNot { origin -> scoped.any { it.matches(origin) } })
             })
-            if (before == after) return@withLock current()
-            if (!current()) return@withLock false
+            if (before == after) return@withPlaylistDiskLock current()
+            if (!current()) return@withPlaylistDiskLock false
             // Removal of known-denied origins is safe even if authority retires
             // during the atomic write. Reopen still independently verifies each origin.
             withContext(NonCancellable) {

@@ -144,8 +144,13 @@ class TelegramLocalPlaylistAppTest {
                 onNodeWithTag("telegramPlaylistSave").performClick()
                 waitUntil(timeoutMillis = 6_000) {
                     onAllNodesWithText("Evening renamed").fetchSemanticsNodes().isNotEmpty() &&
-                        onAllNodesWithTag("telegramPlaylistTrack-0").fetchSemanticsNodes().isNotEmpty()
+                        onAllNodesWithTag("telegramPlaylistTrack-0").fetchSemanticsNodes().isNotEmpty() &&
+                        onAllNodesWithTag("telegramPlaylistTitle").fetchSemanticsNodes().isEmpty() &&
+                        onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().size == 1
                 }
+                // The title can appear in the still-mounted rename dialog before its
+                // native window has been disposed. Capture only the settled main root.
+                onNodeWithTag("telegramPlaylistTitle").assertDoesNotExist()
                 val proof = File("build/reports/chat-media-frames/music-playlist-${if (compact) "compact" else "wide"}.png")
                 proof.parentFile.mkdirs()
                 onNodeWithTag("telegramPlaylistTrack-0").assertIsDisplayed()
