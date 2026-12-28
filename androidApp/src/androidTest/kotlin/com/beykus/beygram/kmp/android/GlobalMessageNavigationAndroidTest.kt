@@ -3,6 +3,8 @@ package com.beykus.beygram.kmp.android
 import android.view.KeyEvent
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
@@ -95,6 +97,26 @@ class GlobalMessageNavigationAndroidTest {
             onNodeWithText("Android latest target").assertDoesNotExist()
             onNodeWithTag("composerField").assertIsNotEnabled()
             waitForIdle()
+            // Actual compact viewport and Android font layout: the banner must
+            // not sacrifice its text width to the Latest action (the old
+            // horizontal row wrapped even individual words into several lines).
+            val banner = onNodeWithTag("chatSearchHistoricalBanner", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val historicalText = onNodeWithTag("chatSearchHistoricalText", useUnmergedTree = true).assertIsDisplayed()
+            val textBounds = historicalText.fetchSemanticsNode().boundsInRoot
+            val latest = onNodeWithTag("chatSearchLatest", useUnmergedTree = true)
+                .assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
+            val layouts = mutableListOf<TextLayoutResult>()
+            historicalText.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
+            val layout = layouts.single()
+            assertTrue("Historical explanation receives the available banner width", textBounds.width >= banner.width * 0.85f)
+            assertTrue("Latest action is below the explanation", latest.top >= textBounds.bottom - 1f)
+            assertTrue("Historical explanation has no clipped or fragmented text",
+                !layout.hasVisualOverflow && layout.lineCount <= 4)
+            assertTrue("Latest action maintains a 48dp touch target",
+                latest.height >= 48f * activity.resources.displayMetrics.density - 0.5f)
+            assertTrue("Timeline retains room beneath the banner",
+                onNodeWithText("Android global target").fetchSemanticsNode().boundsInRoot.top >= latest.bottom - 1f)
             File(instrumentation.targetContext.filesDir, "global-message-android.png").outputStream().use { out ->
                 check(onRoot(useUnmergedTree = true).captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, out))
             }

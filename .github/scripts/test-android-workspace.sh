@@ -181,9 +181,25 @@ adb shell run-as com.beykus.beygram.kmp.sandbox rm -f "files/$frame.png" "files/
 instrument_exit=0
 adb shell am instrument -w -r -e class "$test_class#$test_method" "$test_runner" | tr -d '\r' | tee "$test_log" || instrument_exit=$?
 for proof in "$frame.png" "$frame-failure.png" "$frame-diagnostic.txt"; do
-    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$proof" > "build/chat-media-proof/$proof"; then
-        rm -f "build/chat-media-proof/$proof"
+    out="build/chat-media-proof/$proof"
+    if ! adb exec-out run-as com.beykus.beygram.kmp.sandbox cat "files/$proof" > "$out"; then
+        rm -f "$out"
+        continue
     fi
+    # adb exec-out can report success while writing remote cat/run-as error
+    # text to stdout. Never publish that text as PNG evidence or a diagnostic.
+    case "$proof" in
+        *.png)
+            if [[ "$(od -An -N8 -tx1 "$out" | tr -d '[:space:]')" != 89504e470d0a1a0a ]]; then
+                rm -f "$out"
+            fi
+            ;;
+        *-diagnostic.txt)
+            if ! grep -q '^Global navigation route:' "$out"; then
+                rm -f "$out"
+            fi
+            ;;
+    esac
 done
 if test -f "build/chat-media-proof/$frame-diagnostic.txt"; then
     cat "build/chat-media-proof/$frame-diagnostic.txt"

@@ -103,6 +103,21 @@ class GlobalMessageNavigationAppTest {
             onNodeWithText("global neighbor").assertIsDisplayed()
             onNodeWithText("target latest fixture").assertDoesNotExist()
             onNodeWithTag("composerField").assertIsNotEnabled()
+            // Responsive layout also applies to a narrow conversation pane on
+            // desktop. Keep the wide inline action, and stack on compact.
+            val banner = onNodeWithTag("chatSearchHistoricalBanner", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val note = onNodeWithTag("chatSearchHistoricalText", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val latest = onNodeWithTag("chatSearchLatest", useUnmergedTree = true)
+                .assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
+            if (width < 600) {
+                assertTrue(note.width >= banner.width * 0.85f, "Compact explanation has its full width")
+                assertTrue(latest.top >= note.bottom - 1f, "Compact action is stacked beneath the text")
+            } else {
+                assertTrue(latest.left >= note.right - 1f && latest.top < note.bottom,
+                    "Wide action remains inline, next to the explanation")
+            }
             assertEquals(0, targetLatestCalls(), "No ordinary timeline fetch before explicit Latest")
             assertEquals(downloadsBefore, native.requestsOf("downloadFile").size)
             assertTrue(native.requestsOf("getChatHistory").any {
@@ -127,7 +142,12 @@ class GlobalMessageNavigationAppTest {
                 onNodeWithTag("globalMessageRevoked").assertDoesNotExist()
                 native.emitUpdate(globalMessagePrivacyEvent(revokeEvent, 43, 20))
                 waitUntil(timeoutMillis = 8_000) { exists("globalMessageRevoked") && !hasText("global target") && !hasText("global neighbor") }
-                onNodeWithTag("chatSearchLatest").assertExists()
+                val revokedNote = onNodeWithTag("globalMessageRevoked", useUnmergedTree = true)
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val revokedLatest = onNodeWithTag("chatSearchLatest", useUnmergedTree = true)
+                    .assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
+                assertTrue(revokedNote.width >= banner.width * 0.85f && revokedLatest.top >= revokedNote.bottom - 1f,
+                    "Revoked context remains legible and the deliberate Latest action stays accessible")
                 onNodeWithTag("composerField").assertIsNotEnabled()
                 onNodeWithText("target latest fixture").assertDoesNotExist()
                 assertEquals(before, targetLatestCalls())

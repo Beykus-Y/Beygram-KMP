@@ -6,6 +6,7 @@ import androidx.compose.material.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.drafts.TextDraftSession
@@ -145,11 +146,29 @@ internal fun buildWorkspaceDraftBinding(
 
 internal fun workspaceHistoricalBanner(active: Boolean, revoked: Boolean = false, onLatest: () -> Unit): (@Composable () -> Unit)? =
     if (!active) null else ({
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (revoked) "Контекст больше недоступен. Доступ изменился." else "Найденное сообщение\nДля отправки вернитесь к последним",
-                modifier = Modifier.weight(1f).then(if (revoked) Modifier.testTag("globalMessageRevoked") else Modifier))
-            TextButton(onClick = onLatest, modifier = Modifier.testTag("chatSearchLatest")) {
-                Text("К последним сообщениям")
+        BoxWithConstraints(Modifier.fillMaxWidth().testTag("chatSearchHistoricalBanner").padding(horizontal = 8.dp)) {
+            val text = if (revoked) "Контекст больше недоступен. Доступ изменился."
+                else "Найденное сообщение\nДля отправки вернитесь к последним"
+            val textTag = if (revoked) "globalMessageRevoked" else "chatSearchHistoricalText"
+            // The chat pane may be much narrower than the window (and font scale
+            // may be enlarged). Keep the text at full width rather than letting
+            // the action's intrinsic width leave a few characters per line.
+            val stacked = maxWidth < 440.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            if (stacked) {
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Text(text, modifier = Modifier.fillMaxWidth().testTag(textTag))
+                    TextButton(onClick = onLatest,
+                        modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).testTag("chatSearchLatest")) {
+                        Text("К последним сообщениям")
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(text, modifier = Modifier.weight(1f).testTag(textTag))
+                    TextButton(onClick = onLatest, modifier = Modifier.testTag("chatSearchLatest")) {
+                        Text("К последним сообщениям")
+                    }
+                }
             }
         }
     })
