@@ -152,6 +152,11 @@ internal class EngineTdFixture(
     val chatPinPositions = MutableStateFlow<Map<Pair<Long, Int?>, Pair<Long, Boolean>>>(emptyMap())
     @Volatile var autoChatPinOnRequest = false
     @Volatile var rejectChatPin = false
+    val chatMarkedUnread = MutableStateFlow<Set<Long>>(emptySet())
+    @Volatile var autoMarkUnreadOnRequest = false
+    @Volatile var rejectMarkUnread = false
+    @Volatile var emitMarkUnreadUpdate = true
+    @Volatile var deferMarkUnreadReadback = false
     val contactIds = mutableListOf<Long>()
     val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
     val searchContactIds = mutableListOf<Long>()
@@ -256,6 +261,7 @@ internal class EngineTdFixture(
         put("title", chatTitles[id] ?: "Chat $id")
         chatLastMessages[id]?.let { put("last_message", it) }
         chatUnreadCounts[id]?.let { put("unread_count", it) }
+        put("is_marked_as_unread", id in chatMarkedUnread.value)
         put("has_protected_content", id in chatProtected)
         put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
         draftMessages.value[id]?.let { put("draft_message", it) }
@@ -302,6 +308,15 @@ internal class EngineTdFixture(
             put("chat_id", id)
             put("position", archivePositionJson(if (folder == null) "chatListMain" else "chatListFolder",
                 order, folder, pinned))
+        })
+    }
+
+    fun setFixtureMarkedUnread(id: Long, marked: Boolean, emitMarker: Boolean = true) {
+        chatMarkedUnread.update { if (marked) it + id else it - id }
+        if (emitMarker) emitUpdate(buildJsonObject {
+            put("@type", "updateChatIsMarkedAsUnread")
+            put("chat_id", id)
+            put("is_marked_as_unread", marked)
         })
     }
 
@@ -901,6 +916,16 @@ internal class EngineTdFixture(
                     // ToggleChatIsPinned.isPinned defaults to false (unpin omits the field).
                     if (autoChatPinOnRequest) setFixtureChatPinned(id, folder,
                         json["is_pinned"]?.jsonPrimitive?.boolean ?: false)
+                    answer(ok())
+                }
+            }
+            "toggleChatIsMarkedAsUnread" -> {
+                val id = json.getValue("chat_id").jsonPrimitive.long
+                val marked = json["is_marked_as_unread"]?.jsonPrimitive?.boolean ?: false
+                if (rejectMarkUnread || !marked || id !in chatIds) answer(error(400, "Fixture unread rejected"))
+                else {
+                    if (autoMarkUnreadOnRequest) setFixtureMarkedUnread(id, true, emitMarkUnreadUpdate)
+                    if (deferMarkUnreadReadback) deferredGetChatIds += id
                     answer(ok())
                 }
             }

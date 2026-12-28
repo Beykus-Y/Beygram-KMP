@@ -15,6 +15,7 @@ import com.beykus.beygram.kmp.folders.ChatFoldersGateway
 import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
 import com.beykus.beygram.kmp.folders.ChatListFilterTarget
 import com.beykus.beygram.kmp.folders.ChatListPinGateway
+import com.beykus.beygram.kmp.folders.ChatListUnreadGateway
 import com.beykus.beygram.kmp.folders.FolderChatItem
 import com.beykus.beygram.kmp.folders.TdChatFoldersController
 import com.beykus.beygram.kmp.ghost.*
@@ -92,7 +93,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, ChatListUnreadGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -3157,6 +3158,21 @@ class TdGateway internal constructor(
         val access = captureFolderAccess(client, ownerRevision, confirmedOwnerRequired = true)
             ?: return Result.failure(ArchiveOwnerChanged())
         return foldersController.changePin(access, target, chatId, expectedPinned) {
+            client === td && client.authorizationState.value is AuthorizationStateReady && canDispatch()
+        }
+    }
+
+    override val chatListUnreadPending: StateFlow<Set<Long>> get() = foldersController.chatListUnreadPending
+
+    override suspend fun markChatListUnread(
+        ownerRevision: Long, target: ChatListFilterTarget, chatId: Long, canDispatch: () -> Boolean,
+    ): Result<Unit> {
+        val client = td
+        if ((documentOwner.value ?: 0L) <= 0L || client.authorizationState.value !is AuthorizationStateReady)
+            return Result.failure(ArchiveOwnerChanged())
+        val access = captureFolderAccess(client, ownerRevision, confirmedOwnerRequired = true)
+            ?: return Result.failure(ArchiveOwnerChanged())
+        return foldersController.markUnread(access, target, chatId) {
             client === td && client.authorizationState.value is AuthorizationStateReady && canDispatch()
         }
     }

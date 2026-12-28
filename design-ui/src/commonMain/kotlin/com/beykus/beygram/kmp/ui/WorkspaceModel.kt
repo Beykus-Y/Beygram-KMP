@@ -23,6 +23,8 @@ data class UiChat(
     val lastMessageRead: Boolean = false,
     /** Native folder summary marks secret chats; compact previews must not display their text. */
     val isSecret: Boolean = false,
+    /** Native manual unread marker, not a synthetic unread count. */
+    val isMarkedAsUnread: Boolean = false,
 )
 
 enum class UiMessageStatus { Sent, Pending, Failed }

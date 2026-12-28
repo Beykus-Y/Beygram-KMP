@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -49,7 +50,7 @@ internal fun CompactChatListRow(
     val normalAvatar = if (geometry.classic) 48.dp else if (geometry.tonal) 52.dp else 54.dp
     val avatarSize = if (shortWindow) minOf(normalAvatar, 44.dp) else normalAvatar
     val vertical = if (shortWindow) 6.dp else 8.dp
-    val unread = chat.unreadCount > 0
+    val unread = chat.unreadCount > 0 || chat.isMarkedAsUnread
     val hasOutgoingStatus = !chat.isSecret && chat.lastMessageOutgoing
     val preview = when {
         // Original Android explicitly suppresses secret chat text from the list.
@@ -140,7 +141,7 @@ internal fun CompactChatListRow(
                                 },
                                 strokeScale = 1.1f,
                             )
-                            if (unread) {
+                            if (chat.unreadCount > 0) {
                                 val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
                                 val badge = 22.dp * scale
                                 Box(
@@ -158,6 +159,10 @@ internal fun CompactChatListRow(
                                         fontWeight = FontWeight.Bold, maxLines = 1,
                                     )
                                 }
+                            } else if (chat.isMarkedAsUnread) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(p.accent)
+                                    .testTag("compactListMarkedUnread-${chat.id}")
+                                    .clearAndSetSemantics { contentDescription = labels.markedUnread })
                             }
                         }
                     }
