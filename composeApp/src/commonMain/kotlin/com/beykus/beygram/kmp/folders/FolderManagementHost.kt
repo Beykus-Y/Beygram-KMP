@@ -29,55 +29,76 @@ internal fun FolderManagementHost(
     content: @Composable (((Int?) -> Unit)?) -> Unit,
 ) {
     val rename = gateway as? ChatFolderRenameGateway
-    if (rename == null) { content(null); return }
-    val verified by rename.folderRenameIdentityVerified.collectAsState()
-    val probe by rename.folderRenameOwnerRevision.collectAsState()
-    if (!verified || !snapshot.initialized || snapshot.folders.isEmpty()) { content(null); return }
-    key(rename, probe) {
-        val scope = rememberCoroutineScope()
-        var mounted by remember { mutableStateOf(true) }
-        var manager by remember { mutableStateOf<Any?>(null) }
-        var entryRevision by remember { mutableStateOf(0L) }
-        var editor by remember { mutableStateOf<RenameEditor?>(null) }
-        var busy by remember { mutableStateOf(false) }
-        var operation by remember { mutableStateOf<Any?>(null) }
-        var actionRevision by remember { mutableStateOf(0L) }
-        var text by remember { mutableStateOf("") }
-        var locked by remember { mutableStateOf(false) }
-        var failure by remember { mutableStateOf<String?>(null) }
-        DisposableEffect(Unit) { onDispose { mounted = false } }
+    if (rename == null) {
+        content(null)
+    } else {
+        val verified by rename.folderRenameIdentityVerified.collectAsState()
+        val probe by rename.folderRenameOwnerRevision.collectAsState()
+        if (!verified || !snapshot.initialized || snapshot.folders.isEmpty()) {
+            content(null)
+        } else {
+            key(rename, probe) {
+                ActiveFolderManagementHost(gateway, snapshot, rename, probe, content)
+            }
+        }
+    }
+}
 
-        fun identityCurrent() = mounted && rename.folderRenameIdentityVerified.value &&
-            rename.folderRenameOwnerRevision.value == probe
-        fun managerCurrent(token: Any) = identityCurrent() && manager === token
-        fun hasFolder(id: Int) = gateway.chatFolders.value.folders.any { it.id == id }
-        fun editorCurrent(token: Any, value: RenameEditor) =
-            managerCurrent(token) && editor === value && hasFolder(value.id) && value.session.isCurrent()
-        fun clearEditor() {
+/** Keep the keyed composition's inline lambda free of editor control-flow returns;
+ * Kotlin/Compose's temporary non-local-return marker is not a valid DEX method. */
+@Composable
+private fun ActiveFolderManagementHost(
+    gateway: ChatFoldersGateway,
+    snapshot: ChatFoldersSnapshot,
+    rename: ChatFolderRenameGateway,
+    probe: Long,
+    content: @Composable (((Int?) -> Unit)?) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var mounted by remember { mutableStateOf(true) }
+    var manager by remember { mutableStateOf<Any?>(null) }
+    var entryRevision by remember { mutableStateOf(0L) }
+    var editor by remember { mutableStateOf<RenameEditor?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var operation by remember { mutableStateOf<Any?>(null) }
+    var actionRevision by remember { mutableStateOf(0L) }
+    var text by remember { mutableStateOf("") }
+    var locked by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { mounted = false } }
+
+    fun identityCurrent() = mounted && rename.folderRenameIdentityVerified.value &&
+        rename.folderRenameOwnerRevision.value == probe
+    fun managerCurrent(token: Any) = identityCurrent() && manager === token
+    fun hasFolder(id: Int) = gateway.chatFolders.value.folders.any { it.id == id }
+    fun editorCurrent(token: Any, value: RenameEditor) =
+        managerCurrent(token) && editor === value && hasFolder(value.id) && value.session.isCurrent()
+    fun clearEditor() {
+        entryRevision++
+        actionRevision++
+        editor = null
+        text = ""
+        locked = false
+        failure = null
+    }
+    fun closeManager(token: Any, revision: Long) {
+        if (managerCurrent(token) && editor == null && !busy && entryRevision == revision) {
+            clearEditor()
+            manager = null
             entryRevision++
-            actionRevision++
-            editor = null
-            text = ""
-            locked = false
+        }
+    }
+    val entry = entryRevision
+    content { id ->
+        if (identityCurrent() && entryRevision == entry && manager == null &&
+            gateway.chatFolders.value === snapshot && (id == null || hasFolder(id))) {
+            entryRevision++
             failure = null
+            manager = Any()
         }
-        fun closeManager(token: Any, revision: Long) {
-            if (managerCurrent(token) && editor == null && !busy && entryRevision == revision) {
-                clearEditor()
-                manager = null
-                entryRevision++
-            }
-        }
-        val entry = entryRevision
-        content { id ->
-            if (identityCurrent() && entryRevision == entry && manager == null &&
-                gateway.chatFolders.value === snapshot && (id == null || hasFolder(id))) {
-                entryRevision++
-                failure = null
-                manager = Any()
-            }
-        }
-        val token = manager ?: return@key
+    }
+    val token = manager
+    if (token != null) {
         val currentEditor = editor
         LaunchedEffect(token, snapshot.folders.map { it.id }) {
             if (managerCurrent(token) && editor?.let { !hasFolder(it.id) } == true) {
@@ -152,8 +173,7 @@ internal fun FolderManagementHost(
             fun canSave() = current() && capturedAction == actionRevision && !busy && !locked && validFolderRename(text) &&
                 text.trim() != value.baseline.title
             fun applyResult(result: FolderRenameResult, checking: Boolean) {
-                if (!current()) return
-                when (result) {
+                if (current()) when (result) {
                     FolderRenameResult.Accepted -> clearEditor()
                     FolderRenameResult.Unchanged -> {
                         if (checking) {
@@ -176,8 +196,7 @@ internal fun FolderManagementHost(
                     }
                 }
             }
-            fun save(): Boolean {
-                if (!canSave()) return false
+            fun save(): Boolean = if (!canSave()) false else {
                 val desired = text
                 val op = Any()
                 operation = op
@@ -196,7 +215,7 @@ internal fun FolderManagementHost(
                         }
                     }
                 }
-                return true
+                true
             }
             AlertDialog(
                 onDismissRequest = ::dismiss,
