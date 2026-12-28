@@ -159,6 +159,11 @@ internal class EngineTdFixture(
     @Volatile var deferMarkUnreadReadback = false
     val contactIds = mutableListOf<Long>()
     val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
+    // Opt-in bot metadata only; existing contact/profile fixtures are unchanged.
+    val botUsers = MutableStateFlow<Set<Long>>(emptySet())
+    val botFullInfo = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
+    @Volatile var deferBotFullInfoId: Long? = null
+    @Volatile var pendingBotFullInfo: Pair<Pending, JsonObject>? = null
     val searchContactIds = mutableListOf<Long>()
     @Volatile var importContactUserId = 0L
     @Volatile var deferNextContacts = false
@@ -466,6 +471,20 @@ internal class EngineTdFixture(
             "type" to buildJsonObject { put("@type", "userTypeDeleted") },
         ))
         emitUpdate(buildJsonObject { put("@type", "updateUser"); put("user", user) })
+    }
+
+    fun completeBotFullInfo() {
+        val (pending, body) = checkNotNull(pendingBotFullInfo)
+        pendingBotFullInfo = null
+        respond(pending.clientId, pending.extra, body)
+    }
+
+    fun emitBotFullInfo(id: Long, body: JsonObject) {
+        emitUpdate(buildJsonObject {
+            put("@type", "updateUserFullInfo")
+            put("user_id", id)
+            put("user_full_info", body)
+        })
     }
 
     fun emitDraft(chatId: Long, draft: JsonObject?, apply: Boolean = true) {
@@ -830,7 +849,14 @@ internal class EngineTdFixture(
                     answer(ok())
                 }
             }
-            "getUserFullInfo" -> answer(error(404, "Not found"))
+            "getUserFullInfo" -> {
+                val id = json.getValue("user_id").jsonPrimitive.long
+                val body = botFullInfo.value[id] ?: error(404, "Not found")
+                if (deferBotFullInfoId == id) {
+                    deferBotFullInfoId = null
+                    pendingBotFullInfo = Pending(clientId, extra, json) to body
+                } else answer(body)
+            }
             "getContacts" -> {
                 val users = contactUsersJson(contactIds.toList())
                 if (deferNextContacts) {
@@ -845,7 +871,9 @@ internal class EngineTdFixture(
             "getUser" -> {
                 val id = json.getValue("user_id").jsonPrimitive.long
                 val fields = contactUsers[id]
-                val body = if (fields == null) error(404, "USER_NOT_FOUND") else contactUserJson(id, fields)
+                val body = if (id in botUsers.value) JsonObject(contactUserJson(id, Triple("Fixture bot", "", "")) +
+                    ("type" to buildJsonObject { put("@type", "userTypeBot") }))
+                else if (fields == null) error(404, "USER_NOT_FOUND") else contactUserJson(id, fields)
                 if (deferGlobalSearchUserId == id) {
                     deferGlobalSearchUserId = null
                     deferredGlobalSearchUser = Pending(clientId, extra, json) to body

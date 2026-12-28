@@ -24,6 +24,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
@@ -964,6 +966,7 @@ private fun ThreadPane(
             draft = draft,
             onDraftChange = edit,
             enabled = enabled,
+            botCommandSlot = hooks.botCommandSlot.takeIf { hooks.messageEdit == null && hooks.attachmentComposer?.active != true },
             failed = failed,
             labels = labels,
             attach = attach,
@@ -1351,9 +1354,20 @@ private fun MessageComposer(
     voiceError: String? = null,
     onClearVoiceError: (() -> Unit)? = null,
     compact: Boolean = false,
+    botCommandSlot: (@Composable (Boolean, Boolean, (String) -> Unit) -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
+    val botFocus = remember { FocusRequester() }
+    var botFocusRequest by remember { mutableIntStateOf(0) }
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestDraftChange by rememberUpdatedState(onDraftChange)
+    LaunchedEffect(botFocusRequest, voiceActive, attachmentActive) {
+        if (botFocusRequest > 0 && latestEnabled && !voiceActive && !attachmentActive && botCommandSlot != null) {
+            botFocusRequest = 0
+            runCatching { botFocus.requestFocus() }
+        }
+    }
     Column(Modifier.fillMaxWidth().background(p.panel)) {
         if (geometry.dividers) Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         attachmentReview?.invoke()
@@ -1377,6 +1391,7 @@ private fun MessageComposer(
                     onValueChange = onDraftChange,
                     enabled = enabled,
                     modifier = fieldModifier
+                        .then(if (botCommandSlot != null) Modifier.focusRequester(botFocus) else Modifier)
                         .heightIn(min = if (compact) 48.dp else 34.dp, max = 120.dp)
                         .testTag("composerField")
                         .padding(start = if (compact) 16.dp else 6.dp, end = if (compact) 12.dp else 6.dp)
@@ -1457,6 +1472,14 @@ private fun MessageComposer(
                     .padding(horizontal = if (compact) 10.dp else 6.dp, vertical = if (compact) (if (geometry.glass) 4.dp else 8.dp) else 5.dp),
                 verticalAlignment = if (compact) Alignment.Bottom else Alignment.CenterVertically,
             ) {
+                if (botCommandSlot != null && !attachmentActive) {
+                    botCommandSlot(enabled, compact) { text ->
+                        if (latestEnabled) {
+                            latestDraftChange(text)
+                            botFocusRequest++
+                        }
+                    }
+                }
                 if (compact) {
                     if (attach != null) {
                         attachAction()
