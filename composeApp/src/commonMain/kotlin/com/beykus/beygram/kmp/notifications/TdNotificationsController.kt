@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private enum class ScopeKey { Private, Group, Channel }
+internal enum class ScopeKey { Private, Group, Channel }
 
 /**
  * Consumes TDLib's authoritative notification updates (`UpdateActiveNotifications`,
@@ -459,11 +459,7 @@ internal class TdNotificationsController(
 
     private fun isChatMutedLocked(chat: Chat): Boolean {
         val settings = chatMutes[chat.id] ?: chat.notificationSettings
-        return if (settings.useDefaultMuteFor) {
-            (scopeMutes[scopeKeyOf(chat)]?.muteFor ?: 0) > 0
-        } else {
-            settings.muteFor > 0
-        }
+        return effectiveMute(settings, scopeMutes[scopeKeyOf(chat)]?.muteFor) ?: false
     }
 
     private fun toNoticeItem(notification: Notification): NotificationNoticeItem? = when (val type = notification.type) {
@@ -525,17 +521,26 @@ internal class TdNotificationsController(
     }
 }
 
-private fun scopeKeyOf(scope: NotificationSettingsScope): ScopeKey = when (scope) {
+internal fun scopeKeyOf(scope: NotificationSettingsScope): ScopeKey = when (scope) {
     NotificationSettingsScopePrivateChats -> ScopeKey.Private
     NotificationSettingsScopeGroupChats -> ScopeKey.Group
     NotificationSettingsScopeChannelChats -> ScopeKey.Channel
 }
 
-private fun scopeKeyOf(chat: Chat): ScopeKey = when (val t = chat.type) {
+internal fun scopeKeyOf(chat: Chat): ScopeKey = when (val t = chat.type) {
     is ChatTypePrivate, is ChatTypeSecret -> ScopeKey.Private
     is ChatTypeBasicGroup -> ScopeKey.Group
     is ChatTypeSupergroup -> if (t.isChannel) ScopeKey.Channel else ScopeKey.Group
 }
+
+internal fun ScopeKey.nativeMuteScope(): NotificationSettingsScope = when (this) {
+    ScopeKey.Private -> NotificationSettingsScopePrivateChats
+    ScopeKey.Group -> NotificationSettingsScopeGroupChats
+    ScopeKey.Channel -> NotificationSettingsScopeChannelChats
+}
+
+internal fun effectiveMute(settings: ChatNotificationSettings, defaultMuteFor: Int?): Boolean? =
+    (if (settings.useDefaultMuteFor) defaultMuteFor else settings.muteFor)?.takeIf { it >= 0 }?.let { it > 0 }
 
 internal fun formatNotificationPreview(message: Message): String = when (val content = message.content) {
     is MessageText -> content.chatBody().take(1000)

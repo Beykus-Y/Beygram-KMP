@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -49,7 +50,7 @@ internal fun CompactChatListRow(
     val normalAvatar = if (geometry.classic) 48.dp else if (geometry.tonal) 52.dp else 54.dp
     val avatarSize = if (shortWindow) minOf(normalAvatar, 44.dp) else normalAvatar
     val vertical = if (shortWindow) 6.dp else 8.dp
-    val unread = chat.unreadCount > 0
+    val unread = chat.unreadCount > 0 || chat.isMarkedAsUnread
     val hasOutgoingStatus = !chat.isSecret && chat.lastMessageOutgoing
     val preview = when {
         // Original Android explicitly suppresses secret chat text from the list.
@@ -114,6 +115,11 @@ internal fun CompactChatListRow(
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (chat.nativeMuted == true) {
+                        DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
+                            Modifier.padding(end = 6.dp).size(16.dp)
+                                .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
+                    }
                     Text(
                         preview, Modifier.weight(1f).testTag("compactListPreview-${chat.id}"),
                         color = p.muted, fontSize = 14.sp, lineHeight = 18.sp,
@@ -140,24 +146,28 @@ internal fun CompactChatListRow(
                                 },
                                 strokeScale = 1.1f,
                             )
-                            if (unread) {
+                            if (chat.unreadCount > 0) {
                                 val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
                                 val badge = 22.dp * scale
                                 Box(
                                     Modifier.heightIn(min = badge).widthIn(min = badge)
                                         .clip(RoundedCornerShape(11.dp * scale))
-                                        .background(p.accent).testTag("compactListUnread-${chat.id}")
+                                        .background(if (chat.nativeMuted == true) p.muted else p.accent).testTag("compactListUnread-${chat.id}")
                                         .clearAndSetSemantics { contentDescription = labels.unread(chat.unreadCount) }
                                         .padding(horizontal = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
-                                        color = p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
+                                        color = if (chat.nativeMuted == true) p.panel else p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
                                         style = workspaceChatTextStyle(),
                                         fontWeight = FontWeight.Bold, maxLines = 1,
                                     )
                                 }
+                            } else if (chat.isMarkedAsUnread) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(if (chat.nativeMuted == true) p.muted else p.accent)
+                                    .testTag("compactListMarkedUnread-${chat.id}")
+                                    .clearAndSetSemantics { contentDescription = labels.markedUnread })
                             }
                         }
                     }

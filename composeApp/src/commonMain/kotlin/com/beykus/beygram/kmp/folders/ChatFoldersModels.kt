@@ -67,6 +67,8 @@ data class FolderChatItem(
     val archivePosition: FolderChatPosition? = null,
     val lastMessageId: Long? = null,
     val previewVersion: Long = 0L,
+    /** Native manual unread marker; independent of the unread message count. */
+    val isMarkedAsUnread: Boolean = false,
 )
 
 val telegramChatListOrder: Comparator<FolderChatItem> =
@@ -152,5 +154,14 @@ interface ChatListPinGateway {
     suspend fun setChatListPinned(
         ownerRevision: Long, target: ChatListFilterTarget, chatId: Long,
         expectedPinned: Boolean, canDispatch: () -> Boolean,
+    ): Result<Unit>
+}
+
+/** Explicit manual unread action from the original Main/custom folder menu. */
+interface ChatListUnreadGateway {
+    val chatListUnreadPending: StateFlow<Set<Long>>
+    suspend fun markChatListUnread(
+        ownerRevision: Long, target: ChatListFilterTarget, chatId: Long,
+        canDispatch: () -> Boolean,
     ): Result<Unit>
 }

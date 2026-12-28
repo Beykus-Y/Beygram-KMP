@@ -152,6 +152,11 @@ internal class EngineTdFixture(
     val chatPinPositions = MutableStateFlow<Map<Pair<Long, Int?>, Pair<Long, Boolean>>>(emptyMap())
     @Volatile var autoChatPinOnRequest = false
     @Volatile var rejectChatPin = false
+    val chatMarkedUnread = MutableStateFlow<Set<Long>>(emptySet())
+    @Volatile var autoMarkUnreadOnRequest = false
+    @Volatile var rejectMarkUnread = false
+    @Volatile var emitMarkUnreadUpdate = true
+    @Volatile var deferMarkUnreadReadback = false
     val contactIds = mutableListOf<Long>()
     val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
     val searchContactIds = mutableListOf<Long>()
@@ -228,6 +233,43 @@ internal class EngineTdFixture(
     val logOutRequests = mutableListOf<JsonObject>()
     val closeRequests = mutableListOf<JsonObject>()
     val muteRequests = mutableListOf<JsonObject>()
+    val fixtureChatNotificationSettings = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
+    val fixtureScopeNotificationSettings = MutableStateFlow<Map<String, JsonObject>>(emptyMap())
+    val fixtureMuteChatTypes = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
+    @Volatile var applyMuteOnRequest = false
+    @Volatile var emitMuteOnRequest = false
+    @Volatile var rejectMuteRequest = false
+    @Volatile var deferNextMuteReadback = false
+    @Volatile var deferMuteScope: String? = null
+    @Volatile var deferredMuteScope: Pair<Pending, JsonObject>? = null
+
+    fun setFixtureMuteSettings(chatId: Long, settings: JsonObject, emit: Boolean = true) {
+        fixtureChatNotificationSettings.update { it + (chatId to settings) }
+        if (emit) emitUpdate(buildJsonObject {
+            put("@type", "updateChatNotificationSettings")
+            put("chat_id", chatId)
+            put("notification_settings", settings)
+        })
+    }
+
+    fun setFixtureMuteScope(scope: String, muteFor: Int, emit: Boolean = true) {
+        val settings = buildJsonObject {
+            put("@type", "scopeNotificationSettings")
+            put("mute_for", muteFor)
+        }
+        fixtureScopeNotificationSettings.update { it + (scope to settings) }
+        if (emit) emitUpdate(buildJsonObject {
+            put("@type", "updateScopeNotificationSettings")
+            put("scope", buildJsonObject { put("@type", scope) })
+            put("notification_settings", settings)
+        })
+    }
+
+    fun answerDeferredMuteScope() {
+        val (pending, body) = checkNotNull(deferredMuteScope)
+        deferredMuteScope = null
+        respond(pending.clientId, pending.extra, body)
+    }
 
     fun requestsOf(type: String): List<JsonObject> =
         requests.filter { it["@type"]?.jsonPrimitive?.content == type }
@@ -256,10 +298,11 @@ internal class EngineTdFixture(
         put("title", chatTitles[id] ?: "Chat $id")
         chatLastMessages[id]?.let { put("last_message", it) }
         chatUnreadCounts[id]?.let { put("unread_count", it) }
+        put("is_marked_as_unread", id in chatMarkedUnread.value)
         put("has_protected_content", id in chatProtected)
         put("message_auto_delete_time", chatAutoDelete[id] ?: 0)
         draftMessages.value[id]?.let { put("draft_message", it) }
-        put("type", buildJsonObject {
+        put("type", fixtureMuteChatTypes.value[id] ?: buildJsonObject {
             put("@type", if (id in chatSecret) "chatTypeSecret" else "chatTypePrivate")
             if (id in chatSecret) put("secret_chat_id", 11)
             put("user_id", id)
@@ -280,7 +323,9 @@ internal class EngineTdFixture(
             "notification_settings" to "chatNotificationSettings",
             "available_reactions" to "chatAvailableReactionsAll",
             "video_chat" to "videoChat",
-        )) put(key, buildJsonObject { put("@type", type) })
+        )) put(key, if (key == "notification_settings")
+            fixtureChatNotificationSettings.value[id] ?: buildJsonObject { put("@type", type) }
+            else buildJsonObject { put("@type", type) })
     }
 
     private fun archivePositionJson(type: String, order: Long, folder: Int? = null, pinned: Boolean = false): JsonObject = buildJsonObject {
@@ -302,6 +347,15 @@ internal class EngineTdFixture(
             put("chat_id", id)
             put("position", archivePositionJson(if (folder == null) "chatListMain" else "chatListFolder",
                 order, folder, pinned))
+        })
+    }
+
+    fun setFixtureMarkedUnread(id: Long, marked: Boolean, emitMarker: Boolean = true) {
+        chatMarkedUnread.update { if (marked) it + id else it - id }
+        if (emitMarker) emitUpdate(buildJsonObject {
+            put("@type", "updateChatIsMarkedAsUnread")
+            put("chat_id", id)
+            put("is_marked_as_unread", marked)
         })
     }
 
@@ -904,6 +958,16 @@ internal class EngineTdFixture(
                     answer(ok())
                 }
             }
+            "toggleChatIsMarkedAsUnread" -> {
+                val id = json.getValue("chat_id").jsonPrimitive.long
+                val marked = json["is_marked_as_unread"]?.jsonPrimitive?.boolean ?: false
+                if (rejectMarkUnread || !marked || id !in chatIds) answer(error(400, "Fixture unread rejected"))
+                else {
+                    if (autoMarkUnreadOnRequest) setFixtureMarkedUnread(id, true, emitMarkUnreadUpdate)
+                    if (deferMarkUnreadReadback) deferredGetChatIds += id
+                    answer(ok())
+                }
+            }
             "addChatToList" -> {
                 if (rejectArchiveMove) answer(error(403, "Archive move rejected"))
                 else {
@@ -1092,9 +1156,28 @@ internal class EngineTdFixture(
                 put("@type", "messageCount")
                 put("count", 0)
             })
+            "getScopeNotificationSettings" -> {
+                val kind = json.getValue("scope").jsonObject.getValue("@type").jsonPrimitive.content
+                val body = fixtureScopeNotificationSettings.value[kind] ?: ok()
+                if (deferMuteScope == kind) {
+                    deferMuteScope = null
+                    deferredMuteScope = Pending(clientId, extra, json) to body
+                } else answer(body)
+            }
             "setChatNotificationSettings" -> {
                 muteRequests += json
-                answer(ok())
+                if (rejectMuteRequest) answer(error(403, "Fixture rejects mute"))
+                else {
+                    val id = json.getValue("chat_id").jsonPrimitive.long
+                    if (deferNextMuteReadback) {
+                        deferNextMuteReadback = false
+                        deferredGetChatIds += id
+                    }
+                    if (applyMuteOnRequest) setFixtureMuteSettings(
+                        id, json.getValue("notification_settings").jsonObject, emitMuteOnRequest,
+                    )
+                    answer(ok())
+                }
             }
             "downloadFile" -> {
                 downloadRequests += json

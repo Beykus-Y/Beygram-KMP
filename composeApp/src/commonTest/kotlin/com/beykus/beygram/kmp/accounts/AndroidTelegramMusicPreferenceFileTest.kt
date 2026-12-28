@@ -10,8 +10,11 @@ class AndroidTelegramMusicPreferenceFileTest {
         assertEquals("telegram_music_recent_v1",androidTelegramMusicPreferenceFile(LEGACY_ACCOUNT_ID,true))
         assertEquals("telegram_music_resume_v1_$first",androidTelegramMusicPreferenceFile(first,false))
         assertEquals("telegram_music_recent_v1_$first",androidTelegramMusicPreferenceFile(first,true))
+        assertEquals("telegram_music_playlists_v1",androidTelegramPlaylistPreferenceFile(LEGACY_ACCOUNT_ID))
+        assertEquals("telegram_music_playlists_v1_$first",androidTelegramPlaylistPreferenceFile(first))
         val files = listOf(LEGACY_ACCOUNT_ID,first,second).flatMap { slot ->
-            listOf(androidTelegramMusicPreferenceFile(slot,false),androidTelegramMusicPreferenceFile(slot,true))
+            listOf(androidTelegramMusicPreferenceFile(slot,false),androidTelegramMusicPreferenceFile(slot,true),
+                androidTelegramPlaylistPreferenceFile(slot))
         }
         // Identical numeric Telegram owner keys and pending:owner keys in
         // different slots or store kinds still address different private files.
@@ -19,6 +22,7 @@ class AndroidTelegramMusicPreferenceFileTest {
         for (invalid in listOf("", "legacy/other", "$first/../legacy", "unknown", first.uppercase())) {
             assertFailsWith<IllegalArgumentException> { androidTelegramMusicPreferenceFile(invalid,true) }
             assertFailsWith<IllegalArgumentException> { androidTelegramMusicPreferenceFile(invalid,false) }
+            assertFailsWith<IllegalArgumentException> { androidTelegramPlaylistPreferenceFile(invalid) }
         }
     }
 }
