@@ -41,6 +41,10 @@ internal data class PinReceiptFacts(
     // or TTL-off event cannot reanimate a pre-denial mounted snapshot.
     private val linkPreviewChatDenials: Map<Long, Any> = emptyMap(),
     private val linkPreviewChatExhausted: Boolean = false,
+    // Complete ordinary-history/GetMessage responses may deny this projection
+    // even if TDLib has not emitted the corresponding privacy Update.
+    private val linkPreviewDeniedRows: Set<Pair<Long, Long>> = emptySet(),
+    private val linkPreviewRowsExhausted: Boolean = false,
 ) {
     override fun toString() = "PinReceiptFacts(exhausted=$exhausted)"
     private fun bounded(): PinReceiptFacts = if (exhausted ||
@@ -64,6 +68,18 @@ internal data class PinReceiptFacts(
     fun linkPreviewChatStamp(chat: Long): Any? =
         if (linkPreviewChatExhausted || !allowsReplyChat(chat)) null
         else linkPreviewChatDenials[chat] ?: noLinkPreviewChatDenial
+
+    fun allowsLinkPreviewKey(chat: Long, message: Long): Boolean =
+        !linkPreviewRowsExhausted && allowsReplyKey(chat, message) && (chat to message) !in linkPreviewDeniedRows
+
+    fun denyLinkPreviewRows(chat: Long, rows: Set<Long>): PinReceiptFacts =
+        if (linkPreviewRowsExhausted || rows.isEmpty()) this
+        else withLinkPreviewDeniedRows(linkPreviewDeniedRows + rows.map { chat to it }, false)
+
+    private fun withLinkPreviewDeniedRows(rows: Set<Pair<Long, Long>>, overflow: Boolean): PinReceiptFacts =
+        if (overflow || rows.size > PIN_RECEIPT_FACT_LIMIT)
+            copy(linkPreviewDeniedRows = emptySet(), linkPreviewRowsExhausted = true)
+        else copy(linkPreviewDeniedRows = rows)
 
     private fun withLinkPreviewChatDenials(denials: Map<Long, Any>, exhausted: Boolean): PinReceiptFacts =
         if (this.exhausted || exhausted || denials.size > PIN_RECEIPT_FACT_LIMIT)
@@ -92,6 +108,8 @@ internal data class PinReceiptFacts(
         reactions = reactions.mergeHeld(held.reactions),
     ).bounded().withLinkPreviewChatDenials(linkPreviewChatDenials + held.linkPreviewChatDenials,
         linkPreviewChatExhausted || held.linkPreviewChatExhausted)
+        .withLinkPreviewDeniedRows(linkPreviewDeniedRows + held.linkPreviewDeniedRows,
+            linkPreviewRowsExhausted || held.linkPreviewRowsExhausted)
 
     fun receive(update: Update, conservative: Boolean): PinReceiptFacts {
         if (exhausted) return this

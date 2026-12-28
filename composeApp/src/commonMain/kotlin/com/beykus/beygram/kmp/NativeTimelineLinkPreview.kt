@@ -65,6 +65,16 @@ private fun previewMetadata(raw: String, cap: Int): String {
     return if (result.lastOrNull()?.isHighSurrogate() == true) result.dropLast(1) else result
 }
 
+/** A complete native response can disclose a privacy revocation without an Update.
+ * Ordinary non-link messages do not consume the bounded denial ledger. */
+internal fun Message.hasTimelineLinkPrivacyDenial(): Boolean {
+    if (!canBeSaved || receiverId != null || selfDestructType != null || ephemeralContent != null ||
+        restrictionInfo != null || autoDeleteIn != 0.0 || selfDestructIn != 0.0) return true
+    val textMessage = content as? MessageText ?: return false
+    return textMessage.linkPreviewOptions?.isDisabled == true || textMessage.text.hasConcealedDisplayText() ||
+        textMessage.linkPreview?.description?.hasConcealedDisplayText() == true
+}
+
 /** Existing TDLib message only. No thumbnail registration or fallback parser
  * for message entities, no URL fetch, no extra native prepare call. */
 internal fun Message.timelineLinkMetadata(): UiTimelineLinkPreview? {

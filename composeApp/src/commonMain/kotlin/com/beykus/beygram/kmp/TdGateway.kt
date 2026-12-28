@@ -921,12 +921,29 @@ class TdGateway internal constructor(
         ).scan(0L) { revision, _ -> revision + 1L }
     }
 
-    private fun captureTimelineLinkScope(chat: Long, generation: Long): TimelineLinkPreviewScope? {
-        val receipt = callPrivacyReceipt(generation = generation)
+    private fun captureTimelineLinkScope(chat: Long, receipt: PinReceipt): TimelineLinkPreviewScope? {
         val owner = receipt.owner ?: return null
         val stamp = globalPrivacyFacts(receipt, chat)?.linkPreviewChatStamp(chat) ?: return null
         if (!callPrivacyCurrent(receipt)) return null
-        return TimelineLinkPreviewScope(timelineLinkGatewayToken, chat, owner, receipt.epoch, receipt.probe, generation, stamp)
+        return TimelineLinkPreviewScope(timelineLinkGatewayToken, chat, owner, receipt.epoch, receipt.probe, receipt.generation, stamp)
+    }
+
+    /** Negative facts are scoped to the exact original native request receipt.
+     * No additional RPC, and no positive or other presentation capability. */
+    private suspend fun recordTimelineLinkDenials(receipt: PinReceipt?, chat: Long, messages: List<Message>) {
+        if (receipt == null || chat == 0L) return
+        val denied = messages.asSequence()
+            .filter { it.chatId == chat && it.id > 0L && it.hasTimelineLinkPrivacyDenial() }
+            .map { it.id }.toSet()
+        if (denied.isEmpty()) return
+        identityLock.withLock {
+            if (!callPrivacyCurrent(receipt)) return@withLock
+            val authority = pinAuthority.value?.takeIf {
+                it.source === receipt.source && it.owner == receipt.owner && it.epoch == receipt.epoch
+            } ?: return@withLock
+            val facts = authority.facts.denyLinkPreviewRows(chat, denied)
+            if (facts != authority.facts) pinAuthority.value = authority.copy(facts = facts)
+        }
     }
 
     private fun timelineLinkAllowed(scope: TimelineLinkPreviewScope, message: Long, revision: Long): Boolean {
@@ -936,7 +953,7 @@ class TdGateway internal constructor(
         val chat = scope.chat
         val facts = globalPrivacyFacts(receipt, chat) ?: return false
         return facts.linkPreviewChatStamp(chat) === scope.chatPrivacyStamp &&
-            facts.allowsReplyKey(chat, message) && allowedChats.value[chat] == true &&
+            facts.allowsLinkPreviewKey(chat, message) && allowedChats.value[chat] == true &&
             !isDeletedMessage(chat, message) && effectiveRevision(chat, message) == revision &&
             globalPrivacyFacts(receipt, chat) === facts
     }
@@ -2650,7 +2667,9 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
-        val initialLinkScope = if (historical == null) captureTimelineLinkScope(chat, generation) else null
+        val linkReceipt = if (historical == null) callPrivacyReceipt(generation = generation)
+            .takeIf(::callPrivacyCurrent) else null
+        val initialLinkScope = linkReceipt?.let { captureTimelineLinkScope(chat, it) }
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
@@ -2662,13 +2681,19 @@ class TdGateway internal constructor(
             val remaining = targetLimit - messages.size
             val batchLimit = if (cursor == 0L) remaining else remaining + 1
             val request = GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)
-            val raw = if (historical == null) td.send(request).messages else (historical.dispatch(request) as Messages).messages
+            val requestSource = td
+            val raw = if (historical == null) requestSource.send(request).messages else (historical.dispatch(request) as Messages).messages
             if (!current()) return HistoryPage(emptyList())
             if (raw.isEmpty()) break
             val nonNull = raw.filterNotNull()
             val fresh = nonNull.filter { msg ->
                 (historical == null || (msg.chatId == chat && msg.id > 0L)) && (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
             }
+            // A duplicate exact row can contain a newer negative fact than
+            // the first copy. Never admit a foreign chat or unrelated cursor.
+            recordTimelineLinkDenials(linkReceipt?.takeIf { it.source === requestSource }, chat,
+                nonNull.filter { cursor == 0L || it.id <= cursor })
+            if (!current()) return HistoryPage(emptyList())
             totalRawCount += rawContribution(raw, cursor)
             if (fresh.isEmpty()) break
             messages += fresh
@@ -2761,14 +2786,19 @@ class TdGateway internal constructor(
         if (!current()) return null
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
-        val initialLinkScope = if (historical == null) captureTimelineLinkScope(chat, generation) else null
+        val linkReceipt = if (historical == null) callPrivacyReceipt(generation = generation)
+            .takeIf(::callPrivacyCurrent) else null
+        val initialLinkScope = linkReceipt?.let { captureTimelineLinkScope(chat, it) }
         val globalReadOnly = historical?.globalReadOnly == true
         val archiveAt = if (globalReadOnly) archiveLock.withLock { archiveRevision } else -1L
         val request = GetMessage(chatId = chat,messageId = id)
-        val message = try { if (historical == null) td.send(request) else historical.dispatch(request) as Message }
+        val requestSource = td
+        val message = try { if (historical == null) requestSource.send(request) else historical.dispatch(request) as Message }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
-        if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
+        if (!current() || message.id != id || message.chatId != chat) return null
+        recordTimelineLinkDenials(linkReceipt?.takeIf { it.source === requestSource }, chat, listOf(message))
+        if (!current() || isDeletedMessage(chat, id)) return null
         if (globalReadOnly && (!message.canEnterGlobalSearchContext() || historical?.globalRowAllowed?.invoke(message) != true)) return null
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return null

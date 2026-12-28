@@ -179,6 +179,87 @@ class TimelineLinkPreviewNativeTest {
         } }
     }
 
+    @Test fun exactNativeNegativeResponsesRetireEarlierCardsWithoutAnUpdate() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(25_000) {
+            fun positive(id: Long, chat: Long = 42L) = tdMessageBase(id, chat, linkFixtureContent())
+            fun denied(id: Long, chat: Long = 42L) =
+                JsonObject(positive(id, chat) + ("can_be_saved" to JsonPrimitive(false)))
+            val hidden = "Hidden preview description"
+            val spoiler = formattingTextContent(hidden, listOf(formattingEntity(0, hidden.length, "textEntityTypeSpoiler")))
+                .getValue("text").jsonObject
+            val native = EngineTdFixture().apply {
+                chatHistories[42] = mutableListOf(positive(100), positive(101), positive(102), positive(103))
+                chatHistories[46] = mutableListOf(positive(100, 46))
+            }
+            val gateway = TdGateway("fixture-link-preview-negative-response", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                gateway.verifiedDocumentOwner.first { it == 99L }
+                val original = gateway.history(42).associateBy { it.id }
+                val unrelated = gateway.history(46).single()
+                fun visible(id: Long) = gateway.visibleTimelineLinkPreview(42, original.getValue(id))
+                assertTrue((100L..103L).all { visible(it) != null })
+
+                // A wrong native chat in the requested history/read cannot
+                // revoke the corresponding valid row from the actual chat.
+                native.chatHistories[42] = mutableListOf(denied(100, 46), positive(101), positive(102), positive(103))
+                gateway.history(42)
+                assertNull(gateway.timelineRow(42, 100))
+                assertNotNull(visible(100))
+                assertNotNull(gateway.visibleTimelineLinkPreview(46, unrelated))
+                native.chatHistories[42] = mutableListOf(positive(100), positive(101), positive(102), positive(103))
+                native.deferNextGetMessage = true
+                val wrongId = async { gateway.timelineRow(42, 100) }
+                while (native.deferredGetMessage == null) delay(5)
+                // This simulates a corrupt or wrongly correlated response.
+                val mismatched = checkNotNull(native.deferredGetMessage)
+                native.deferredGetMessage = mismatched.first to denied(103)
+                native.answerDeferredGetMessage()
+                assertNull(wrongId.await())
+                assertNotNull(visible(100))
+                assertNotNull(visible(103))
+
+                // Ordinary history has already received the earlier positive
+                // page, and is awaiting the existing GetChat metadata read.
+                native.deferredGetChatIds += 42L
+                val oldHistory = async { gateway.history(42) }
+                native.awaitDeferredGetChat(42)
+                native.deferNextGetMessage = true
+                val oldSingle = async { gateway.timelineRow(42, 100) }
+                while (native.deferredGetMessage == null) delay(5)
+
+                // No Update is emitted. A fresh exact full Message answer
+                // alone must retire the original card and both older reads.
+                native.chatHistories[42] = mutableListOf(denied(100), positive(101), positive(102), positive(103))
+                val retiredFrame = async(start = CoroutineStart.UNDISPATCHED) {
+                    gateway.timelineLinkPreviewChanges.first { visible(100) == null }
+                }
+                assertNull(gateway.timelineRow(42, 100)?.linkPreview)
+                retiredFrame.await()
+                assertNull(visible(100))
+                assertNotNull(visible(103))
+                native.answerDeferredGetMessage()
+                native.answerDeferredGetChat(42)
+                assertNull(oldSingle.await()?.linkPreview)
+                assertNull(oldHistory.await().single { it.id == 100L }.linkPreview)
+
+                // A full history response independently conveys both a
+                // timer and concealed preview description, also no Update.
+                native.chatHistories[42] = mutableListOf(positive(100),
+                    JsonObject(positive(101) + ("auto_delete_in" to JsonPrimitive(1.0))),
+                    tdMessageBase(102, 42, linkFixtureContent(description = spoiler)), positive(103))
+                val latest = gateway.history(42).associateBy { it.id }
+                for (id in 100L..102L) {
+                    assertNull(visible(id))
+                    assertNull(latest.getValue(id).linkPreview)
+                }
+                assertNotNull(visible(103))
+                assertNotNull(gateway.visibleTimelineLinkPreview(46, unrelated))
+                assertNoPreviewNativeSideEffects(native)
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun previewAuthorityDoesNotTreatCredentialsOrNonWebSchemesAsHosts() {
         assertEquals("example.invalid", timelinePreviewHost("HTTPS://WWW.example.invalid:443/a?opaque=1"))
         for (invalid in listOf("https://user@example.invalid", "https://site.invalid:0", "https://site.invalid:65536",
