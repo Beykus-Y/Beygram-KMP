@@ -342,6 +342,17 @@ class OwnProfileNameDesktopTest {
             runOnIdle { oldBioAction() }
             onNodeWithTag("ownProfileFirstName").assertTextContains("Unsaved name")
             assertFalse(exists("ownProfileBio"))
+            val oldNameSave=checkNotNull(onNodeWithTag("ownProfileSaveName").assertIsEnabled()
+                .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            onNodeWithTag("ownProfileEditBack").performClick()
+            onNodeWithTag("ownProfileDiscard").performClick()
+            onNodeWithTag("ownProfileEditName").performClick()
+            onNodeWithTag("ownProfileFirstName").performTextReplacement("New name draft")
+            onNodeWithTag("ownProfileSaveName").assertIsEnabled()
+            // Same profile, session and field; only entry revision differs.
+            runOnIdle { assertFalse(oldNameSave()) }
+            onNodeWithTag("ownProfileFirstName").assertTextContains("New name draft")
+            assertTrue(native.requestsOf("setName").isEmpty())
             onNodeWithTag("ownProfileEditBack").performClick()
             onNodeWithTag("ownProfileDiscard").performClick()
             assertTrue(native.requestsOf("setName").isEmpty())
@@ -354,8 +365,18 @@ class OwnProfileNameDesktopTest {
             onNodeWithTag("ownProfileDiscard").assertIsDisplayed().performClick()
             assertTrue(native.requestsOf("setBio").isEmpty())
             onNodeWithTag("ownProfileEditBio").performClick()
+            onNodeWithTag("ownProfileBio").performTextReplacement("First valid draft")
+            val oldBioSave=checkNotNull(onNodeWithTag("ownProfileSaveBio").assertIsEnabled()
+                .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            onNodeWithTag("ownProfileEditBack").performClick()
+            onNodeWithTag("ownProfileDiscard").performClick()
+            onNodeWithTag("ownProfileEditBio").performClick()
             val rejected="Rejected multiline\nDraft"
             onNodeWithTag("ownProfileBio").performTextReplacement(rejected)
+            onNodeWithTag("ownProfileSaveBio").assertIsEnabled()
+            runOnIdle { assertFalse(oldBioSave()) }
+            onNodeWithTag("ownProfileBio").assertTextContains(rejected)
+            assertTrue(native.requestsOf("setBio").isEmpty())
             native.rejectNextSetBio=true
             onNodeWithTag("ownProfileSaveBio").performClick()
             waitUntil(timeoutMillis=8_000) { exists("ownProfileBioError") && native.requestsOf("setBio").size==1 }
