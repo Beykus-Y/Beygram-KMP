@@ -115,6 +115,11 @@ internal fun CompactChatListRow(
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (chat.nativeMuted == true) {
+                        DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
+                            Modifier.padding(end = 6.dp).size(16.dp)
+                                .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
+                    }
                     Text(
                         preview, Modifier.weight(1f).testTag("compactListPreview-${chat.id}"),
                         color = p.muted, fontSize = 14.sp, lineHeight = 18.sp,
@@ -147,20 +152,20 @@ internal fun CompactChatListRow(
                                 Box(
                                     Modifier.heightIn(min = badge).widthIn(min = badge)
                                         .clip(RoundedCornerShape(11.dp * scale))
-                                        .background(p.accent).testTag("compactListUnread-${chat.id}")
+                                        .background(if (chat.nativeMuted == true) p.muted else p.accent).testTag("compactListUnread-${chat.id}")
                                         .clearAndSetSemantics { contentDescription = labels.unread(chat.unreadCount) }
                                         .padding(horizontal = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
-                                        color = p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
+                                        color = if (chat.nativeMuted == true) p.panel else p.onAccent, fontSize = 12.sp, lineHeight = 15.sp,
                                         style = workspaceChatTextStyle(),
                                         fontWeight = FontWeight.Bold, maxLines = 1,
                                     )
                                 }
                             } else if (chat.isMarkedAsUnread) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(p.accent)
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(if (chat.nativeMuted == true) p.muted else p.accent)
                                     .testTag("compactListMarkedUnread-${chat.id}")
                                     .clearAndSetSemantics { contentDescription = labels.markedUnread })
                             }

@@ -373,18 +373,53 @@ class TdGatewayEngineTest {
     }
 
     @Test fun profileMuteCallsTdlibNotificationSettings() = runTest {
-        withContext(Dispatchers.Default) { withTimeout(15_000) {
-            val fixture = EngineTdFixture()
+        withContext(Dispatchers.Default) { withTimeout(25_000) {
+            val prior = muteFixtureSettings(inherited = false, duration = 0)
+            val fixture = EngineTdFixture().apply {
+                setFixtureMuteSettings(42L, prior, emit = false)
+                contactUsers[42L] = Triple("Ordinary", "Fixture", "")
+                applyMuteOnRequest = true
+            }
             val gateway = TdGateway("fixture-engine-mute", fixture, GhostModeController())
             try {
                 loginEngineGatewayToReady(gateway)
-                gateway.profiles().setMuted(42L, muted = true).getOrThrow()
-                assertEquals(1, fixture.muteRequests.size)
-                val muted = fixture.muteRequests.single().getValue("notification_settings").let { it as kotlinx.serialization.json.JsonObject }
-                assertEquals(Int.MAX_VALUE.toString(), muted["mute_for"]?.toString())
-                gateway.profiles().setMuted(42L, muted = false).getOrThrow()
-                val unmuted = fixture.muteRequests.last().getValue("notification_settings").let { it as kotlinx.serialization.json.JsonObject }
-                assertEquals("0", unmuted["mute_for"]?.toString() ?: "0")
+                awaitCondition(label = "verified mute owner") { gateway.chatMuteSnapshot.value.owner != null }
+                val owner = requireNotNull(gateway.chatMuteSnapshot.value.owner)
+                // The actual profile host now uses these same scoped operations,
+                // never the obsolete adapter's destructive defaults setter.
+                gateway.refreshProfileMute(owner, 42L) { true }
+                fun view() = requireNotNull(gateway.chatMuteSnapshot.value.chats[42L])
+                fun writes() = fixture.requestsOf("setChatNotificationSettings")
+                suspend fun toggle() = gateway.changeChatMute(owner, 42L, view(), fromProfile = true) { true }
+                assertFalse(view().muted)
+                assertTrue(view().profileAllowed)
+                assertTrue(writes().isEmpty())
+
+                toggle().getOrThrow()
+                assertEquals(1, writes().size)
+                assertTrue(view().muted)
+                assertNativeMutePayload(writes().single(), 42L, desired = true, prior = prior)
+
+                toggle().getOrThrow()
+                assertEquals(2, writes().size)
+                assertFalse(view().muted)
+                assertNativeMutePayload(writes().last(), 42L, desired = false, prior = prior)
+                assertTrue(fixture.requestsOf("getUser").count {
+                    it["user_id"]?.jsonPrimitive?.content == "42"
+                } >= 2, "Profile mutation requires current private peer role")
+
+                // Rejected native mutation is not optimistic success, and a
+                // detached profile route cannot send a new request.
+                fixture.rejectMuteRequest = true
+                assertTrue(toggle().isFailure)
+                assertFalse(view().muted)
+                assertEquals(3, writes().size)
+                assertNativeMutePayload(writes().last(), 42L, desired = true, prior = prior)
+                assertTrue(gateway.changeChatMute(owner, 42L, view(), fromProfile = true) { false }.isFailure)
+                assertEquals(3, writes().size)
+                assertTrue(gateway.chatMuteSnapshot.value.pending.isEmpty())
+                assertTrue(fixture.requestsOf("setScopeNotificationSettings").isEmpty())
+                assertTrue(fixture.requestsOf("viewMessages").isEmpty())
             } finally {
                 gateway.shutdown()
                 fixture.finish()

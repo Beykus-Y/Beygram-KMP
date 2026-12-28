@@ -147,6 +147,9 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinNativeTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMuteNativeTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMuteAppTest.xml
+            composeApp/build/reports/chat-media-frames/chat-mute-*.png
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationNativeTest.xml
@@ -356,6 +359,9 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinNativeTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMuteNativeTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatMuteAppTest.xml
+            composeApp/build/reports/chat-media-frames/chat-mute-*.png
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationNativeTest.xml
