@@ -132,3 +132,11 @@ internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? = re
         else Path.of(System.getProperty("user.home"),".beygram-kmp")
     DesktopTelegramRecentStorage(root.resolve("telegram-music-recent-v1"))
 }
+
+@Composable
+internal actual fun rememberTelegramPlaylistStorage(): TelegramRecentStorage? = remember {
+    val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
+    val root = if (appData != null) Path.of(appData,"BeyGram-KMP")
+        else Path.of(System.getProperty("user.home"),".beygram-kmp")
+    DesktopTelegramRecentStorage(root.resolve("telegram-music-playlists-v1"))
+}

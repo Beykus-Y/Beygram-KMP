@@ -21,13 +21,19 @@ class ChatMuteAppTest {
 
     private fun exercise(width: Int) = runDesktopComposeUiTest(width, 800) {
         val native = EngineTdFixture(autoReadyOnStart = true).apply {
-            chatIds += listOf(42L, 44L)
+            chatIds += listOf(42L, 44L, 45L, 46L)
             chatTitles[42L] = "Native muted"
             chatTitles[44L] = "Native ordinary"
+            chatTitles[45L] = "Muted marker only"
+            chatTitles[46L] = "Ordinary marker only"
+            setFixtureMarkedUnread(45L, true, emitMarker = false)
+            setFixtureMarkedUnread(46L, true, emitMarker = false)
             chatUnreadCounts[42L] = 3
             chatUnreadCounts[44L] = 4
             chatLastMessages[42L] = tdMessageBase(100L, 42L, tdTextContent("Muted preview"))
             chatLastMessages[44L] = tdMessageBase(101L, 44L, tdTextContent("Ordinary preview"))
+            chatLastMessages[45L] = tdMessageBase(102L, 45L, tdTextContent("Muted manual preview"))
+            chatLastMessages[46L] = tdMessageBase(103L, 46L, tdTextContent("Ordinary manual preview"))
             contactUsers[42L] = Triple("Native", "muted", "")
             archivedChatIds.value = listOf(43L)
             archiveFolderPositions[42L] = mapOf(10 to 900L)
@@ -35,6 +41,8 @@ class ChatMuteAppTest {
             setFixtureMuteSettings(42L, muteFixtureSettings(true, 0), emit = false)
             setFixtureMuteSettings(43L, muteFixtureSettings(false, 600), emit = false)
             setFixtureMuteSettings(44L, muteFixtureSettings(false, 0), emit = false)
+            setFixtureMuteSettings(45L, muteFixtureSettings(false, 600), emit = false)
+            setFixtureMuteSettings(46L, muteFixtureSettings(false, 0), emit = false)
             setFixtureMuteScope("notificationSettingsScopePrivateChats", 600, emit = false)
             applyMuteOnRequest = true
         }
@@ -68,6 +76,13 @@ class ChatMuteAppTest {
             assertTrue(inkDistance(ink, bg) > 400, "Timestamp must contain visible ink")
             return ink
         }
+        fun dotInk(tag: String): Int {
+            val image = onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed().captureToImage()
+            val pixels = IntArray(image.width * image.height)
+            image.readPixels(pixels)
+            assertTrue(image.width > 0 && image.height > 0, "Visible manual unread dot")
+            return pixels[(image.height / 2) * image.width + image.width / 2]
+        }
         fun capture(node: SemanticsNodeInteraction, label: String) {
             val style = if (width < 600) "compact" else "wide"
             val file = File("build/reports/chat-media-frames/chat-mute-$style-$label.png")
@@ -99,6 +114,23 @@ class ChatMuteAppTest {
             val ordinaryTime = timeInk("$prefix" + "Time-44")
             assertTrue(inkDistance(mutedTime, ordinaryTime) < 1_200,
                 "Unread muted and unmuted timestamp colors should agree")
+            // The original uses the same badge palette for a manual unread dot
+            // as for a positive unread count. Muting does not dim timestamps.
+            waitUntil(timeoutMillis = 8_000) {
+                exists("$prefix" + "MarkedUnread-45") && exists("$prefix" + "MarkedUnread-46") &&
+                    gateway.chatMuteSnapshot.value.chats[45L]?.muted == true &&
+                    gateway.chatMuteSnapshot.value.chats[46L]?.muted == false
+            }
+            val markedMutedInk = dotInk("$prefix" + "MarkedUnread-45")
+            val markedOrdinaryInk = dotInk("$prefix" + "MarkedUnread-46")
+            assertTrue(inkDistance(markedMutedInk, markedOrdinaryInk) > 1_200,
+                "Muted manual unread dot must not inherit the ordinary accent")
+            assertTrue(inkDistance(markedOrdinaryInk, ordinaryTime) < 1_200,
+                "Unmuted manual unread dot uses the accent")
+            assertTrue(inkDistance(timeInk("$prefix" + "Time-45"), timeInk("$prefix" + "Time-46")) < 1_200,
+                "Manual unread timestamps remain accented, independent of mute")
+            assertTrue(inkDistance(timeInk("$prefix" + "Time-45"), ordinaryTime) < 1_200,
+                "Manual unread and positive count timestamps use the same accent")
             capture(onRoot(useUnmergedTree = true), "inherited")
             action(42L).assertDoesNotExist()
             val openedBeforeMenu = native.requestsOf("openChat").size
