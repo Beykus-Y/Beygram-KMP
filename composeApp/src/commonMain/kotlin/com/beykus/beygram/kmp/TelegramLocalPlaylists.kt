@@ -21,8 +21,30 @@ private const val MAX_PLAYLIST_TRACKS = 80
 private const val MAX_PLAYLIST_ORIGINS = 320
 private const val MAX_RECORD_BYTES = 32 * 1024
 
-internal fun localPlaylistTitle(raw: String): String? =
-    raw.trim().takeIf { it.isNotEmpty() && it.length <= TELEGRAM_PLAYLIST_TITLE_LIMIT && it.none { char -> char.code in 0..31 || char.code in 127..159 } }
+/** Common Kotlin implementation of the original code-point limit. Reject invalid
+ * surrogate sequences rather than persisting replacement characters after encoding.
+ * Scan even the discarded suffix so malformed input never becomes a valid title. */
+internal fun localPlaylistTitleInput(raw: String): String? {
+    var offset = 0
+    var count = 0
+    var end = 0
+    while (offset < raw.length) {
+        val code = raw[offset++].code
+        if (code in 0xD800..0xDBFF) {
+            if (offset >= raw.length || raw[offset].code !in 0xDC00..0xDFFF) return null
+            offset++
+        } else if (code in 0xDC00..0xDFFF) return null
+        if (count < TELEGRAM_PLAYLIST_TITLE_LIMIT) end = offset
+        count++
+    }
+    return raw.substring(0, end)
+}
+
+internal fun localPlaylistTitle(raw: String): String? {
+    val value = raw.trim()
+    if (value.any { it.code in 0..31 || it.code in 127..159 }) return null
+    return localPlaylistTitleInput(value)?.trim()?.takeIf { it.isNotEmpty() }
+}
 
 internal data class TelegramLocalPlaylist(val id: Long, val title: String, val origins: List<TelegramMusicOrigin> = emptyList())
 internal data class TelegramLocalPlaylistState(val nextId: Long = 1L, val playlists: List<TelegramLocalPlaylist> = emptyList())
@@ -156,14 +178,33 @@ internal class TelegramLocalPlaylistStore(private val disk: TelegramRecentStorag
         if (commit(owner, before, after, current)) result else TelegramPlaylistWrite.Refused.Unavailable
     }
 
-    suspend fun create(owner: Long, title: String, current: () -> Boolean): TelegramPlaylistWrite {
+    suspend fun create(owner: Long, title: String, current: () -> Boolean): TelegramPlaylistWrite =
+        createWithOrigin(owner, title, null, current)
+
+    /** The Add dialog's create+append is one durable transaction, never an empty
+     * orphan list on failure or retirement. As with add, an issued row remains
+     * mandatory through the final commit guard. */
+    suspend fun createFromRow(
+        identity: TelegramMusicIdentity, title: String, source: TelegramMusicLibrarySearch,
+        row: TelegramMusicLibraryRow, current: () -> Boolean,
+    ): TelegramPlaylistWrite {
+        val origin = row.origin
+        fun wanted() = current() && source.identity == identity && origin.valid && origin.owner == identity.owner &&
+            source.validRow(row)
+        return createWithOrigin(identity.owner, title, origin, ::wanted)
+    }
+
+    private suspend fun createWithOrigin(
+        owner: Long, title: String, origin: TelegramMusicOrigin?, current: () -> Boolean,
+    ): TelegramPlaylistWrite {
         val name = localPlaylistTitle(title) ?: return TelegramPlaylistWrite.Refused.InvalidTitle
         return mutate(owner, current) { state ->
-            if (state.playlists.size >= MAX_PLAYLISTS || state.nextId == Long.MAX_VALUE)
+            if (state.playlists.size >= MAX_PLAYLISTS || state.nextId == Long.MAX_VALUE ||
+                (origin != null && state.playlists.sumOf { it.origins.size } >= MAX_PLAYLIST_ORIGINS))
                 state to TelegramPlaylistWrite.Refused.Limit
             else {
                 val id = state.nextId
-                state.copy(nextId = id + 1, playlists = state.playlists + TelegramLocalPlaylist(id, name)) to
+                state.copy(nextId = id + 1, playlists = state.playlists + TelegramLocalPlaylist(id, name, listOfNotNull(origin))) to
                     TelegramPlaylistWrite.Applied(id)
             }
         }

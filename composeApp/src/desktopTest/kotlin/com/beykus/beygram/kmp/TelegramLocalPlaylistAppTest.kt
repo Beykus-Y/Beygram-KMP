@@ -92,25 +92,35 @@ class TelegramLocalPlaylistAppTest {
                     onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
                 }
                 awaitTag("telegramPlaylistBrowse")
-                onNodeWithTag("telegramPlaylistBrowse").performClick()
-                awaitTag("telegramPlaylistCreate")
-                onNodeWithTag("telegramPlaylistCreate").performClick()
-                onNodeWithTag("telegramPlaylistTitle").performTextInput("Evening")
-                onNodeWithTag("telegramPlaylistSave").performClick()
-                awaitTag("telegramPlaylistRename")
-                onNodeWithText("Evening").assertIsDisplayed()
-                onNodeWithTag("telegramPlaylistBack").performClick()
-                awaitTag("telegramPlaylistOpen-1")
-                onNodeWithTag("telegramPlaylistBack").performClick()
-
                 onNodeWithTag("telegramMusicQuery").performTextInput("tone")
                 awaitTag("telegramPlaylistAdd-0")
+                // Original AddToPlaylistSheet creates and adds in one step, even
+                // with no prior playlist. The live search stays open afterwards.
                 onNodeWithTag("telegramPlaylistAdd-0").performClick()
-                awaitTag("telegramPlaylistAddTo-1")
-                onNodeWithTag("telegramPlaylistAddTo-1").performClick()
+                awaitTag("telegramPlaylistAddCreate")
+                onNodeWithTag("telegramPlaylistAddCreate").performClick()
+                onNodeWithTag("telegramPlaylistAddTitle").performTextReplacement("Evening")
+                onNodeWithTag("telegramPlaylistAddSave").performClick()
                 waitUntil(timeoutMillis = 6_000) {
                     onAllNodesWithText("Добавлено в плейлист.").fetchSemanticsNodes().isNotEmpty()
                 }
+                onNodeWithTag("telegramMusicQuery").assertTextContains("tone")
+                onNodeWithTag("telegramMusicRow-0").assertIsDisplayed()
+
+                // The same create action remains available alongside existing
+                // lists. Do not lose or replace the first membership.
+                onNodeWithTag("telegramPlaylistAdd-0").performClick()
+                awaitTag("telegramPlaylistAddTo-1")
+                onNodeWithTag("telegramPlaylistAddCreate").performClick()
+                val supplementaryTitle = "😀".repeat(41)
+                onNodeWithTag("telegramPlaylistAddTitle").performTextReplacement(supplementaryTitle)
+                onNodeWithTag("telegramPlaylistAddTitle").assertTextContains(supplementaryTitle)
+                onNodeWithTag("telegramPlaylistAddSave").performClick()
+                waitUntil(timeoutMillis = 6_000) {
+                    onAllNodesWithText("Добавлено в плейлист.").fetchSemanticsNodes().isNotEmpty()
+                }
+                onNodeWithTag("telegramMusicQuery").assertTextContains("tone")
+                onNodeWithTag("telegramMusicRow-0").assertIsDisplayed()
                 assertEquals(0, inspected.get())
                 assertEquals(0, prepared.get())
                 assertEquals(0, plays.get())
@@ -121,6 +131,7 @@ class TelegramLocalPlaylistAppTest {
                 awaitTag("telegramPlaylistBrowse")
                 onNodeWithTag("telegramPlaylistBrowse").performClick()
                 awaitTag("telegramPlaylistOpen-1")
+                onNodeWithTag("telegramPlaylistOpen-2").assertExists()
                 onNodeWithTag("telegramPlaylistOpen-1").performClick()
                 awaitTag("telegramPlaylistTrack-0")
                 onNodeWithText("Synthetic library tone").assertIsDisplayed()
@@ -148,6 +159,12 @@ class TelegramLocalPlaylistAppTest {
                     onAllNodesWithText("Нет треков. Добавьте аудио из поиска или недавних.").fetchSemanticsNodes().isNotEmpty()
                 }
                 onNodeWithText("Synthetic library tone").assertDoesNotExist()
+                onNodeWithTag("telegramPlaylistBack").performClick()
+                awaitTag("telegramPlaylistOpen-2")
+                onNodeWithTag("telegramPlaylistOpen-2").performClick()
+                awaitTag("telegramPlaylistTrack-0")
+                onNodeWithText("Synthetic library tone").assertIsDisplayed()
+                onNodeWithText(supplementaryTitle).assertExists()
                 runOnIdle { ownerState.value = TelegramMusicIdentity(100, 1, 2) }
                 awaitTag("telegramPlaylistBrowse")
                 onNodeWithTag("telegramPlaylistBrowse").performClick()

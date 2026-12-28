@@ -86,4 +86,58 @@ class TelegramLocalPlaylistStoreTest {
         disk.records[100] = disk.records[99]!!
         assertNull(reopen.load(100) { true }, "Copied owner data must not be interpreted by a different account")
     }
+    @Test fun createFromIssuedRowIsAtomicAtRevocationAndDoesNotRequireAnExistingList() = runTest {
+        val disk = Disk()
+        val store = TelegramLocalPlaylistStore(disk)
+        val session = search()
+        val row = assertIs<TelegramMusicLibraryResult.Page>(session.loadNext()).rows.single()
+        assertTrue(assertNotNull(store.load(99) { true }).playlists.isEmpty())
+        val first = assertIs<TelegramPlaylistWrite.Applied>(
+            store.createFromRow(id, "First from search", session, row) { true }).id
+        assertEquals(listOf(TelegramLocalPlaylist(first, "First from search", listOf(origin))),
+            assertNotNull(store.load(99) { true }).playlists)
+        val second = assertIs<TelegramPlaylistWrite.Applied>(
+            store.createFromRow(id, "Second from same row", session, row) { true }).id
+        assertEquals(listOf(first, second), assertNotNull(store.load(99) { true }).playlists.map { it.id })
+        assertEquals(TelegramPlaylistWrite.Refused.Unavailable,
+            store.createFromRow(id.copy(probe = id.probe + 1), "Stale", session, row) { true })
+        assertEquals(TelegramPlaylistWrite.Refused.Unavailable,
+            store.createFromRow(id, "Forged", session, TelegramMusicLibraryRow(row.origin, row.metadata)) { true })
+        disk.afterWrite = {
+            disk.afterWrite = null
+            session.close()
+        }
+        assertEquals(TelegramPlaylistWrite.Refused.Unavailable,
+            store.createFromRow(id, "Revoked before commit", session, row) { true })
+        assertEquals(listOf(first, second), assertNotNull(TelegramLocalPlaylistStore(disk).load(99) { true }).playlists.map { it.id })
+        assertFalse(disk.pending.containsKey(99))
+        assertFalse(disk.records.getValue(99).contains("Revoked"))
+    }
+
+    @Test fun unicodeTitleLimitUsesCodePointsAndRejectsMalformedUtf16OnCreateRenameAndRead() = runTest {
+        val disk = Disk()
+        val store = TelegramLocalPlaylistStore(disk)
+        val emoji = "😀"
+        val boundary = "a".repeat(79) + emoji
+        assertEquals(boundary, localPlaylistTitleInput(boundary + "b"))
+        assertEquals(emoji.repeat(41), localPlaylistTitleInput(emoji.repeat(41)))
+        val id = assertIs<TelegramPlaylistWrite.Applied>(store.create(99, boundary + "b") { true }).id
+        assertEquals(boundary, assertNotNull(TelegramLocalPlaylistStore(disk).load(99) { true }).playlists.single().title)
+        val many = emoji.repeat(80)
+        assertIs<TelegramPlaylistWrite.Applied>(store.rename(99, id, many + emoji) { true })
+        assertEquals(many, assertNotNull(TelegramLocalPlaylistStore(disk).load(99) { true }).playlists.single().title)
+        val invalid = listOf(0xD800.toChar().toString(), "abc" + 0xDC00.toChar(), boundary + 0xD800.toChar())
+        for (malformed in invalid) {
+            assertNull(localPlaylistTitleInput(malformed))
+            assertNull(localPlaylistTitle(malformed))
+            assertEquals(TelegramPlaylistWrite.Refused.InvalidTitle, store.create(99, malformed) { true })
+            assertEquals(TelegramPlaylistWrite.Refused.InvalidTitle, store.rename(99, id, malformed) { true })
+        }
+        assertEquals(many, assertNotNull(store.load(99) { true }).playlists.single().title)
+        // The JSON reader must reject a well-formed record carrying an isolated
+        // UTF-16 surrogate rather than normalizing it to a different title.
+        disk.records[99] = """{"version":1,"owner":99,"next_id":2,"playlists":[{"id":1,"title":"\ud800","origins":[]}]}"""
+        assertNull(TelegramLocalPlaylistStore(disk).load(99) { true })
+    }
+
 }

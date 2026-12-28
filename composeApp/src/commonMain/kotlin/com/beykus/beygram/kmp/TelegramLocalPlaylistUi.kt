@@ -154,7 +154,7 @@ internal fun TelegramLocalPlaylistPane(
             title = { Text(if (requested.id == null) "Создать плейлист" else "Переименовать плейлист") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextField(value = title, onValueChange = { title = it.take(TELEGRAM_PLAYLIST_TITLE_LIMIT) },
+                    TextField(value = title, onValueChange = { localPlaylistTitleInput(it)?.let { accepted -> title = accepted } },
                         enabled = !busy, singleLine = true, label = { Text("Название") },
                         modifier = Modifier.fillMaxWidth().testTag("telegramPlaylistTitle"))
                     note?.let { Text(it, color = MaterialTheme.colors.error) }
@@ -364,6 +364,8 @@ internal fun TelegramPlaylistAddDialog(
     var disk by remember(mounted) { mutableStateOf<PlaylistDiskView?>(null) }
     var busy by remember(mounted) { mutableStateOf(false) }
     var note by remember(mounted) { mutableStateOf<String?>(null) }
+    var creating by remember(mounted) { mutableStateOf(false) }
+    var title by remember(mounted) { mutableStateOf("") }
     LaunchedEffect(mounted, revision) {
         val expected = revision
         val value = store.load(identity.owner) { wanted() && store.revision.value == expected }
@@ -379,31 +381,71 @@ internal fun TelegramPlaylistAddDialog(
                 when {
                     observed == null -> Text("Читаем плейлисты…")
                     observed.state == null -> Text("Не удалось прочитать плейлисты.")
-                    observed.state.playlists.isEmpty() -> Text("Сначала создайте плейлист в разделе «Плейлисты».")
-                    else -> for (list in observed.state.playlists) {
-                        val contains = row.origin in list.origins
-                        TextButton(
+                    else -> {
+                        if (creating) {
+                            TextField(value = title,
+                                onValueChange = { localPlaylistTitleInput(it)?.let { accepted -> title = accepted } },
+                                enabled = !busy, singleLine = true, label = { Text("Название") },
+                                modifier = Modifier.fillMaxWidth().testTag("telegramPlaylistAddTitle"))
+                        } else TextButton(
                             onClick = {
-                                if (busy || !wanted() || store.revision.value != revision) return@TextButton
-                                busy = true
-                                note = null
-                                scope.launch {
-                                    val result = store.add(identity, list.id, source, row, ::wanted)
-                                    busy = false
-                                    if (wanted()) when (result) {
-                                        is TelegramPlaylistWrite.Applied -> added()
-                                        is TelegramPlaylistWrite.Refused -> note = result.hint()
-                                    }
+                                if (wanted() && !busy && store.revision.value == revision) {
+                                    note = null
+                                    title = ""
+                                    creating = true
                                 }
                             },
-                            enabled = !busy && !contains,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("telegramPlaylistAddTo-${list.id}"),
-                        ) { Text(if (contains) "${list.title} · уже добавлен" else list.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("telegramPlaylistAddCreate"),
+                        ) { Text("Создать плейлист") }
+                        if (!creating) for (list in observed.state.playlists) {
+                            val contains = row.origin in list.origins
+                            TextButton(
+                                onClick = {
+                                    if (busy || !wanted() || store.revision.value != revision) return@TextButton
+                                    busy = true
+                                    note = null
+                                    scope.launch {
+                                        val result = store.add(identity, list.id, source, row, ::wanted)
+                                        busy = false
+                                        if (wanted()) when (result) {
+                                            is TelegramPlaylistWrite.Applied -> added()
+                                            is TelegramPlaylistWrite.Refused -> note = result.hint()
+                                        }
+                                    }
+                                },
+                                enabled = !busy && !contains,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("telegramPlaylistAddTo-${list.id}"),
+                            ) { Text(if (contains) "${list.title} · уже добавлен" else list.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        }
                     }
                 }
                 note?.let { Text(it, color = MaterialTheme.colors.error) }
             }
         },
-        confirmButton = { TextButton(onClick = { dismiss() }, enabled = !busy) { Text("Закрыть") } },
+        confirmButton = {
+            if (creating) TextButton(
+                onClick = {
+                    if (busy || !creating || !wanted() || observed?.state == null ||
+                        store.revision.value != revision || localPlaylistTitle(title) == null) return@TextButton
+                    busy = true
+                    note = null
+                    scope.launch {
+                        val result = store.createFromRow(identity, title, source, row) { wanted() && creating }
+                        busy = false
+                        if (wanted() && creating) when (result) {
+                            is TelegramPlaylistWrite.Applied -> added()
+                            is TelegramPlaylistWrite.Refused -> note = result.hint()
+                        }
+                    }
+                },
+                enabled = !busy && observed?.state != null && localPlaylistTitle(title) != null,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("telegramPlaylistAddSave"),
+            ) { Text("Создать и добавить") }
+            else TextButton(onClick = { dismiss() }, enabled = !busy) { Text("Закрыть") }
+        },
+        dismissButton = {
+            if (creating) TextButton(onClick = { creating = false; title = ""; note = null }, enabled = !busy) { Text("Назад") }
+        },
     )
 }
