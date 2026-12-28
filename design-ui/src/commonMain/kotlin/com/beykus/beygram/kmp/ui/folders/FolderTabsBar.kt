@@ -163,6 +163,7 @@ fun FolderTabsBar(
                     .combinedClickable(
                         role = Role.Tab,
                         onClick = { onSelectFolder(tab.id) },
+                        onLongClickLabel = if (onLongPressFolder != null) "Управление папками" else null,
                         onLongClick = onLongPressFolder?.let { handler -> { handler(tab.id) } },
                     )
                     .semantics {
@@ -239,6 +240,7 @@ private fun CompactFolderTab(
             Modifier.heightIn(min = 48.dp)
                 .clip(shape).combinedClickable(
                     role = Role.Tab, onClick = { select(id) },
+                    onLongClickLabel = if (longPress != null) "Управление папками" else null,
                     onLongClick = longPress?.let { handler -> { handler(id) } },
                 )
                 .semantics {

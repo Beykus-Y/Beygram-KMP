@@ -31,6 +31,7 @@ internal class AndroidAccountsNativeFixture(
     private val drafts = ConcurrentHashMap<String,JSONObject>()
     private val muteSettings = ConcurrentHashMap<String,JSONObject>()
     @Volatile var muteFixture = false
+    private val renameFoldersByOwner = ConcurrentHashMap<Long,JSONObject>()
     @Volatile var currentClientId = 0
     @Volatile var globalHistoryFixture = false
     @Volatile var deferClose = false
@@ -63,6 +64,27 @@ internal class AndroidAccountsNativeFixture(
             "type" to td("authenticationCodeTypeTelegramMessage","length" to 5)))
         check(events.trySend(td("updateAuthorizationState","@client_id" to client,"authorization_state" to auth).toString()).isSuccess)
     }
+
+    fun emitRenameFixtureFolder(title: String) {
+        val client = currentClientId
+        val owner = owner(client)
+        check(owner > 0L)
+        val folder = td("chatFolder",
+            "name" to td("chatFolderName", "text" to td("formattedText","text" to title)),
+            "icon" to td("chatFolderIcon","name" to "Work"),
+            "color_id" to 4, "pinned_chat_ids" to JSONArray().put(42L),
+            "included_chat_ids" to JSONArray().put(44L),
+            "excluded_chat_ids" to JSONArray().put(45L), "include_groups" to true)
+        renameFoldersByOwner[owner] = folder
+        check(events.trySend(td("updateChatFolders","@client_id" to client,
+            "main_chat_list_position" to 0, "are_tags_enabled" to true,
+            "chat_folders" to JSONArray().put(renameFolderInfo(folder))).toString()).isSuccess)
+    }
+
+    private fun renameFolderInfo(folder: JSONObject) = td("chatFolderInfo","id" to 10,
+        "name" to folder.getJSONObject("name"), "icon" to folder.getJSONObject("icon"),
+        "color_id" to folder.getInt("color_id"), "is_shareable" to folder.optBoolean("is_shareable"),
+        "has_my_invite_links" to false)
 
     private fun ok() = td("ok")
     private fun missing() = td("error","code" to 404,"message" to "Offline fixture unavailable")
@@ -153,6 +175,20 @@ internal class AndroidAccountsNativeFixture(
                 if (user<=0L) answer(missing()) else {
                     namesByOwner[user]=json.getString("first_name") to json.optString("last_name")
                     answer(ok())
+                }
+            }
+            "getChatFolder" -> {
+                val folder = renameFoldersByOwner[owner(clientId)]
+                if (json.optInt("chat_folder_id") != 10 || folder == null) answer(missing())
+                else answer(JSONObject(folder.toString()))
+            }
+            "editChatFolder" -> {
+                val ownerId = owner(clientId)
+                if (json.optInt("chat_folder_id") != 10 || renameFoldersByOwner[ownerId] == null) answer(missing())
+                else {
+                    val folder = JSONObject(json.getJSONObject("folder").toString()).put("@type","chatFolder")
+                    renameFoldersByOwner[ownerId] = folder
+                    answer(renameFolderInfo(folder))
                 }
             }
             "getUserFullInfo" -> {

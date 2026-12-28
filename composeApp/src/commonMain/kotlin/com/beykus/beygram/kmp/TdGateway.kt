@@ -16,6 +16,9 @@ import com.beykus.beygram.kmp.folders.ChatFoldersSnapshot
 import com.beykus.beygram.kmp.folders.ChatListFilterTarget
 import com.beykus.beygram.kmp.folders.ChatListPinGateway
 import com.beykus.beygram.kmp.folders.ChatListUnreadGateway
+import com.beykus.beygram.kmp.folders.ChatFolderRenameGateway
+import com.beykus.beygram.kmp.folders.FolderRenameSession
+import com.beykus.beygram.kmp.folders.NativeFolderRenameSession
 import com.beykus.beygram.kmp.folders.FolderChatItem
 import com.beykus.beygram.kmp.folders.TdChatFoldersController
 import com.beykus.beygram.kmp.ghost.*
@@ -99,7 +102,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, ChatListUnreadGateway, ChatMuteGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, ChatListUnreadGateway, ChatMuteGateway, ChatFolderRenameGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -161,6 +164,10 @@ class TdGateway internal constructor(
     override val authEpoch: StateFlow<Long> = _authEpoch.asStateFlow()
     private var lastSelfUserId: Long? = null
     private val archiveIdentity = MutableStateFlow(false)
+    // Receipt-time barrier for full server folder changes (not unread/count updates).
+    private val folderRenameReceipt = MutableStateFlow(0L)
+    private val folderRenamePendingUpdate = MutableStateFlow<Any?>(null)
+    private val folderRenameLock = Mutex()
     private class HeldFolderProbe(val source: TdClient, val probe: Long, val epoch: Long, val owner: Long)
     private val heldFolderProbe = MutableStateFlow<HeldFolderProbe?>(null)
     // Only the latest complete folder snapshot for the exact held probe is kept.
@@ -1703,7 +1710,16 @@ class TdGateway internal constructor(
         val pinReceipt = PinReceipt(source, documentOwner.value, _authEpoch.value, identityProbeVersion.value, receivedGeneration)
         val pinScope = pinAffectedScope(update)
         var pinnedUpdate: PinUpdate? = null
+        var renameUpdateToken: Any? = null
         try {
+        if (update is UpdateChatFolders) identityLock.withLock {
+            if (folderAccess?.current() == true) {
+                val token = Any()
+                renameUpdateToken = token
+                folderRenamePendingUpdate.value = token
+                folderRenameReceipt.value += 1L
+            }
+        }
         val receivedTriggerMetadata = if (observeTrigger || muteUpdate || pinScope != null || update is UpdateMessageInteractionInfo || update is UpdateUser) identityLock.withLock {
             if (muteUpdate && muteOwner != null && muteOwnerCurrent(muteOwner, source))
                 ownedChatMutes.receive(muteOwner, update)
@@ -1918,6 +1934,11 @@ class TdGateway internal constructor(
             lifetime.launch { resetUnsupportedAuthorization(client) }
         }
         } finally {
+            renameUpdateToken?.let { token -> withContext(NonCancellable) {
+                identityLock.withLock {
+                    if (folderRenamePendingUpdate.value === token) folderRenamePendingUpdate.value = null
+                }
+            } }
             pinnedUpdate?.let { changed -> withContext(NonCancellable) {
                 identityLock.withLock {
                     pendingPinUpdates.value = pendingPinUpdates.value - changed.gate
@@ -3226,6 +3247,29 @@ class TdGateway internal constructor(
             override suspend fun retryPendingMoves() = foldersController.reconcileHeldMoves(access)
             override suspend fun setArchived(chatId: Long, archived: Boolean): Result<Unit> =
                 foldersController.moveArchiveChat(access, chatId, archived)
+        }
+    }
+
+    override val folderRenameIdentityVerified: StateFlow<Boolean> get() = archiveIdentity.asStateFlow()
+    override val folderRenameOwnerRevision: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+
+    override fun openFolderRenameSession(ownerRevision: Long, folderId: Int): FolderRenameSession? {
+        val client = td
+        if (folderId <= 0 || (documentOwner.value ?: 0L) <= 0L ||
+            client.authorizationState.value !is AuthorizationStateReady) return null
+        val access = captureFolderAccess(client, ownerRevision, confirmedOwnerRequired = true) ?: return null
+        fun member() = client === td && client.authorizationState.value is AuthorizationStateReady &&
+            foldersController.chatFolders.value.let { it.initialized && it.folders.any { folder -> folder.id == folderId } }
+        val openedRevision = folderRenameReceipt.value
+        if (!access.current() || !member() || folderRenameReceipt.value != openedRevision) return null
+        return NativeFolderRenameSession(folderId, access, ::member, folderRenameReceipt, openedRevision,
+            folderRenamePendingUpdate, folderRenameLock) { folder, revision, route ->
+            identityLock.withLock {
+                fun current() = access.current() && member() && route() &&
+                    folderRenamePendingUpdate.value == null && folderRenameReceipt.value == revision
+                if (!current()) false
+                else foldersController.applyVerifiedFolderName(folderId, folder.name.text.text, ::current)
+            }
         }
     }
 
