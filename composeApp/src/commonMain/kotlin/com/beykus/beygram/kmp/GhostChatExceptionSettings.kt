@@ -129,8 +129,9 @@ private fun ColumnScope.OwnedGhostExceptionsSettings(gateway: TdGateway, owner: 
     fun current() = mounted.value && gateway.ghostExceptionOwnerCurrent(owner)
     val known = remember(active, folders, archived) {
         (active.asSequence() + archived.asSequence() + folders.values.asSequence().flatten())
-            .filter { !it.isSecret }.distinctBy { it.id }.associateBy { it.id }
+            .distinctBy { it.id }.associateBy { it.id }
     }
+    val latestKnown by rememberUpdatedState(known)
     val entries = config.chatExceptionsFor(owner.userId)
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(GhostExceptionFilter.All) }
@@ -142,7 +143,9 @@ private fun ColumnScope.OwnedGhostExceptionsSettings(gateway: TdGateway, owner: 
         val term = query.trim()
         entries.entries.filter { (id, mode) ->
             val chat = known[id]
-            filter.matches(mode, chat) &&
+            // Never disclose a stored (possibly legacy) id unless the current
+            // verified owner's already-loaded native chat list contains it.
+            chat != null && filter.matches(mode, chat) &&
                 (term.isEmpty() || chat?.title?.contains(term, ignoreCase = true) == true || id.toString().contains(term))
         }.sortedWith(compareBy({ known[it.key]?.title.orEmpty() }, { it.key }))
     }
@@ -171,6 +174,8 @@ private fun ColumnScope.OwnedGhostExceptionsSettings(gateway: TdGateway, owner: 
         item {
             Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
                 Text("Найдено ${shown.size} из ${entries.size}", color = colors.muted)
+                if (entries.keys.any { it !in known })
+                    Text("Часть чатов ещё не загружена; их названия и ID не показаны. Можно сбросить все исключения.", color = colors.muted)
                 if (config.failClosed) Text(GHOST_FAIL_CLOSED_NOTE, color = MaterialTheme.colorScheme.error)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -180,7 +185,7 @@ private fun ColumnScope.OwnedGhostExceptionsSettings(gateway: TdGateway, owner: 
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .workspaceSurface(RoundedCornerShape(geometry.cardRadius), colors.panel, outline = geometry.classic)
                     .clickable(enabled = !busy && !config.failClosed, role = Role.Button) {
-                        if (current() && gateway.ghost.config.chatExceptionsFor(owner.userId)[id] == choice) editing = id
+                        if (current() && id in latestKnown && gateway.ghost.config.chatExceptionsFor(owner.userId)[id] == choice) editing = id
                     }
                     .testTag("ghostExceptionRow-$id").padding(12.dp),
             ) {
@@ -203,10 +208,12 @@ private fun ColumnScope.OwnedGhostExceptionsSettings(gateway: TdGateway, owner: 
     }
 
     val edit = editing
-    LaunchedEffect(edit, entries) { if (editing == edit && edit != null && edit !in entries) editing = null }
-    if (edit != null && edit in entries) key(edit) {
+    LaunchedEffect(edit, entries, known) {
+        if (editing == edit && edit != null && (edit !in entries || edit !in known)) editing = null
+    }
+    if (edit != null && edit in entries && edit in known) key(edit) {
         GhostExceptionEditor(gateway, owner, edit, known[edit]?.title.orEmpty(),
-            routeCurrent = { current() && editing == edit }, closeOnApplied = true,
+            routeCurrent = { current() && editing == edit && edit in latestKnown }, closeOnApplied = true,
             onClose = { editing = null })
     }
     resetting?.let { expected ->
@@ -280,7 +287,7 @@ private fun GhostExceptionEditor(
                     Text(title, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 GhostChatException.entries.forEach { option ->
                     val enabled = !busy && !config.failClosed &&
-                        (available == true || (option == GhostChatException.Inherit && choice != GhostChatException.Inherit))
+                        (option != GhostChatException.Allow || available == true)
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .selectable(selected = choice == option, enabled = enabled, role = Role.RadioButton) {
@@ -311,8 +318,8 @@ private fun GhostExceptionEditor(
                     }
                 }
                 Text("Статус «в сети» общий для всех чатов и здесь не меняется.", style = MaterialTheme.typography.bodySmall)
-                if (available == null) Text("Проверяем доступ к чату…")
-                if (available == false) Text("Исключения недоступны для этого чата. Сохранённое исключение можно сбросить.")
+                if (available == null) Text("Проверяем возможность разрешить сигналы…")
+                if (available == false) Text("Разрешение сигналов недоступно для этого чата. Скрытие и возврат к общим настройкам доступны.")
                 if (config.failClosed) Text(GHOST_FAIL_CLOSED_NOTE, color = MaterialTheme.colorScheme.error)
                 error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error) }
             }

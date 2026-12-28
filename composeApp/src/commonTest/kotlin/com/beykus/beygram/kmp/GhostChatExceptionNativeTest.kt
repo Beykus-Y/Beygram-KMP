@@ -158,4 +158,90 @@ class GhostChatExceptionNativeTest {
             }
         } }
     }
+
+    @Test fun restrictedChatsCanAlwaysChooseBlockUnderNormalWithoutMetadataOrSignals() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(20_000) {
+            val native = EngineTdFixture(autoReadyOnStart = true).apply {
+                chatProtected += 44L
+                chatSecret += 45L
+                chatAutoDelete[47L] = 60
+            }
+            val gateway = TdGateway("fixture-ghost-block-denied", native, GhostModeController())
+            try {
+                gateway.start()
+                val owner = assertNotNull(gateway.notificationOwner.first { it != null })
+                for (id in listOf(44L, 45L, 47L)) {
+                    assertFalse(gateway.inspectGhostExceptionChat(owner, id) { true })
+                    val before = native.requestsOf("getChat").size
+                    assertEquals(GhostExceptionChange.Applied, gateway.setGhostChatException(
+                        owner, id, GhostChatException.Inherit, GhostChatException.Block,
+                    ) { true })
+                    assertEquals(before, native.requestsOf("getChat").size)
+                    assertEquals(GhostRequestResult.Suppressed, gateway.markRead(id, listOf(7L), true))
+                    assertEquals(GhostRequestResult.Suppressed, gateway.sendTyping(id, true))
+                    assertEquals(GhostRequestResult.Suppressed, gateway.openContent(id, 7L))
+                    assertEquals(GhostExceptionChange.Unavailable, gateway.setGhostChatException(
+                        owner, id, GhostChatException.Block, GhostChatException.Allow,
+                    ) { true })
+                }
+                assertEquals(GhostModeConfig.Normal, gateway.ghost.config.copy(chats = emptyMap(), chatExceptionOwner = null))
+                for (rpc in listOf("viewMessages", "sendChatAction", "openMessageContent", "openChat", "getChatHistory"))
+                    assertTrue(native.requestsOf(rpc).isEmpty(), "Unexpected $rpc")
+            } finally { withContext(NonCancellable) {
+                try { withTimeout(5_000) { gateway.shutdown() } } finally { native.finish() }
+            } }
+        } }
+    }
+
+    @Test fun legacyBlockRemainsRestrictiveAndCanBeRemovedOrResetWithoutPromotingAllow() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(20_000) {
+            val legacy = GhostModeConfig.Maximum.copy(chats = mapOf(
+                42L to GhostChatException.Block, 43L to GhostChatException.Block, 44L to GhostChatException.Allow,
+            ))
+            val restored = GhostModeController(GhostModeConfigCodec.decode(GhostModeConfigCodec.encode(legacy)))
+            val native = EngineTdFixture(autoReadyOnStart = true)
+            val gateway = TdGateway("fixture-ghost-legacy-reset", native, restored)
+            try {
+                gateway.start()
+                val owner = assertNotNull(gateway.notificationOwner.first { it != null })
+                assertEquals(GhostRequestResult.Suppressed, gateway.markRead(42L, listOf(7L), true))
+                assertEquals(GhostRequestResult.Suppressed, gateway.markRead(44L, listOf(7L), true))
+                native.deferNextGetMe = true
+                native.selfUserId = 100L
+                native.emitAuth("authorizationStateReady")
+                gateway.notificationOwner.first { it == null }
+                assertEquals(GhostExceptionChange.Unavailable, gateway.setGhostChatException(
+                    owner, 42L, GhostChatException.Block, GhostChatException.Inherit,
+                ) { true })
+                assertEquals(legacy, restored.config)
+                while (native.deferredGetMe == null) kotlinx.coroutines.delay(10)
+                native.answerDeferredGetMe()
+                val replacement = assertNotNull(gateway.notificationOwner.first { it?.userId == 100L })
+                val before = native.requestsOf("getChat").size
+                assertEquals(GhostExceptionChange.Unavailable, gateway.resetGhostChatExceptions(owner,
+                    legacy.chatExceptionsFor(owner.userId)) { true })
+                assertEquals(GhostExceptionChange.Applied, gateway.setGhostChatException(
+                    replacement, 42L, GhostChatException.Block, GhostChatException.Inherit,
+                ) { true })
+                assertEquals(mapOf(43L to GhostChatException.Block), restored.config.chats)
+                assertEquals(100L, restored.config.chatExceptionOwner)
+                assertEquals(before, native.requestsOf("getChat").size)
+                assertEquals(GhostRequestResult.Suppressed, gateway.markRead(44L, listOf(7L), true))
+
+                // Reloaded legacy document with no explicit binding: confirmed reset
+                // removes all conservative blocks, but cannot clear fail-closed.
+                restored.update { legacy.copy(failClosed = true) }
+                assertEquals(GhostExceptionChange.Unavailable, gateway.resetGhostChatExceptions(replacement,
+                    legacy.chatExceptionsFor(replacement.userId)) { true })
+                assertTrue(restored.config.failClosed)
+                restored.update { legacy }
+                assertEquals(GhostExceptionChange.Applied, gateway.resetGhostChatExceptions(replacement,
+                    legacy.chatExceptionsFor(replacement.userId)) { true })
+                assertEquals(GhostModeConfig.Maximum, restored.config)
+                assertTrue(native.requestsOf("viewMessages").isEmpty())
+            } finally { withContext(NonCancellable) {
+                try { withTimeout(5_000) { gateway.shutdown() } } finally { native.finish() }
+            } }
+        } }
+    }
 }

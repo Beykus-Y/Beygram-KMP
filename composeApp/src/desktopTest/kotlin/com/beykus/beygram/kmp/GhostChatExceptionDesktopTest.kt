@@ -27,8 +27,12 @@ class GhostChatExceptionDesktopTest {
             chatIds += 42L
             chatTitles[42L] = "Ghost fixture"
         }
-        val gateway = TdGateway(temp.resolve("db").absolutePath, native)
         val store = temp.resolve("ghost-mode.conf")
+        // Actual old file without an owner: restore Block, never promote Allow.
+        store.writeText(GhostModeConfigCodec.encode(GhostModeConfig.Normal.copy(chats = mapOf(
+            42L to GhostChatException.Block, 987654L to GhostChatException.Block, 123456L to GhostChatException.Allow,
+        ))))
+        val gateway = TdGateway(temp.resolve("db").absolutePath, native)
         val mounted = mutableStateOf(true)
         val appearance = object : AppearanceStore {
             override fun read(): String = "1:Dark:Material"
@@ -50,6 +54,12 @@ class GhostChatExceptionDesktopTest {
             waitUntil(timeoutMillis = 8_000) {
                 onAllNodes(hasTestTag("ghostException-Block") and isEnabled()).fetchSemanticsNodes().size == 1
             }
+            onNodeWithTag("ghostException-Block").assertIsSelected()
+            onNodeWithTag("ghostException-Inherit").performScrollTo().assertIsEnabled().performClick()
+            waitUntil(timeoutMillis = 8_000) {
+                val saved = runCatching { GhostModeConfigCodec.decode(store.readText()) }.getOrNull()
+                saved != null && saved.chatExceptionOwner == 99L && saved.chats == mapOf(987654L to GhostChatException.Block)
+            }
             onNodeWithTag("ghostException-Inherit").assertIsSelected()
             onNodeWithTag("ghostException-Block").performScrollTo().assertIsDisplayed().performClick()
             waitUntil(timeoutMillis = 8_000) {
@@ -66,6 +76,8 @@ class GhostChatExceptionDesktopTest {
             onNodeWithTag("settingsGhostExceptions").performScrollTo().assertIsDisplayed().performClick()
             waitUntil(timeoutMillis = 8_000) { exists("settingsGhostExceptionsPage") }
             onNodeWithTag("ghostExceptionRow-42").assertIsDisplayed()
+            onNodeWithTag("ghostExceptionRow-987654").assertDoesNotExist()
+            onNodeWithTag("ghostExceptionRow-123456").assertDoesNotExist()
             onNodeWithTag("ghostExceptionsFilter-Allowed").performClick()
             onNodeWithTag("ghostExceptionRow-42").assertDoesNotExist()
             onNodeWithTag("ghostExceptionsFilter-Blocked").performClick()

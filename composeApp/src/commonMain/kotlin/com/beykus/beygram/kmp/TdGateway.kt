@@ -2947,7 +2947,9 @@ class TdGateway internal constructor(
     internal suspend fun setGhostChatException(owner: NotificationOwner, chatId: Long, expected: GhostChatException,
         choice: GhostChatException, routeCurrent: () -> Boolean): GhostExceptionChange {
         if (chatId == 0L) return GhostExceptionChange.Unavailable
-        val proof = if (choice != GhostChatException.Inherit)
+        // Blocking an effect cannot grant media/history/typing access. A secret,
+        // protected or auto-delete chat must still be able to opt into silence.
+        val proof = if (choice == GhostChatException.Allow)
             readGhostExceptionChat(owner, chatId, routeCurrent) ?: return GhostExceptionChange.Unavailable
         else null
         return identityLock.withLock {
@@ -2961,13 +2963,11 @@ class TdGateway internal constructor(
             if ((entries[chatId] ?: GhostChatException.Inherit) != expected)
                 return@withLock GhostExceptionChange.Changed
             if (choice == expected) return@withLock GhostExceptionChange.Applied
-            // First explicit binding can preserve conservative legacy blocks,
-            // but must never promote an ownerless Allow to a verified permission.
-            val safeEntries = if (before.chatExceptionOwner == null)
-                before.chats.filterValues { it == GhostChatException.Block } else entries
-            if (choice != GhostChatException.Inherit && chatId !in safeEntries && safeEntries.size >= GHOST_CHAT_EXCEPTION_LIMIT)
+            // chatExceptionsFor admits only conservative legacy blocks, so
+            // explicit Inherit removes them and no legacy Allow gets promoted.
+            if (choice != GhostChatException.Inherit && chatId !in entries && entries.size >= GHOST_CHAT_EXCEPTION_LIMIT)
                 return@withLock GhostExceptionChange.Limit
-            val next = if (choice == GhostChatException.Inherit) safeEntries - chatId else safeEntries + (chatId to choice)
+            val next = if (choice == GhostChatException.Inherit) entries - chatId else entries + (chatId to choice)
             val actual = ghostController.update {
                 if (it.failClosed || it.chats != before.chats || it.chatExceptionOwner != before.chatExceptionOwner) it
                 else it.copy(chats = next, chatExceptionOwner = owner.userId.takeIf { next.isNotEmpty() })
@@ -2989,7 +2989,7 @@ class TdGateway internal constructor(
         if (before.chatExceptionsFor(owner.userId) != expected) return@withLock GhostExceptionChange.Changed
         if (expected.isEmpty()) return@withLock GhostExceptionChange.Applied
         val actual = ghostController.update {
-            if (it.failClosed || it.chatExceptionsFor(owner.userId) != expected) it
+            if (it.failClosed || it.chats != before.chats || it.chatExceptionOwner != before.chatExceptionOwner) it
             else it.copy(chats = emptyMap(), chatExceptionOwner = null)
         }
         if (actual.failClosed || actual.chatExceptionsFor(owner.userId).isNotEmpty())

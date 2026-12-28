@@ -93,9 +93,14 @@ data class GhostModeConfig(
         if (chats.values.any { it == GhostChatException.Inherit }) copy(chats = chats.filterValues { it != GhostChatException.Inherit })
         else this
 
-    /** Unbound legacy records never become live account permissions. */
-    fun chatExceptionsFor(owner: Long): Map<Long, GhostChatException> =
-        if (owner > 0L && owner == chatExceptionOwner) chats else emptyMap()
+    /** Call only with a positively confirmed account. Legacy Block is a
+     * conservative restriction, never implicit permission or a chat identity grant. */
+    fun chatExceptionsFor(owner: Long): Map<Long, GhostChatException> = when {
+        owner <= 0L -> emptyMap()
+        chatExceptionOwner == owner -> chats
+        chatExceptionOwner == null -> chats.filterValues { it == GhostChatException.Block }
+        else -> emptyMap()
+    }
 
     private fun matchesSignalSwitches(other: GhostModeConfig): Boolean =
         hideReadReceipts == other.hideReadReceipts && hideTyping == other.hideTyping && hideOnline == other.hideOnline &&
