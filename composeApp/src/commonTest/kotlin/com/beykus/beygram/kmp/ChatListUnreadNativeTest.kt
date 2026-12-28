@@ -128,7 +128,7 @@ class ChatListUnreadNativeTest {
     @Test fun markerReadbackIsIndependentOfUnrelatedRowsAndPositiveNativeUpdateSurvivesReadFailure() = runTest {
         withContext(Dispatchers.Default) { withTimeout(30_000) {
             val native = EngineTdFixture().apply {
-                chatIds += listOf(42L, 44L, 46L, 47L)
+                chatIds += listOf(42L, 44L, 46L, 47L, 48L)
                 autoMarkUnreadOnRequest = true
                 emitMarkUnreadUpdate = false
                 deferMarkUnreadReadback = true
@@ -182,6 +182,11 @@ class ChatListUnreadNativeTest {
                 native.awaitDeferredGetChat(44L)
                 native.setFixtureMarkedUnread(44L, true)
                 awaitRow { row(44L).isMarkedAsUnread }
+                // A newer authoritative full refresh agreeing with the Update
+                // must retain its positive proof, not promote a pre-dispatch one.
+                native.chatTitles[44L] = "Full refresh agrees with positive Update"
+                native.emitChatPhoto(44L)
+                awaitRow { row(44L).title == "Full refresh agrees with positive Update" }
                 native.answerDeferredGetChat(44L, buildJsonObject {
                     put("@type", "error")
                     put("code", 500)
@@ -223,6 +228,28 @@ class ChatListUnreadNativeTest {
                 assertFalse(row(47L).isMarkedAsUnread)
                 assertFalse(row(46L).isMarkedAsUnread)
                 assertEquals(4, writes().size)
+
+                // No explicit marker Update: an accepted full GetChat received
+                // later (triggered by UpdateChatPhoto) observes false, equal
+                // to the cached marker. It still fences the older positive readback.
+                val outdatedReadback = async { mark(48L) }
+                native.awaitDeferredGetChat(48L)
+                val olderPositive = native.chatJson(48L)
+                assertTrue(olderPositive.getValue("is_marked_as_unread").jsonPrimitive.boolean)
+                assertFalse(row(48L).isMarkedAsUnread)
+                native.setFixtureMarkedUnread(48L, false, emitMarker = false)
+                native.chatTitles[48L] = "Authoritative full refresh sees false"
+                native.emitChatPhoto(48L)
+                // No UpdateChatTitle was emitted: the title proves actual
+                // acceptance of a different native full snapshot before the
+                // original held response is delivered.
+                awaitRow { row(48L).title == "Authoritative full refresh sees false" }
+                assertFalse(row(48L).isMarkedAsUnread)
+                native.answerDeferredGetChat(48L, olderPositive)
+                assertTrue(outdatedReadback.await().isFailure)
+                assertFalse(row(48L).isMarkedAsUnread)
+                assertEquals("Authoritative full refresh sees false", row(48L).title)
+                assertEquals(5, writes().size)
                 assertTrue(gateway.chatListUnreadPending.value.isEmpty())
                 assertEquals(emptyList(), native.requestsOf("viewMessages"))
                 assertEquals(emptyList(), native.requestsOf("openChat"))
