@@ -97,7 +97,7 @@ enum class DesktopGlyph {
     Back, Menu, Settings, Music, Appearance, Search, Phone, Info, Paperclip, Mic, Send,
     Play, Pause, Previous, Next, Close, Expand, Copy, Check, CheckDouble, Pin,
     Image, File, Link, Users, Chat, Channel, Saved, Folder, Archive, Bell, BellOff,
-    Shuffle, Repeat, RepeatOne, Heart, Volume, VolumeOff,
+    Shuffle, Repeat, RepeatOne, Heart, Volume, VolumeOff, Code,
 }
 
 @Composable
@@ -149,6 +149,10 @@ fun DesktopGlyphIcon(
                 line(5.35f, 18.65f, 6.85f, 17.15f); line(17.15f, 6.85f, 18.65f, 5.35f)
             }
             DesktopGlyph.Search -> { circle(10.5f, 10.5f, 6.2f); line(15.2f, 15.2f, 20.5f, 20.5f) }
+            DesktopGlyph.Code -> {
+                line(8f, 6f, 2.5f, 12f); line(2.5f, 12f, 8f, 18f)
+                line(16f, 6f, 21.5f, 12f); line(21.5f, 12f, 16f, 18f)
+            }
             DesktopGlyph.Phone -> path {
                 moveTo(7.3f * unit, 4.2f * unit); lineTo(10f * unit, 8.4f * unit); lineTo(8.3f * unit, 10.4f * unit)
                 quadraticBezierTo(10.2f * unit, 13.8f * unit, 13.6f * unit, 15.7f * unit)

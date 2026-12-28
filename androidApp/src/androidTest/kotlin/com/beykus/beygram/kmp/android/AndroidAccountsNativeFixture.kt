@@ -34,6 +34,7 @@ internal class AndroidAccountsNativeFixture(
     private val renameFoldersByOwner = ConcurrentHashMap<Long,JSONObject>()
     @Volatile var currentClientId = 0
     @Volatile var globalHistoryFixture = false
+    @Volatile var botCommandFixture = false
     @Volatile var deferClose = false
     @Volatile var pendingClose: Pending? = null
     @Volatile var deferDraft = false
@@ -193,9 +194,16 @@ internal class AndroidAccountsNativeFixture(
             }
             "getUserFullInfo" -> {
                 val user=owner(clientId)
-                if (ownBioFixture && user>0L && json.optLong("user_id")==user) answer(td("userFullInfo",
+                val requested=json.optLong("user_id")
+                if (ownBioFixture && user>0L && requested==user) answer(td("userFullInfo",
                     "bio" to td("formattedText","text" to (biosByOwner[user] ?: "Android bio fixture")),
                     "gift_settings" to td("giftSettings","accepted_gift_types" to td("acceptedGiftTypes"))))
+                else if (botCommandFixture && requested == 42L && requested != user) answer(td("userFullInfo",
+                    "gift_settings" to td("giftSettings", "accepted_gift_types" to td("acceptedGiftTypes")),
+                    "bot_info" to td("botInfo", "commands" to JSONArray()
+                        .put(td("botCommand","command" to "help","description" to "Find assistance","is_ephemeral" to false))
+                        .put(td("botCommand","command" to "start","description" to "Start bot","is_ephemeral" to false))
+                        .put(td("botCommand","command" to "temp","description" to "Ephemeral","is_ephemeral" to true)))))
                 else answer(missing())
             }
             "setBio" -> {
@@ -209,7 +217,10 @@ internal class AndroidAccountsNativeFixture(
                     } else answer(td("error","code" to 400,"message" to "Fixture bio must be a string"))
                 } else answer(missing())
             }
-            "getUser", "getSecretChat" -> answer(missing())
+            "getUser" -> if (botCommandFixture && json.optLong("user_id") == 42L) answer(td("user",
+                "id" to 42L, "first_name" to "Offline bot", "have_access" to true,
+                "status" to td("userStatusEmpty"), "type" to td("userTypeBot"))) else answer(missing())
+            "getSecretChat" -> answer(missing())
             "loadChats" -> {
                 // GetChats exposes exactly one finite Main row per client.
                 // TDLib signals an exhausted list with 404, not endless OK
