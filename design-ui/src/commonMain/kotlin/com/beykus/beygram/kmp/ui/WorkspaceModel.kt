@@ -31,6 +31,10 @@ enum class UiMessageStatus { Sent, Pending, Failed }
 @Immutable
 data class UiMessageDay(val key: String, val label: String)
 
+/** Inert server-provided card text. No address, URI handler or media capability. */
+@Immutable
+data class UiTimelineLinkPreview(val site: String, val title: String, val description: String)
+
 data class UiMessage(
     val id: Long,
     val text: String,
@@ -47,6 +51,7 @@ data class UiMessage(
     val replyTargetId: Long? = null,
     val textStyles: List<TimelineTextSpan> = emptyList(),
     val hasConcealedText: Boolean = false,
+    val linkPreview: UiTimelineLinkPreview? = null,
 )
 
 data class UiTrack(

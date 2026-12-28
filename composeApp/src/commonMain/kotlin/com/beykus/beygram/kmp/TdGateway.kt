@@ -908,6 +908,66 @@ class TdGateway internal constructor(
     override val contactOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
+
+    private val timelineLinkGatewayToken = Any()
+
+    /** Actual native receipt changes only; a mounted card never polls or hydrates. */
+    internal val timelineLinkPreviewChanges: Flow<Long> by lazy {
+        merge(
+            pinAuthority.map { Unit }, pendingPinUpdates.map { Unit },
+            sharedChatDenialInProgress.map { Unit }, documentOwner.map { Unit },
+            identityProbeVersion.map { Unit }, mediaRevision.map { Unit },
+            allowedChats.map { Unit }, revokedMediaChats.map { Unit },
+        ).scan(0L) { revision, _ -> revision + 1L }
+    }
+
+    private fun captureTimelineLinkScope(chat: Long, receipt: PinReceipt): TimelineLinkPreviewScope? {
+        val owner = receipt.owner ?: return null
+        val stamp = globalPrivacyFacts(receipt, chat)?.linkPreviewChatStamp(chat) ?: return null
+        if (!callPrivacyCurrent(receipt)) return null
+        return TimelineLinkPreviewScope(timelineLinkGatewayToken, chat, owner, receipt.epoch, receipt.probe, receipt.generation, stamp)
+    }
+
+    /** Negative facts are scoped to the exact original native request receipt.
+     * No additional RPC, and no positive or other presentation capability. */
+    private suspend fun recordTimelineLinkDenials(receipt: PinReceipt?, chat: Long, messages: List<Message>) {
+        if (receipt == null || chat == 0L) return
+        val denied = messages.asSequence()
+            .filter { it.chatId == chat && it.id > 0L && it.hasTimelineLinkPrivacyDenial() }
+            .map { it.id }.toSet()
+        if (denied.isEmpty()) return
+        identityLock.withLock {
+            if (!callPrivacyCurrent(receipt)) return@withLock
+            val authority = pinAuthority.value?.takeIf {
+                it.source === receipt.source && it.owner == receipt.owner && it.epoch == receipt.epoch
+            } ?: return@withLock
+            val facts = authority.facts.denyLinkPreviewRows(chat, denied)
+            if (facts != authority.facts) pinAuthority.value = authority.copy(facts = facts)
+        }
+    }
+
+    private fun timelineLinkAllowed(scope: TimelineLinkPreviewScope, message: Long, revision: Long): Boolean {
+        val receipt = callPrivacyReceipt()
+        if (scope.gatewayToken !== timelineLinkGatewayToken || scope.owner != receipt.owner ||
+            scope.epoch != receipt.epoch || scope.probe != receipt.probe || scope.generation != receipt.generation) return false
+        val chat = scope.chat
+        val facts = globalPrivacyFacts(receipt, chat) ?: return false
+        return facts.linkPreviewChatStamp(chat) === scope.chatPrivacyStamp &&
+            facts.allowsLinkPreviewKey(chat, message) && allowedChats.value[chat] == true &&
+            !isDeletedMessage(chat, message) && effectiveRevision(chat, message) == revision &&
+            globalPrivacyFacts(receipt, chat) === facts
+    }
+
+    internal fun visibleTimelineLinkPreview(chat: Long, row: TextRow): com.beykus.beygram.kmp.ui.UiTimelineLinkPreview? {
+        val card = row.linkPreview ?: return null
+        if (card.scope.chat != chat || card.message != row.id || row.deleted ||
+            row.hasConcealedText || row.status != TextStatus.Sent ||
+            _previewConcealment.value.masks(chat, row.id, row.previewVersion)) return null
+        return card.display.takeIf {
+            timelineLinkAllowed(card.scope, row.id, card.revision) &&
+                !_previewConcealment.value.masks(chat, row.id, row.previewVersion)
+        }
+    }
     private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
     private fun currentMediaAccount(generation: Long): Boolean =
         identityVerified.value && !mediaResetting.value && mediaAccountRevision.value == generation
@@ -2607,6 +2667,9 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
+        val linkReceipt = if (historical == null) callPrivacyReceipt(generation = generation)
+            .takeIf(::callPrivacyCurrent) else null
+        val initialLinkScope = linkReceipt?.let { captureTimelineLinkScope(chat, it) }
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
@@ -2618,13 +2681,19 @@ class TdGateway internal constructor(
             val remaining = targetLimit - messages.size
             val batchLimit = if (cursor == 0L) remaining else remaining + 1
             val request = GetChatHistory(chatId = chat, fromMessageId = cursor, limit = batchLimit)
-            val raw = if (historical == null) td.send(request).messages else (historical.dispatch(request) as Messages).messages
+            val requestSource = td
+            val raw = if (historical == null) requestSource.send(request).messages else (historical.dispatch(request) as Messages).messages
             if (!current()) return HistoryPage(emptyList())
             if (raw.isEmpty()) break
             val nonNull = raw.filterNotNull()
             val fresh = nonNull.filter { msg ->
                 (historical == null || (msg.chatId == chat && msg.id > 0L)) && (cursor == 0L || msg.id < cursor) && seenIds.add(msg.id)
             }
+            // A duplicate exact row can contain a newer negative fact than
+            // the first copy. Never admit a foreign chat or unrelated cursor.
+            recordTimelineLinkDenials(linkReceipt?.takeIf { it.source === requestSource }, chat,
+                nonNull.filter { cursor == 0L || it.id <= cursor })
+            if (!current()) return HistoryPage(emptyList())
             totalRawCount += rawContribution(raw, cursor)
             if (fresh.isEmpty()) break
             messages += fresh
@@ -2637,8 +2706,10 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val globalReadOnly = historical?.globalReadOnly == true
+        val linkScope = initialLinkScope?.takeIf { nativeChat?.let { it.id == chat && it.canEnterGhostArchive() } == true }
         val currentRows = messages.filter { !globalReadOnly || (it.canEnterGlobalSearchContext() && historical?.globalRowAllowed?.invoke(it) == true) }
-            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt, includeMedia = !globalReadOnly) }.asReversed()
+            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt,
+                includeMedia = !globalReadOnly, linkScope = linkScope) }.asReversed()
         if (globalReadOnly) {
             // Search navigation has no authority to remember Ghost snapshots
             // or lease media. Keep the native cursor even for filtered rows.
@@ -2697,6 +2768,9 @@ class TdGateway internal constructor(
                 textStyles = current?.takeIf { !row.deleted && it.body == row.body }?.textStyles.orEmpty(),
                 hasConcealedText = current?.hasConcealedText == true && !row.deleted,
                 previewVersion = previewRequestedAt,
+                linkPreview = current?.takeIf { !row.deleted && it.body == row.body }?.linkPreview?.takeIf {
+                    timelineLinkAllowed(it.scope, row.id, it.revision)
+                },
             ).maskedByPreview(chat, _previewConcealment.value)
         }
         return if (current()) HistoryPage(rows, messages.map { it.id }, totalRawCount)
@@ -2712,25 +2786,32 @@ class TdGateway internal constructor(
         if (!current()) return null
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
+        val linkReceipt = if (historical == null) callPrivacyReceipt(generation = generation)
+            .takeIf(::callPrivacyCurrent) else null
+        val initialLinkScope = linkReceipt?.let { captureTimelineLinkScope(chat, it) }
         val globalReadOnly = historical?.globalReadOnly == true
         val archiveAt = if (globalReadOnly) archiveLock.withLock { archiveRevision } else -1L
         val request = GetMessage(chatId = chat,messageId = id)
-        val message = try { if (historical == null) td.send(request) else historical.dispatch(request) as Message }
+        val requestSource = td
+        val message = try { if (historical == null) requestSource.send(request) else historical.dispatch(request) as Message }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { return null }
-        if (!current() || message.id != id || message.chatId != chat || isDeletedMessage(chat, id)) return null
+        if (!current() || message.id != id || message.chatId != chat) return null
+        recordTimelineLinkDenials(linkReceipt?.takeIf { it.source === requestSource }, chat, listOf(message))
+        if (!current() || isDeletedMessage(chat, id)) return null
         if (globalReadOnly && (!message.canEnterGlobalSearchContext() || historical?.globalRowAllowed?.invoke(message) != true)) return null
         val nativeChat = if (historical == null) loadMediaChat(chat, generation) else historicalMediaChat(chat, historical)
         if (!current()) return null
         if (globalReadOnly && !archiveLock.withLock {
                 archiveRevision == archiveAt && chat !in archiveProtectedChats && chat !in archiveAutoDeleteChats && chat !in revokedMediaChats.value
             }) return null
+        val linkScope = initialLinkScope?.takeIf { nativeChat?.let { it.id == chat && it.canEnterGhostArchive() } == true }
         return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe, previewRequestedAt,
-            includeMedia = !globalReadOnly)
+            includeMedia = !globalReadOnly, linkScope = linkScope)
     }
 
     private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?, previewRequestedAt: Long,
-        includeMedia: Boolean = true): TextRow? {
+        includeMedia: Boolean = true, linkScope: TimelineLinkPreviewScope? = null): TextRow? {
         if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
@@ -2751,9 +2832,13 @@ class TdGateway internal constructor(
         if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
             messageRevisionOf(chat, message.id) != contentRevision) return null
         val presentation = message.content.nativeMessageText()
+        val linkPreview = if (linkScope != null && linkScope.chat == chat && includeMedia && !presentation.concealed &&
+            revision <= requestedAt && timelineLinkAllowed(linkScope, message.id, revision)) {
+            message.timelineLinkMetadata()?.let { TimelineLinkPreview(linkScope, message.id, revision, it) }
+        } else null
         return TextRow(message.id, presentation.text, message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
             replyTargetId = message.localReplyTarget().takeIf { includeMedia }, textStyles = presentation.styles,
-            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt)
+            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt, linkPreview = linkPreview)
             .maskedByPreview(chat, _previewConcealment.value)
     }
     override suspend fun send(chat: Long, text: String) {

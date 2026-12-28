@@ -3,6 +3,7 @@ package com.beykus.beygram.kmp
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -221,6 +222,7 @@ internal fun projectWorkspaceMessages(
     reactions: Map<Long, List<UiReaction>>,
     timeLabel: (Long) -> String,
     dayContext: WorkspaceDayContext,
+    linkPreviews: Map<Long, UiTimelineLinkPreview> = emptyMap(),
 ): List<UiMessage> = rows.map { row ->
     UiMessage(
         id = row.id,
@@ -244,5 +246,27 @@ internal fun projectWorkspaceMessages(
         replyTargetId = row.replyTargetId?.takeUnless { row.deleted },
         textStyles = row.textStyles,
         hasConcealedText = row.hasConcealedText,
+        linkPreview = linkPreviews[row.id].takeUnless { row.deleted || row.hasConcealedText || row.status != TextStatus.Sent },
     )
+}
+
+/** Re-evaluate the exact native scope on receipt changes, even when the
+ * supplied timeline is a cached page and did not publish new rows. */
+@Composable
+internal fun workspaceTimelineMessages(
+    rows: List<TextRow>,
+    readThrough: Long?,
+    reactions: Map<Long, List<UiReaction>>,
+    timeLabel: (Long) -> String,
+    gateway: TdGateway?,
+    chatId: Long?,
+): List<UiMessage> {
+    val liveCards: Map<Long, UiTimelineLinkPreview> = if (gateway != null && chatId != null &&
+        rows.any { it.linkPreview != null }) {
+        // A state read schedules recomposition; the predicate itself always
+        // samples the current receipt, never a remembered authorization result.
+        gateway.timelineLinkPreviewChanges.collectAsState(initial = 0L).value
+        rows.mapNotNull { row -> gateway.visibleTimelineLinkPreview(chatId, row)?.let { row.id to it } }.toMap()
+    } else emptyMap()
+    return projectWorkspaceMessages(rows, readThrough, reactions, timeLabel, WorkspaceDayContext.current(), liveCards)
 }
