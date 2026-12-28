@@ -12,7 +12,7 @@ Reference only, original BeyGram Android 0.0.9.0, commit
   effective mute inherits Private/Group/Channel; a scope change affects
   inheriting chats, not chats with explicit settings.
 - [ChatsScreen.kt 1955, 2019–2054](https://github.com/Beykus-Y/BeyGram/blob/776251b25e893456757954c0369eefd44b9913b8/app/src/main/java/com/beykus/beygram/ui/screens/chats/ChatsScreen.kt#L2019-L2054):
-  16dp muted icon, muted-color unread badge, accessibility «Без уведомлений».
+  16dp muted icon first in the preview row with 6dp trailing space, muted-color unread badge, unread timestamp stays accent, accessibility «Без уведомлений».
 - [BeyGramApp.kt 2946–2975](https://github.com/Beykus-Y/BeyGram/blob/776251b25e893456757954c0369eefd44b9913b8/app/src/main/java/com/beykus/beygram/BeyGramApp.kt#L2946-L2975),
   [4462–4472](https://github.com/Beykus-Y/BeyGram/blob/776251b25e893456757954c0369eefd44b9913b8/app/src/main/java/com/beykus/beygram/BeyGramApp.kt#L4462-L4472):
   verified exact ordinary profile (not self, secret, protected, blocked,
@@ -28,8 +28,13 @@ reuses the existing notification scope mapping and effective-mute rule, without
 changing automatic alert/reply/read policy. Its facts come only from exact
 positive GetMe owner/client/epoch/probe, existing folder GetChat receipts and
 native notification setting updates. If initial list rows were received before
-positive identity, a bounded, once-per-probe read obtains missing metadata.
-Three authoritative scope reads follow positive verification; the existing
+positive identity, a bounded in-flight read obtains missing metadata. Each
+verified list/profile re-entry or native hydration may recover an incomplete
+prior read; a canceled view releases only its exact owner/token reservation.
+Concurrent missing reads join one RPC. A failed/timeout receipt does not spin
+or consume the row permanently. Three authoritative scope reads follow positive
+verification, with the same deduped explicit re-entry recovery for unknown
+inherited scope. The existing
 background notifications controller's pre-verification state is not authority
 for this UI. Unknown inherited scope or chat settings are not treated as false.
 
@@ -55,9 +60,10 @@ mutation, no SetScopeNotificationSettings, no read/view/send/open-content RPC.
 Common EngineTdFixture tests exercise actual typed TDLib JSON dispatch:
 inherited Private/Group/Channel, explicit override, preservation of sound/
 preview/story/mention/pinned settings, no-update readback, ack-only failure,
-failure+native confirmation, stale route, owner hold, and newer chat/scope
-receipts. Desktop compact/wide App tests use the actual menu and profile and
-export PNGs; Android instrumentation uses the actual App over an offline
+failure+native confirmation, stale route, owner hold, canceled missing row
+read and cached-list re-entry, failed inherited scope recovery, concurrent
+missing-read deduplication, and newer chat/scope receipts. Desktop compact/wide App tests use the actual menu and profile and
+check real bell placement before preview and unread timestamp ink, and export PNGs; Android instrumentation uses the actual App over an offline
 native fixture and exports row/menu PNGs. CI is required to verify these
 tests and inspect the actual artifacts; none is a real account/device or
 notification-sound test. Full per-chat notification preferences, story settings,

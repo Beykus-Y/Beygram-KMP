@@ -97,17 +97,12 @@ internal fun CompactChatListRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (chat.nativeMuted == true) {
-                        DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
-                            Modifier.padding(start = 4.dp).size(16.dp)
-                                .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
-                    }
                     if (chat.lastMessageTime.isNotBlank()) {
                         Spacer(Modifier.width(6.dp))
                         Text(
                             chat.lastMessageTime,
                             Modifier.widthIn(max = 72.dp).testTag("compactListTime-${chat.id}"),
-                            color = if (unread && chat.nativeMuted != true) p.accent else p.muted,
+                            color = if (unread) p.accent else p.muted,
                             style = workspaceChatTextStyle(),
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
@@ -119,6 +114,11 @@ internal fun CompactChatListRow(
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (chat.nativeMuted == true) {
+                        DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
+                            Modifier.padding(end = 6.dp).size(16.dp)
+                                .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
+                    }
                     Text(
                         preview, Modifier.weight(1f).testTag("compactListPreview-${chat.id}"),
                         color = p.muted, fontSize = 14.sp, lineHeight = 18.sp,

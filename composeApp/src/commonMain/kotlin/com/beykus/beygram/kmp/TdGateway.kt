@@ -3569,9 +3569,55 @@ class TdGateway internal constructor(
     } == true
 
     private suspend fun refreshMuteScopes(owner: NotificationOwner, client: TdClient) = supervisorScope {
-        ScopeKey.entries.map { key -> async { readMuteScope(owner, client, key) { true } } }.awaitAll()
+        ScopeKey.entries.map { key -> async { refreshMissingMuteScope(owner, client, key) { true } } }.awaitAll()
         Unit
     }
+
+    /** A missing receipt is reserved only for its actual in-flight call.
+     * Concurrent mounts join it; if the old mount was cancelled, a live
+     * re-entry may acquire once. Failure/timeout never causes a retry loop. */
+    private suspend fun refreshMissingMuteReceipt(
+        owner: NotificationOwner, client: TdClient, current: () -> Boolean,
+        claim: () -> OwnedChatMuteController.ReadClaim?,
+        finish: (OwnedChatMuteController.MissingRead, Boolean) -> Unit,
+        read: suspend () -> Boolean,
+    ) {
+        suspend fun reserve() = identityLock.withLock {
+            if (muteOwnerCurrent(owner, client) && current()) claim() else null
+        }
+        var found = reserve() ?: return
+        if (!found.leader) {
+            // The read is itself bounded. Do not retry an ordinary failed or
+            // incomplete read merely because another mount joined it.
+            val cancelled = withTimeoutOrNull(6_500L) { found.read.finished.await() } ?: return
+            if (!cancelled) return
+            found = reserve() ?: return
+            if (!found.leader) {
+                withTimeoutOrNull(6_500L) { found.read.finished.await() }
+                return
+            }
+        }
+        // The entire caller runs on Default, so cleanup does not need a
+        // retired Compose continuation dispatcher to release this reservation.
+        var cancelled = false
+        try { read() }
+        catch (e: CancellationException) { cancelled = true; throw e }
+        finally { withContext(NonCancellable) {
+            identityLock.withLock { finish(found.read, cancelled) }
+        } }
+    }
+
+    private suspend fun refreshMissingMuteScope(owner: NotificationOwner, client: TdClient, key: ScopeKey,
+        current: () -> Boolean) = refreshMissingMuteReceipt(owner, client, current,
+        claim = { ownedChatMutes.claimMissingScope(owner, key) },
+        finish = { read, cancelled -> ownedChatMutes.finishMissingScope(owner, key, read, cancelled) },
+        read = { readMuteScope(owner, client, key, current) })
+
+    private suspend fun refreshMissingMuteChat(owner: NotificationOwner, client: TdClient, chatId: Long,
+        current: () -> Boolean) = refreshMissingMuteReceipt(owner, client, current,
+        claim = { ownedChatMutes.claimMissingChat(owner, chatId) },
+        finish = { read, cancelled -> ownedChatMutes.finishMissingChat(owner, chatId, read, cancelled) },
+        read = { readMuteChat(owner, client, chatId, current) })
 
     private suspend fun readMuteChat(owner: NotificationOwner, client: TdClient, chatId: Long,
         current: () -> Boolean): Boolean = withTimeoutOrNull(5_000L) {
@@ -3583,30 +3629,40 @@ class TdGateway internal constructor(
     override suspend fun refreshMissingChatMutes(owner: NotificationOwner, chatIds: List<Long>,
         current: () -> Boolean): Unit = withContext(Dispatchers.Default) {
         val client = td
-        // Normally the existing folder GetChat already supplies this data.
-        // Rehydrate once per verified probe only for rows loaded during a hold.
-        for (chunk in chatIds.distinct().take(5_000).chunked(4)) {
+        // Normally an existing folder GetChat supplies the metadata.
+        // Cached rows after identity hold or a canceled mount may be missing.
+        val boundedIds = chatIds.distinct().take(5_000)
+        for (chunk in boundedIds.chunked(4)) {
             if (!muteOwnerCurrent(owner, client) || !current()) break
             supervisorScope {
-                chunk.map { id -> async {
-                    val missing = identityLock.withLock {
-                        muteOwnerCurrent(owner, client) && current() && ownedChatMutes.markMissing(owner, id)
-                    }
-                    if (missing) readMuteChat(owner, client, id, current)
-                } }.awaitAll()
+                chunk.map { id -> async { refreshMissingMuteChat(owner, client, id, current) } }.awaitAll()
             }
         }
+        // An explicit list re-entry also has one bounded chance to obtain a
+        // previously failed inherited scope. Known scope facts never poll.
+        val inherited = identityLock.withLock {
+            if (!muteOwnerCurrent(owner, client) || !current()) emptyList()
+            else boundedIds.mapNotNull { ownedChatMutes.scope(owner, it) }.distinct()
+        }
+        supervisorScope {
+            inherited.map { key -> async { refreshMissingMuteScope(owner, client, key, current) } }.awaitAll()
+        }
+        Unit
     }
 
     override suspend fun refreshProfileMute(owner: NotificationOwner, chatId: Long,
         current: () -> Boolean): Unit = withContext(Dispatchers.Default) {
         val client = td
         if (!muteOwnerCurrent(owner, client) || chatId == 0L || !current()) return@withContext
-        if (!readMuteChat(owner, client, chatId, current)) return@withContext
+        val missing = identityLock.withLock {
+            muteOwnerCurrent(owner, client) && ownedChatMutes.chatMetadataMissing(owner, chatId)
+        }
+        if (missing) refreshMissingMuteChat(owner, client, chatId, current)
+        else if (!readMuteChat(owner, client, chatId, current)) return@withContext
         val inherited = identityLock.withLock {
             if (muteOwnerCurrent(owner, client)) ownedChatMutes.scope(owner, chatId) else null
         }
-        if (inherited != null) readMuteScope(owner, client, inherited, current)
+        if (inherited != null) refreshMissingMuteScope(owner, client, inherited, current)
         Unit
     }
 

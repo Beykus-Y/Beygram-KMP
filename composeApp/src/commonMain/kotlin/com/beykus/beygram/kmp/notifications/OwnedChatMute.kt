@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp.notifications
 
 import io.xbot.tdlib.api.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,7 +52,12 @@ internal class OwnedChatMuteController {
     private val denied = mutableMapOf<Long, Long>()
     private val scopes = mutableMapOf<ScopeKey, ScopeFact>()
     private val pending = mutableMapOf<Long, Any>()
-    private val attempted = mutableSetOf<Long>()
+    /** Reservations belong to an exact owner and in-flight read, not a row
+     * forever. A canceled mount must not consume the next mount's chance. */
+    internal class MissingRead { val finished = CompletableDeferred<Boolean>() }
+    internal data class ReadClaim(val read: MissingRead, val leader: Boolean)
+    private val missingChats = mutableMapOf<Long, MissingRead>()
+    private val missingScopes = mutableMapOf<ScopeKey, MissingRead>()
     private val deniedPrivateUsers = mutableSetOf<Long>()
     private val _snapshot = MutableStateFlow(ChatMuteSnapshot())
     val snapshot = _snapshot.asStateFlow()
@@ -62,7 +68,11 @@ internal class OwnedChatMuteController {
         denied.clear()
         scopes.clear()
         pending.clear()
-        attempted.clear()
+        // Wake joiners of retired reads; their owner gate prevents retargeting.
+        missingChats.values.forEach { it.finished.complete(true) }
+        missingScopes.values.forEach { it.finished.complete(true) }
+        missingChats.clear()
+        missingScopes.clear()
         deniedPrivateUsers.clear()
         _snapshot.value = ChatMuteSnapshot()
     }
@@ -76,9 +86,31 @@ internal class OwnedChatMuteController {
     fun ticket(value: NotificationOwner): Ticket? =
         if (owner == value && value.userId > 0L) Ticket(value, ++sequence) else null
 
-    fun markMissing(value: NotificationOwner, chatId: Long): Boolean =
-        owner == value && chatId != 0L && facts[chatId]?.scope == null &&
-            attempted.size < MAX_TRACKED_CHAT_MUTES && attempted.add(chatId)
+    fun chatMetadataMissing(value: NotificationOwner, chatId: Long): Boolean =
+        owner == value && chatId != 0L && facts[chatId]?.scope == null
+
+    fun claimMissingChat(value: NotificationOwner, chatId: Long): ReadClaim? {
+        if (!chatMetadataMissing(value, chatId)) return null
+        missingChats[chatId]?.let { return ReadClaim(it, false) }
+        if (missingChats.size >= MAX_MISSING_READS) return null
+        return MissingRead().let { missingChats[chatId] = it; ReadClaim(it, true) }
+    }
+
+    fun finishMissingChat(value: NotificationOwner, chatId: Long, read: MissingRead, cancelled: Boolean) {
+        if (owner == value && missingChats[chatId] === read) missingChats.remove(chatId)
+        read.finished.complete(cancelled)
+    }
+
+    fun claimMissingScope(value: NotificationOwner, key: ScopeKey): ReadClaim? {
+        if (owner != value || key in scopes) return null
+        missingScopes[key]?.let { return ReadClaim(it, false) }
+        return MissingRead().let { missingScopes[key] = it; ReadClaim(it, true) }
+    }
+
+    fun finishMissingScope(value: NotificationOwner, key: ScopeKey, read: MissingRead, cancelled: Boolean) {
+        if (owner == value && missingScopes[key] === read) missingScopes.remove(key)
+        read.finished.complete(cancelled)
+    }
 
     fun observeChat(ticket: Ticket, requested: Long, chat: Chat) {
         if (owner != ticket.owner || requested == 0L || requested != chat.id ||
@@ -223,7 +255,10 @@ internal class OwnedChatMuteController {
         }.toMap(), pending.keys.toSet())
     }
 
-    private companion object { const val MAX_TRACKED_CHAT_MUTES = 5_000 }
+    private companion object {
+        const val MAX_TRACKED_CHAT_MUTES = 5_000
+        const val MAX_MISSING_READS = 64
+    }
 }
 
 private fun Chat.profileMuteEligible(owner: Long): Boolean =

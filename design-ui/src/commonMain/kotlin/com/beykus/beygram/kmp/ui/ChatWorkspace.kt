@@ -701,17 +701,12 @@ private fun ChatList(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (chat.nativeMuted == true) {
-                                    DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
-                                        Modifier.padding(start = 4.dp).size(16.dp)
-                                            .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
-                                }
                                 if (chat.lastMessageTime.isNotBlank()) {
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = chat.lastMessageTime,
                                         modifier = Modifier.testTag("wideListTime-${chat.id}"),
-                                        color = if (compact && chat.unreadCount > 0 && chat.nativeMuted != true) p.accent else p.muted,
+                                        color = if (chat.unreadCount > 0) p.accent else p.muted,
                                         fontSize = if (compact) 12.sp else 11.sp,
                                         lineHeight = if (compact) 15.sp else 13.sp,
                                         maxLines = 1,
@@ -733,6 +728,11 @@ private fun ChatList(
                             }
                             Spacer(Modifier.height(if (compact) 3.dp else 2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (chat.nativeMuted == true) {
+                                    DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
+                                        Modifier.padding(end = 6.dp).size(16.dp)
+                                            .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
+                                }
                                 if (chat.isPinned) {
                                     DesktopGlyphIcon(
                                         glyph = DesktopGlyph.Pin,

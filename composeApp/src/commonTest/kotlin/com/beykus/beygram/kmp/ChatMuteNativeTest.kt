@@ -138,6 +138,94 @@ class ChatMuteNativeTest {
         } }
     }
 
+    @Test fun cancelledMissingReadAndFailedScopeCanRecoverOnExplicitCachedListReentry() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(35_000) {
+            val native = EngineTdFixture().apply {
+                chatIds += listOf(42L, 43L)
+                setFixtureMuteSettings(42L, muteFixtureSettings(false, 600), emit = false)
+                setFixtureMuteSettings(43L, muteFixtureSettings(true, 0), emit = false)
+                // No Private scope receipt at startup: the fixture responds Ok,
+                // not ScopeNotificationSettings, and unknown must stay unknown.
+            }
+            val gateway = TdGateway("fixture-mute-reentry", native, GhostModeController())
+            fun chatReads(id: Long) = native.requestsOf("getChat").count {
+                it.getValue("chat_id").jsonPrimitive.long == id
+            }
+            fun privateReads() = native.requestsOf("getScopeNotificationSettings").count {
+                it.getValue("scope").jsonObject.getValue("@type").jsonPrimitive.content == PRIVATE
+            }
+            try {
+                loginEngineGatewayToReady(gateway)
+                awaitMute { gateway.chatMuteSnapshot.value.owner != null }
+                gateway.loadMoreMainChats(50).getOrThrow()
+                awaitMute { gateway.mainLoadState.value.loadedOnce &&
+                    gateway.activeChats.value.map { it.id }.containsAll(listOf(42L, 43L)) &&
+                    gateway.chatMuteSnapshot.value.chats[42L]?.muted == true && privateReads() >= 2 }
+                val firstOwner = requireNotNull(gateway.chatMuteSnapshot.value.owner)
+                // Join any startup scope request or make one bounded failed
+                // explicit attempt. It must not turn missing scope into false.
+                gateway.refreshMissingChatMutes(firstOwner, listOf(43L)) { true }
+                assertNull(gateway.chatMuteSnapshot.value.chats[43L])
+                val failedCount = privateReads()
+                delay(120)
+                assertEquals(failedCount, privateReads(), "No automatic scope retry")
+
+                // Explicit re-entry obtains missing inherited scope. Two
+                // overlapping re-entries share a single native call.
+                native.setFixtureMuteScope(PRIVATE, 7200, emit = false)
+                native.deferMuteScope = PRIVATE
+                val scopeFirst = async { gateway.refreshMissingChatMutes(firstOwner, listOf(43L)) { true } }
+                awaitMute { native.deferredMuteScope != null }
+                val scopeDuplicate = async { gateway.refreshMissingChatMutes(firstOwner, listOf(43L)) { true } }
+                delay(100)
+                assertEquals(failedCount + 1, privateReads())
+                native.answerDeferredMuteScope()
+                scopeFirst.await()
+                scopeDuplicate.await()
+                assertEquals(failedCount + 1, privateReads())
+                assertEquals(true, gateway.chatMuteSnapshot.value.chats[43L]?.muted)
+
+                // Same-account Ready hold clears only mute authority; Main
+                // was already loaded and its actual row remains cached.
+                native.deferNextGetMe = true
+                native.emitAuth("authorizationStateReady")
+                awaitMute { native.deferredGetMe != null && gateway.chatMuteSnapshot.value.owner == null }
+                native.answerDeferredGetMe()
+                awaitMute { gateway.chatMuteSnapshot.value.owner != null }
+                val owner = requireNotNull(gateway.chatMuteSnapshot.value.owner)
+                assertNotEquals(firstOwner, owner)
+                assertTrue(gateway.mainLoadState.value.loadedOnce)
+                assertTrue(gateway.activeChats.value.any { it.id == 42L })
+                assertNull(gateway.chatMuteSnapshot.value.chats[42L])
+
+                val before = chatReads(42L)
+                native.deferredGetChatIds += 42L
+                val oldMount = async { gateway.refreshMissingChatMutes(owner, listOf(42L)) { true } }
+                native.awaitDeferredGetChat(42L)
+                oldMount.cancelAndJoin()
+                // Complete the abandoned native transport late. The canceled
+                // caller can neither install its receipt nor consume forever.
+                native.answerDeferredGetChat(42L)
+                assertEquals(before + 1, chatReads(42L))
+                assertNull(gateway.chatMuteSnapshot.value.chats[42L])
+
+                native.deferredGetChatIds += 42L
+                val reentry = async { gateway.refreshMissingChatMutes(owner, listOf(42L)) { true } }
+                native.awaitDeferredGetChat(42L)
+                val concurrent = async { gateway.refreshMissingChatMutes(owner, listOf(42L)) { true } }
+                delay(100)
+                assertEquals(before + 2, chatReads(42L), "Concurrent missing read deduplicated")
+                native.answerDeferredGetChat(42L)
+                reentry.await()
+                concurrent.await()
+                assertEquals(before + 2, chatReads(42L))
+                assertEquals(true, gateway.chatMuteSnapshot.value.chats[42L]?.muted)
+                assertTrue(native.requestsOf("setChatNotificationSettings").isEmpty())
+                assertTrue(native.requestsOf("viewMessages").isEmpty())
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun staleRouteOwnerAndNewerChatOrScopeReceiptRejectTheOnlyWrite() = runTest {
         withContext(Dispatchers.Default) { withTimeout(35_000) {
             val native = EngineTdFixture().apply {

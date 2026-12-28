@@ -26,6 +26,8 @@ class ChatMuteAppTest {
             chatTitles[44L] = "Native ordinary"
             chatUnreadCounts[42L] = 3
             chatUnreadCounts[44L] = 4
+            chatLastMessages[42L] = tdMessageBase(100L, 42L, tdTextContent("Muted preview"))
+            chatLastMessages[44L] = tdMessageBase(101L, 44L, tdTextContent("Ordinary preview"))
             contactUsers[42L] = Triple("Native", "muted", "")
             archivedChatIds.value = listOf(43L)
             archiveFolderPositions[42L] = mapOf(10 to 900L)
@@ -51,6 +53,21 @@ class ChatMuteAppTest {
         }
         fun action(id: Long) = onNodeWithTag("chatListMute-$id", useUnmergedTree = true)
         fun writes() = native.requestsOf("setChatNotificationSettings")
+        fun bounds(tag: String) = onNodeWithTag(tag, useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun inkDistance(a: Int, b: Int): Int = listOf(16, 8, 0).sumOf { shift ->
+            val delta = ((a ushr shift) and 255) - ((b ushr shift) and 255)
+            delta * delta
+        }
+        fun timeInk(tag: String): Int {
+            val image = onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed().captureToImage()
+            val pixels = IntArray(image.width * image.height)
+            image.readPixels(pixels)
+            val bg = pixels.toList().groupingBy { it }.eachCount().maxBy { it.value }.key
+            val ink = pixels.maxBy { inkDistance(it, bg) }
+            assertTrue(inkDistance(ink, bg) > 400, "Timestamp must contain visible ink")
+            return ink
+        }
         fun capture(node: SemanticsNodeInteraction, label: String) {
             val style = if (width < 600) "compact" else "wide"
             val file = File("build/reports/chat-media-frames/chat-mute-$style-$label.png")
@@ -69,6 +86,19 @@ class ChatMuteAppTest {
             }
             onNodeWithTag("chatMuted-42", useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag("chatMuted-44", useUnmergedTree = true).assertDoesNotExist()
+            val prefix = if (width < 600) "compactList" else "wideList"
+            val icon = bounds("chatMuted-42")
+            val title = bounds("$prefix" + "Title-42")
+            val preview = bounds("$prefix" + "Preview-42")
+            assertTrue(icon.top >= title.bottom - 1f, "Original mute icon belongs to the preview row")
+            assertTrue(icon.right <= preview.left + 1f, "Bell precedes preview text")
+            assertTrue(kotlin.math.abs(icon.left - title.left) < 8f, "Bell starts preview row")
+            // Both native rows are unread with the same timestamp. Muting
+            // changes the badge and bell, never the accent of that timestamp.
+            val mutedTime = timeInk("$prefix" + "Time-42")
+            val ordinaryTime = timeInk("$prefix" + "Time-44")
+            assertTrue(inkDistance(mutedTime, ordinaryTime) < 1_200,
+                "Unread muted and unmuted timestamp colors should agree")
             capture(onRoot(useUnmergedTree = true), "inherited")
             action(42L).assertDoesNotExist()
             val openedBeforeMenu = native.requestsOf("openChat").size
