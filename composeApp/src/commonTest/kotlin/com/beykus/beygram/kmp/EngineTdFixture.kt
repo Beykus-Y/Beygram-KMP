@@ -132,6 +132,12 @@ internal class EngineTdFixture(
     @Volatile var selfFirstName = "Self"
     @Volatile var selfLastName = "User"
     @Volatile var rejectNextSetName = false
+    @Volatile var selfBio: String? = null // opt-in to a real full-info receipt
+    @Volatile var omitSelfBioField = false
+    @Volatile var bioLengthMax: Long? = null
+    @Volatile var rejectNextSetBio = false
+    @Volatile var deferNextSelfBio = false
+    @Volatile var deferredSelfBio: Pair<Pending, JsonObject>? = null
     @Volatile var deferNextGetMe = false
     @Volatile var deferredGetMe: Pair<Pending, JsonObject>? = null
     @Volatile var selfAvatarFileId = 300
@@ -446,6 +452,12 @@ internal class EngineTdFixture(
         val (pending, user) = deferredGetMe ?: error("No deferred GetMe")
         deferredGetMe = null
         respond(pending.clientId, pending.extra, if (fail) error(500, "Identity unavailable") else user)
+    }
+
+    fun answerDeferredSelfBio() {
+        val (pending,body) = checkNotNull(deferredSelfBio)
+        deferredSelfBio = null
+        respond(pending.clientId,pending.extra,body)
     }
 
     fun answerDeferredGetMessage() {
@@ -787,6 +799,10 @@ internal class EngineTdFixture(
                         answer(optionString("1.8.71"))
                         emitAuth(if (autoReadyOnStart) "authorizationStateReady" else "authorizationStateWaitTdlibParameters", clientId)
                     }
+                    "bio_length_max" -> answer(bioLengthMax?.let { limit -> buildJsonObject {
+                        put("@type", "optionValueInteger")
+                        put("value",limit)
+                    }} ?: ok())
                     "online" -> answer(buildJsonObject {
                         put("@type", "optionValueBoolean")
                         put("value", onlineOptions.lastOrNull() ?: false)
@@ -891,14 +907,45 @@ internal class EngineTdFixture(
             }
             "getUserFullInfo" -> {
                 val id = json.getValue("user_id").jsonPrimitive.long
-                val failure = failNextBotFullInfoCode.takeIf { id in botUsers.value }
-                if (failure != null) failNextBotFullInfoCode = null
-                val body = if (failure != null) error(failure, "Fixture transient bot metadata failure")
-                    else botFullInfo.value[id] ?: error(404, "Not found")
-                if (deferBotFullInfoId == id) {
-                    deferBotFullInfoId = null
-                    pendingBotFullInfo = Pending(clientId, extra, json) to body
-                } else answer(body)
+                if (id == selfUserId) {
+                    val bio = selfBio
+                    val body = if (bio != null) buildJsonObject {
+                        put("@type","userFullInfo")
+                        if (!omitSelfBioField) put("bio",tdFormattedText(bio))
+                        // Pinned TDLib 1.8.71 UserFullInfo requires concrete gift settings.
+                        put("gift_settings",buildJsonObject {
+                            put("@type","giftSettings")
+                            put("accepted_gift_types",buildJsonObject { put("@type","acceptedGiftTypes") })
+                        })
+                    } else error(404,"Not found")
+                    if (deferNextSelfBio) {
+                        deferNextSelfBio = false
+                        deferredSelfBio = Pending(clientId,extra,json) to body
+                    } else answer(body)
+                } else {
+                    val failure = failNextBotFullInfoCode.takeIf { id in botUsers.value }
+                    if (failure != null) failNextBotFullInfoCode = null
+                    val body = if (failure != null) error(failure, "Fixture transient bot metadata failure")
+                        else botFullInfo.value[id] ?: error(404, "Not found")
+                    if (deferBotFullInfoId == id) {
+                        deferBotFullInfoId = null
+                        pendingBotFullInfo = Pending(clientId, extra, json) to body
+                    } else answer(body)
+                }
+            }
+            "setBio" -> {
+                if (rejectNextSetBio || selfBio == null) {
+                    rejectNextSetBio = false
+                    answer(error(400,"Fixture bio rejected"))
+                } else {
+                    // The pinned generated SetBio defaults to "" and TdJson omits defaults.
+                    // TDLib JSON extracts an absent field as null, leaving the string default.
+                    val value = json["bio"]
+                    if (value == null || value == JsonNull || (value is JsonPrimitive && value.isString)) {
+                        selfBio = (value as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content.orEmpty()
+                        answer(ok())
+                    } else answer(error(400,"Fixture bio must be a string"))
+                }
             }
             "getContacts" -> {
                 val users = contactUsersJson(contactIds.toList())

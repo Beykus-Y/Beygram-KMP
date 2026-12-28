@@ -26,6 +26,8 @@ internal class AndroidAccountsNativeFixture(
     private val pathByClient = ConcurrentHashMap<Int,String>()
     private val pendingOwner = ConcurrentHashMap<Int,Long>()
     private val namesByOwner = ConcurrentHashMap<Long,Pair<String,String>>()
+    private val biosByOwner = ConcurrentHashMap<Long,String>()
+    @Volatile var ownBioFixture = false
     private val drafts = ConcurrentHashMap<String,JSONObject>()
     private val muteSettings = ConcurrentHashMap<String,JSONObject>()
     @Volatile var muteFixture = false
@@ -121,6 +123,7 @@ internal class AndroidAccountsNativeFixture(
                     if (startedClients.add(clientId)) emitAuth(clientId,"authorizationStateWaitTdlibParameters")
                 }
                 "online" -> answer(td("optionValueBoolean","value" to false))
+                "bio_length_max" -> if (ownBioFixture) answer(td("optionValueInteger","value" to 70L)) else answer(ok())
                 else -> answer(ok())
             }
             "setTdlibParameters" -> {
@@ -153,16 +156,34 @@ internal class AndroidAccountsNativeFixture(
                     answer(ok())
                 }
             }
+            "getUserFullInfo" -> {
+                val user=owner(clientId)
+                val requested=json.optLong("user_id")
+                if (ownBioFixture && user>0L && requested==user) answer(td("userFullInfo",
+                    "bio" to td("formattedText","text" to (biosByOwner[user] ?: "Android bio fixture")),
+                    "gift_settings" to td("giftSettings","accepted_gift_types" to td("acceptedGiftTypes"))))
+                else if (botCommandFixture && requested == 42L && requested != user) answer(td("userFullInfo",
+                    "gift_settings" to td("giftSettings", "accepted_gift_types" to td("acceptedGiftTypes")),
+                    "bot_info" to td("botInfo", "commands" to JSONArray()
+                        .put(td("botCommand","command" to "help","description" to "Find assistance","is_ephemeral" to false))
+                        .put(td("botCommand","command" to "start","description" to "Start bot","is_ephemeral" to false))
+                        .put(td("botCommand","command" to "temp","description" to "Ephemeral","is_ephemeral" to true)))))
+                else answer(missing())
+            }
+            "setBio" -> {
+                val user=owner(clientId)
+                if (ownBioFixture && user>0L) {
+                    // TDLib accepts an omitted default string for explicit SetBio("").
+                    val value=json.opt("bio")
+                    if (value == null || value == JSONObject.NULL || value is String) {
+                        biosByOwner[user]=(value as? String).orEmpty()
+                        answer(ok())
+                    } else answer(td("error","code" to 400,"message" to "Fixture bio must be a string"))
+                } else answer(missing())
+            }
             "getUser" -> if (botCommandFixture && json.optLong("user_id") == 42L) answer(td("user",
                 "id" to 42L, "first_name" to "Offline bot", "have_access" to true,
                 "status" to td("userStatusEmpty"), "type" to td("userTypeBot"))) else answer(missing())
-            "getUserFullInfo" -> if (botCommandFixture && json.optLong("user_id") == 42L) answer(td("userFullInfo",
-                "gift_settings" to td("giftSettings", "accepted_gift_types" to td("acceptedGiftTypes")),
-                "bot_info" to td("botInfo", "commands" to JSONArray()
-                    .put(td("botCommand","command" to "help","description" to "Find assistance","is_ephemeral" to false))
-                    .put(td("botCommand","command" to "start","description" to "Start bot","is_ephemeral" to false))
-                    .put(td("botCommand","command" to "temp","description" to "Ephemeral","is_ephemeral" to true)))))
-                else answer(missing())
             "getSecretChat" -> answer(missing())
             "loadChats" -> {
                 // GetChats exposes exactly one finite Main row per client.
