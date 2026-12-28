@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +31,7 @@ import com.beykus.beygram.kmp.ui.CLIPBOARD_BUSY_MESSAGE
 import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
@@ -155,6 +157,7 @@ fun ProfileScreen(
     isOwnProfile: Boolean = false,
     onEditName: (() -> Unit)? = null,
     mutePending: Boolean = false,
+    onEditBio: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -284,8 +287,16 @@ fun ProfileScreen(
                     onClick = onEditName,
                     colors = ButtonDefaults.buttonColors(containerColor=p.accent, contentColor=p.onAccent),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditName"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditName")
+                        .semantics { onClick(label="Изменить имя") { onEditName(); true } },
                 ) { Text("Изменить имя",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
+                if (onEditBio != null) OutlinedButton(
+                    onClick = onEditBio,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor=p.accent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditBio")
+                        .semantics { onClick(label="Изменить описание") { onEditBio(); true } },
+                ) { Text("Изменить описание",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
             } else Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

@@ -109,6 +109,8 @@ jobs:
           path: |
             composeApp/build/reports/chat-media-frames/own-profile-native.png
             composeApp/build/reports/chat-media-frames/own-profile-name-editor.png
+            composeApp/build/reports/chat-media-frames/own-bio-compact.png
+            composeApp/build/reports/chat-media-frames/own-bio-wide.png
             composeApp/build/reports/chat-media-frames/global-message-*.png
           if-no-files-found: warn
           retention-days: 5
@@ -321,6 +323,8 @@ jobs:
           path: |
             composeApp/build/reports/chat-media-frames/own-profile-native.png
             composeApp/build/reports/chat-media-frames/own-profile-name-editor.png
+            composeApp/build/reports/chat-media-frames/own-bio-compact.png
+            composeApp/build/reports/chat-media-frames/own-bio-wide.png
             composeApp/build/reports/chat-media-frames/global-message-*.png
           if-no-files-found: warn
           retention-days: 5
