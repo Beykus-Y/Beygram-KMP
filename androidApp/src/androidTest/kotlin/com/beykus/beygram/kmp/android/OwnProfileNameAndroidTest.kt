@@ -62,6 +62,7 @@ class OwnProfileNameAndroidTest {
             waitUntil(timeoutMillis=8_000) { exists("compactOwnProfile") }
             onNodeWithTag("compactOwnProfile").assertHasClickAction().assertIsDisplayed().performClick()
             waitUntil(timeoutMillis=8_000) { exists("ownProfileEditName") }
+            assertFalse(exists("ownProfileEditBio")) // Unknown full-info is not an edit capability.
             assertTrue(native.requestsOf("setName").isEmpty())
             onNodeWithText("Primary Fixture").assertIsDisplayed()
             shot("own-profile-android.png")
@@ -91,6 +92,73 @@ class OwnProfileNameAndroidTest {
             assertEquals(1,native.requestsOf("setName").size)
             assertTrue(native.requestsOf("setBio").isEmpty())
             assertTrue(native.requestsOf("setUsername").isEmpty())
+        } finally {
+            try { runOnIdle { mounted=false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish(); root.deleteRecursively() }
+            }
+        }
+    }
+
+    @Test fun ownBioEditDiscardAndExactNativeReadback(): Unit = with(compose) {
+        val instrument=InstrumentationRegistry.getInstrumentation()
+        val context=instrument.targetContext
+        val root=File(context.noBackupFilesDir,"own-bio-fixture-"+UUID.randomUUID()).apply { check(mkdir()) }.canonicalFile
+        val native=AndroidAccountsNativeFixture().apply { ownBioFixture = true }
+        val gateway=TdGateway(root.absolutePath,native,GhostModeController())
+        var mounted by mutableStateOf(true)
+        val appearance=object: AppearanceStore {
+            override fun read(): String="1:Dark:Material"
+            override fun write(record: String) {}
+        }
+        fun exists(tag: String)=onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()
+        try {
+            setContent { if(mounted) App(gateway,appearanceStore=appearance,enableNotifications=false) }
+            runBlocking {
+                withTimeout(12_000) {
+                    gateway.login.first { it==LoginStep.AppKeys }
+                    gateway.configure(123,"offline-fixture-key")
+                    gateway.login.first { it==LoginStep.Phone }
+                    gateway.authenticate(LoginStep.Phone,"+10000000001")
+                    gateway.login.first { it==LoginStep.Code }
+                    gateway.authenticate(LoginStep.Code,"12345")
+                    gateway.login.first { it==LoginStep.Ready }
+                    gateway.verifiedDocumentOwner.first { it==900001L }
+                }
+            }
+            waitUntil(timeoutMillis=8_000) { exists("compactOwnProfile") }
+            onNodeWithTag("compactOwnProfile").performClick()
+            waitUntil(timeoutMillis=8_000) { exists("ownProfileEditBio") }
+            onNodeWithText("Android bio fixture").assertIsDisplayed()
+            onNodeWithTag("ownProfileEditBio").performClick()
+            onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+            onNodeWithTag("ownProfileBio").performTextReplacement("😀".repeat(71))
+            onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+            onNodeWithText("71 / 70").assertExists()
+            onNodeWithTag("ownProfileEditBack").performClick()
+            onNodeWithTag("ownProfileDiscard").assertIsDisplayed().performClick()
+            assertTrue(native.requestsOf("setBio").isEmpty())
+            onNodeWithTag("ownProfileEditBio").performClick()
+            onNodeWithTag("ownProfileBio").performTextReplacement("Android description 😀")
+            onNodeWithTag("ownProfileSaveBio").assertIsEnabled()
+            // Capture the actual editor after input (the IME may be visible).
+            waitForIdle()
+            val bitmap=onNodeWithTag("ownProfileDialog",useUnmergedTree=true).captureToImage().asAndroidBitmap()
+            try { File(context.filesDir,"own-bio-editor-android.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it)) } }
+            finally { bitmap.recycle() }
+            onNodeWithTag("ownProfileSaveBio").performClick()
+            waitUntil(timeoutMillis=8_000) {
+                native.requestsOf("setBio").size==1 &&
+                    onAllNodesWithText("Описание сохранено").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Android description 😀").assertIsDisplayed()
+            val (client,request)=native.requestsOf("setBio").single()
+            assertEquals(native.currentClientId,client)
+            assertEquals("Android description 😀", request.getString("bio"))
+            assertTrue(native.requestsOf("setName").isEmpty())
+            assertTrue(native.requestsOf("setUsername").isEmpty())
+            assertTrue(native.requestsOf("downloadFile").isEmpty())
         } finally {
             try { runOnIdle { mounted=false }; waitForIdle() }
             finally {

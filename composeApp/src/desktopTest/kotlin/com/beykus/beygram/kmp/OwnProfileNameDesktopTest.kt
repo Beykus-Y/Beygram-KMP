@@ -119,6 +119,7 @@ class OwnProfileNameDesktopTest {
             assertTrue(native.requestsOf("downloadFile").isEmpty())
             avatar.performClick()
             waitUntil(timeoutMillis=8_000) { exists("ownProfileEditName") }
+            assertFalse(exists("ownProfileEditBio")) // Unknown full-info is not an edit capability.
             assertTrue(native.requestsOf("setName").isEmpty())
             capture("own-profile-native")
             onNodeWithTag("ownProfileEditName").performClick()
@@ -159,6 +160,168 @@ class OwnProfileNameDesktopTest {
             waitUntil(timeoutMillis=8_000) { exists("ownProfileEditName") }
             onNodeWithText("New Name").assertIsDisplayed()
             assertEquals(1,native.requestsOf("setName").size)
+        } finally {
+            try { runOnIdle { mounted.value=false }; waitForIdle() }
+            finally {
+                try { runBlocking { withTimeout(5_000) { gateway.shutdown() } } }
+                finally { native.finish(); root.deleteRecursively() }
+            }
+        }
+    }
+
+    @Test fun ownBioNativeWriteRequiresKnownFreshBaselineAndExactOwnerRoute() = runBlocking {
+        val root=Files.createTempDirectory("self-bio-native").toFile()
+        val native=EngineTdFixture()
+        val gateway=TdGateway(root.absolutePath,native,GhostModeController())
+        try {
+            withTimeout(25_000) {
+                loginEngineGatewayToReady(gateway)
+                val owner=gateway.verifiedDocumentOwner.first { it==99L }!!
+                val identity=SelfProfileEditIdentity(owner,gateway.authEpoch.value,gateway.replyProbe.value)
+                val session=assertNotNull(gateway.openSelfProfileName(identity))
+                val unknown=assertNotNull(session.load())
+                assertNull(unknown.bio)
+                assertEquals(SelfProfileNameResult.Invalid,session.saveBio(unknown,"Never blind"){true})
+                native.selfBio="Original"
+                native.bioLengthMax=140
+                val original=assertNotNull(session.load())
+                assertEquals("Original",original.bio)
+                assertEquals(140,original.bioLimit)
+                assertEquals(70,selfProfileBioCount("😀".repeat(70)))
+                assertTrue(validSelfProfileBio("😀".repeat(140),140))
+                assertFalse(validSelfProfileBio("😀".repeat(141),140))
+                assertFalse(validSelfProfileBio("\uD800",140))
+                assertEquals(SelfProfileNameResult.Unchanged,session.saveBio(original,"Original"){true})
+                assertEquals(SelfProfileNameResult.Invalid,session.saveBio(original,"x".repeat(141)){true})
+                native.bioLengthMax=70
+                assertEquals(SelfProfileNameResult.Invalid,session.saveBio(original,"x".repeat(71)){true})
+                native.bioLengthMax=140
+                native.selfBio="Externally changed"
+                assertEquals(SelfProfileNameResult.ChangedExternally,session.saveBio(original,"New"){true})
+                assertTrue(native.requestsOf("setBio").isEmpty())
+                val updated=assertNotNull(session.load())
+                native.selfUserId=100L
+                assertEquals(SelfProfileNameResult.Unconfirmed,session.saveBio(updated,"Other"){true})
+                native.selfUserId=99L
+                assertTrue(native.requestsOf("setBio").isEmpty())
+
+                // Losing the explicit edit route while the fresh full-info receipt
+                // is pending must prevent dispatch even though identity remains Ready.
+                var routeOpen=true
+                native.deferNextSelfBio=true
+                val staleRoute=async { session.saveBio(updated,"Late"){routeOpen} }
+                while(native.deferredSelfBio==null) delay(5)
+                routeOpen=false
+                native.answerDeferredSelfBio()
+                assertEquals(SelfProfileNameResult.Retired,staleRoute.await())
+                assertTrue(native.requestsOf("setBio").isEmpty())
+
+                native.rejectNextSetBio=true
+                val exact="  New 😀\nLine  "
+                assertEquals(SelfProfileNameResult.Unconfirmed,session.saveBio(updated,exact){true})
+                assertEquals("Externally changed",native.selfBio)
+                assertEquals(1,native.requestsOf("setBio").size)
+                val retryBaseline=assertNotNull(session.load())
+                assertEquals(SelfProfileNameResult.Accepted,session.saveBio(retryBaseline,exact){true})
+                assertEquals(2,native.requestsOf("setBio").size)
+                assertEquals(exact,native.requestsOf("setBio").last()["bio"]?.jsonPrimitive?.content)
+                val fresh=assertNotNull(session.load())
+                assertEquals(exact,fresh.bio)
+                assertEquals(SelfProfileNameResult.Accepted,session.saveBio(fresh,""){true})
+                assertEquals("",assertNotNull(session.load()).bio)
+                assertEquals(3,native.requestsOf("setBio").size)
+
+                // A failed full-info request is not an authoritative empty value.
+                val empty=assertNotNull(session.load())
+                native.selfBio=null
+                assertEquals(SelfProfileNameResult.Unconfirmed,session.saveBio(empty,"Must not write"){true})
+                assertEquals(3,native.requestsOf("setBio").size)
+                native.selfBio=""
+                native.omitSelfBioField=true
+                assertNull(assertNotNull(session.load()).bio)
+                assertEquals(SelfProfileNameResult.Unconfirmed,session.saveBio(empty,"Must not write"){true})
+                assertEquals(3,native.requestsOf("setBio").size)
+                native.omitSelfBioField=false
+                native.bioLengthMax=null
+                assertEquals(70,assertNotNull(session.load()).bioLimit)
+                native.deferNextSelfBio=true
+                val oldProbe=async { session.saveBio(empty,"Late"){true} }
+                while(native.deferredSelfBio==null) delay(5)
+                native.emitAuth("authorizationStateReady")
+                gateway.replyProbe.first { it!=identity.probe }
+                native.answerDeferredSelfBio()
+                assertEquals(SelfProfileNameResult.Retired,oldProbe.await())
+                assertFalse(session.isCurrent())
+                assertNull(session.load())
+                assertEquals(3,native.requestsOf("setBio").size)
+                assertTrue(native.requestsOf("setName").isEmpty())
+                assertTrue(native.requestsOf("setUsername").isEmpty())
+                assertTrue(native.requestsOf("downloadFile").isEmpty())
+            }
+        } finally {
+            try { withTimeout(5_000) { gateway.shutdown() } }
+            finally { native.finish(); root.deleteRecursively() }
+        }
+    }
+
+    @Test fun compactActualAppOwnBio() = ownBioUi(430,800,true)
+    @Test fun wideActualAppOwnBio() = ownBioUi(1280,800,false)
+
+    private fun ownBioUi(width: Int,height: Int,compact: Boolean) = runDesktopComposeUiTest(width,height) {
+        val root=Files.createTempDirectory("self-bio-app").toFile()
+        val native=EngineTdFixture(autoReadyOnStart=true).apply {
+            chatIds += 42L
+            chatTitles[42]="Profile fixture"
+            selfBio="Existing description"
+            bioLengthMax=70
+        }
+        val gateway=TdGateway(root.absolutePath,native,GhostModeController())
+        val mounted=mutableStateOf(true)
+        val appearance=object: AppearanceStore {
+            override fun read(): String="1:Dark:Material"
+            override fun write(record: String) {}
+        }
+        fun exists(tag: String)=onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()
+        fun capture() {
+            val file=File("build/reports/chat-media-frames/own-bio-${if(compact) "compact" else "wide"}.png")
+            file.parentFile.mkdirs()
+            org.jetbrains.skia.Image.makeFromBitmap(onNodeWithTag("ownProfileDialog",useUnmergedTree=true).captureToImage().asSkiaBitmap()).use { image ->
+                checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { file.writeBytes(it.bytes) }
+            }
+        }
+        try {
+            setContent { if(mounted.value) App(gateway,appearanceStore=appearance,enableNotifications=false) }
+            waitUntil(timeoutMillis=8_000) { gateway.verifiedDocumentOwner.value==99L && exists(if(compact) "compactOwnProfile" else "drawerTrigger") }
+            if(compact) onNodeWithTag("compactOwnProfile").performClick()
+            else {
+                onNodeWithTag("drawerTrigger").performClick()
+                waitUntil(timeoutMillis=8_000) { exists("drawerOwnProfile") }
+                onNodeWithTag("drawerOwnProfile").performClick()
+            }
+            waitUntil(timeoutMillis=8_000) { exists("ownProfileEditBio") }
+            onNodeWithText("Existing description").assertIsDisplayed()
+            onNodeWithTag("ownProfileEditBio").performClick()
+            onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+            onNodeWithTag("ownProfileBio").performTextReplacement("😀".repeat(71))
+            onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+            onNodeWithText("71 / 70").assertIsDisplayed()
+            onNodeWithTag("ownProfileEditBack").performClick()
+            onNodeWithTag("ownProfileDiscard").assertIsDisplayed().performClick()
+            assertTrue(native.requestsOf("setBio").isEmpty())
+            onNodeWithTag("ownProfileEditBio").performClick()
+            onNodeWithTag("ownProfileBio").performTextReplacement("New description 😀")
+            onNodeWithTag("ownProfileSaveBio").assertIsEnabled()
+            capture()
+            onNodeWithTag("ownProfileSaveBio").performClick()
+            waitUntil(timeoutMillis=8_000) {
+                native.requestsOf("setBio").size==1 &&
+                    onAllNodesWithText("Описание сохранено").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("New description 😀").assertIsDisplayed()
+            assertEquals("New description 😀",native.requestsOf("setBio").single()["bio"]?.jsonPrimitive?.content)
+            assertTrue(native.requestsOf("setName").isEmpty())
+            assertTrue(native.requestsOf("setUsername").isEmpty())
+            assertTrue(native.requestsOf("downloadFile").isEmpty())
         } finally {
             try { runOnIdle { mounted.value=false }; waitForIdle() }
             finally {

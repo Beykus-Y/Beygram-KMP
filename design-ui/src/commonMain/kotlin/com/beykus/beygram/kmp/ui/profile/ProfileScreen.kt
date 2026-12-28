@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -153,6 +154,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
     isOwnProfile: Boolean = false,
     onEditName: (() -> Unit)? = null,
+    onEditBio: (() -> Unit)? = null,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -284,6 +286,12 @@ fun ProfileScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditName"),
                 ) { Text("Изменить имя",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
+                if (onEditBio != null) OutlinedButton(
+                    onClick = onEditBio,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor=p.accent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("ownProfileEditBio"),
+                ) { Text("Изменить описание",fontWeight=FontWeight.SemiBold,fontSize=15.sp) }
             } else Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

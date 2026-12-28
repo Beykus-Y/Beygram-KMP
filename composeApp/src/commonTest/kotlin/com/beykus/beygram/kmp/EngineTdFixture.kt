@@ -132,6 +132,12 @@ internal class EngineTdFixture(
     @Volatile var selfFirstName = "Self"
     @Volatile var selfLastName = "User"
     @Volatile var rejectNextSetName = false
+    @Volatile var selfBio: String? = null // opt-in to a real full-info receipt
+    @Volatile var omitSelfBioField = false
+    @Volatile var bioLengthMax: Long? = null
+    @Volatile var rejectNextSetBio = false
+    @Volatile var deferNextSelfBio = false
+    @Volatile var deferredSelfBio: Pair<Pending, JsonObject>? = null
     @Volatile var deferNextGetMe = false
     @Volatile var deferredGetMe: Pair<Pending, JsonObject>? = null
     @Volatile var selfAvatarFileId = 300
@@ -386,6 +392,12 @@ internal class EngineTdFixture(
         val (pending, user) = deferredGetMe ?: error("No deferred GetMe")
         deferredGetMe = null
         respond(pending.clientId, pending.extra, if (fail) error(500, "Identity unavailable") else user)
+    }
+
+    fun answerDeferredSelfBio() {
+        val (pending,body) = checkNotNull(deferredSelfBio)
+        deferredSelfBio = null
+        respond(pending.clientId,pending.extra,body)
     }
 
     fun answerDeferredGetMessage() {
@@ -713,6 +725,10 @@ internal class EngineTdFixture(
                         answer(optionString("1.8.71"))
                         emitAuth(if (autoReadyOnStart) "authorizationStateReady" else "authorizationStateWaitTdlibParameters", clientId)
                     }
+                    "bio_length_max" -> answer(bioLengthMax?.let { limit -> buildJsonObject {
+                        put("@type", "optionValueInteger")
+                        put("value",limit)
+                    }} ?: ok())
                     "online" -> answer(buildJsonObject {
                         put("@type", "optionValueBoolean")
                         put("value", onlineOptions.lastOrNull() ?: false)
@@ -815,7 +831,31 @@ internal class EngineTdFixture(
                     answer(ok())
                 }
             }
-            "getUserFullInfo" -> answer(error(404, "Not found"))
+            "getUserFullInfo" -> {
+                val bio = selfBio
+                val body = if (bio != null && json["user_id"]?.jsonPrimitive?.long == selfUserId) buildJsonObject {
+                    put("@type","userFullInfo")
+                    if (!omitSelfBioField) put("bio",tdFormattedText(bio))
+                    // Pinned TDLib 1.8.71 UserFullInfo requires concrete gift settings.
+                    put("gift_settings",buildJsonObject {
+                        put("@type","giftSettings")
+                        put("accepted_gift_types",buildJsonObject { put("@type","acceptedGiftTypes") })
+                    })
+                } else error(404,"Not found")
+                if (deferNextSelfBio) {
+                    deferNextSelfBio = false
+                    deferredSelfBio = Pending(clientId,extra,json) to body
+                } else answer(body)
+            }
+            "setBio" -> {
+                if (rejectNextSetBio || selfBio == null) {
+                    rejectNextSetBio = false
+                    answer(error(400,"Fixture bio rejected"))
+                } else {
+                    selfBio = json.getValue("bio").jsonPrimitive.content
+                    answer(ok())
+                }
+            }
             "getContacts" -> {
                 val users = contactUsersJson(contactIds.toList())
                 if (deferNextContacts) {
