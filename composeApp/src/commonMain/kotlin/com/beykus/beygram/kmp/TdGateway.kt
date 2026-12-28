@@ -908,6 +908,49 @@ class TdGateway internal constructor(
     override val contactOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
+
+    private val timelineLinkGatewayToken = Any()
+
+    /** Actual native receipt changes only; a mounted card never polls or hydrates. */
+    internal val timelineLinkPreviewChanges: Flow<Long> by lazy {
+        merge(
+            pinAuthority.map { Unit }, pendingPinUpdates.map { Unit },
+            sharedChatDenialInProgress.map { Unit }, documentOwner.map { Unit },
+            identityProbeVersion.map { Unit }, mediaRevision.map { Unit },
+            allowedChats.map { Unit }, revokedMediaChats.map { Unit },
+        ).scan(0L) { revision, _ -> revision + 1L }
+    }
+
+    private fun captureTimelineLinkScope(chat: Long, generation: Long): TimelineLinkPreviewScope? {
+        val receipt = callPrivacyReceipt(generation = generation)
+        val owner = receipt.owner ?: return null
+        val stamp = globalPrivacyFacts(receipt, chat)?.linkPreviewChatStamp(chat) ?: return null
+        if (!callPrivacyCurrent(receipt)) return null
+        return TimelineLinkPreviewScope(timelineLinkGatewayToken, chat, owner, receipt.epoch, receipt.probe, generation, stamp)
+    }
+
+    private fun timelineLinkAllowed(scope: TimelineLinkPreviewScope, message: Long, revision: Long): Boolean {
+        val receipt = callPrivacyReceipt()
+        if (scope.gatewayToken !== timelineLinkGatewayToken || scope.owner != receipt.owner ||
+            scope.epoch != receipt.epoch || scope.probe != receipt.probe || scope.generation != receipt.generation) return false
+        val chat = scope.chat
+        val facts = globalPrivacyFacts(receipt, chat) ?: return false
+        return facts.linkPreviewChatStamp(chat) === scope.chatPrivacyStamp &&
+            facts.allowsReplyKey(chat, message) && allowedChats.value[chat] == true &&
+            !isDeletedMessage(chat, message) && effectiveRevision(chat, message) == revision &&
+            globalPrivacyFacts(receipt, chat) === facts
+    }
+
+    internal fun visibleTimelineLinkPreview(chat: Long, row: TextRow): com.beykus.beygram.kmp.ui.UiTimelineLinkPreview? {
+        val card = row.linkPreview ?: return null
+        if (card.scope.chat != chat || card.message != row.id || row.deleted ||
+            row.hasConcealedText || row.status != TextStatus.Sent ||
+            _previewConcealment.value.masks(chat, row.id, row.previewVersion)) return null
+        return card.display.takeIf {
+            timelineLinkAllowed(card.scope, row.id, card.revision) &&
+                !_previewConcealment.value.masks(chat, row.id, row.previewVersion)
+        }
+    }
     private val profilesCache = MutableStateFlow<com.beykus.beygram.kmp.profiles.ProfileGateway?>(null)
     private fun currentMediaAccount(generation: Long): Boolean =
         identityVerified.value && !mediaResetting.value && mediaAccountRevision.value == generation
@@ -2607,6 +2650,7 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
+        val initialLinkScope = if (historical == null) captureTimelineLinkScope(chat, generation) else null
         val memoryRequestedAt = archiveLock.withLock { archiveRevision }
         val targetLimit = if (before == 0L) HISTORY_PAGE_SIZE else HISTORY_PAGE_SIZE + 1
         val seenIds = linkedSetOf<Long>()
@@ -2637,8 +2681,10 @@ class TdGateway internal constructor(
         if (!current()) return HistoryPage(emptyList())
         val readThrough = nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 }
         val globalReadOnly = historical?.globalReadOnly == true
+        val linkScope = initialLinkScope?.takeIf { nativeChat?.let { it.id == chat && it.canEnterGhostArchive() } == true }
         val currentRows = messages.filter { !globalReadOnly || (it.canEnterGlobalSearchContext() && historical?.globalRowAllowed?.invoke(it) == true) }
-            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt, includeMedia = !globalReadOnly) }.asReversed()
+            .mapNotNull { toTextRow(it, requestedAt, readThrough, generation,musicProbe, previewRequestedAt,
+                includeMedia = !globalReadOnly, linkScope = linkScope) }.asReversed()
         if (globalReadOnly) {
             // Search navigation has no authority to remember Ghost snapshots
             // or lease media. Keep the native cursor even for filtered rows.
@@ -2697,6 +2743,9 @@ class TdGateway internal constructor(
                 textStyles = current?.takeIf { !row.deleted && it.body == row.body }?.textStyles.orEmpty(),
                 hasConcealedText = current?.hasConcealedText == true && !row.deleted,
                 previewVersion = previewRequestedAt,
+                linkPreview = current?.takeIf { !row.deleted && it.body == row.body }?.linkPreview?.takeIf {
+                    timelineLinkAllowed(it.scope, row.id, it.revision)
+                },
             ).maskedByPreview(chat, _previewConcealment.value)
         }
         return if (current()) HistoryPage(rows, messages.map { it.id }, totalRawCount)
@@ -2712,6 +2761,7 @@ class TdGateway internal constructor(
         if (!current()) return null
         val requestedAt = mediaRevision.value
         val previewRequestedAt = _previewConcealment.value.version
+        val initialLinkScope = if (historical == null) captureTimelineLinkScope(chat, generation) else null
         val globalReadOnly = historical?.globalReadOnly == true
         val archiveAt = if (globalReadOnly) archiveLock.withLock { archiveRevision } else -1L
         val request = GetMessage(chatId = chat,messageId = id)
@@ -2725,12 +2775,13 @@ class TdGateway internal constructor(
         if (globalReadOnly && !archiveLock.withLock {
                 archiveRevision == archiveAt && chat !in archiveProtectedChats && chat !in archiveAutoDeleteChats && chat !in revokedMediaChats.value
             }) return null
+        val linkScope = initialLinkScope?.takeIf { nativeChat?.let { it.id == chat && it.canEnterGhostArchive() } == true }
         return toTextRow(message,requestedAt,nativeChat?.lastReadOutboxMessageId?.takeIf { it > 0 },generation,musicProbe, previewRequestedAt,
-            includeMedia = !globalReadOnly)
+            includeMedia = !globalReadOnly, linkScope = linkScope)
     }
 
     private fun toTextRow(message: Message, requestedAt: Long, readThrough: Long?, generation: Long,musicProbe: Long?, previewRequestedAt: Long,
-        includeMedia: Boolean = true): TextRow? {
+        includeMedia: Boolean = true, linkScope: TimelineLinkPreviewScope? = null): TextRow? {
         if (!currentMediaAccount(generation)) return null
         val chat = message.chatId
         val key = chat to message.id
@@ -2751,9 +2802,13 @@ class TdGateway internal constructor(
         if (!currentMediaAccount(generation) || isDeletedMessage(chat, message.id) ||
             messageRevisionOf(chat, message.id) != contentRevision) return null
         val presentation = message.content.nativeMessageText()
+        val linkPreview = if (linkScope != null && linkScope.chat == chat && includeMedia && !presentation.concealed &&
+            revision <= requestedAt && timelineLinkAllowed(linkScope, message.id, revision)) {
+            message.timelineLinkMetadata()?.let { TimelineLinkPreview(linkScope, message.id, revision, it) }
+        } else null
         return TextRow(message.id, presentation.text, message.isOutgoing, status, media, message.date.toLong(), readThrough, contentRevision,
             replyTargetId = message.localReplyTarget().takeIf { includeMedia }, textStyles = presentation.styles,
-            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt)
+            hasConcealedText = presentation.concealed, previewVersion = previewRequestedAt, linkPreview = linkPreview)
             .maskedByPreview(chat, _previewConcealment.value)
     }
     override suspend fun send(chat: Long, text: String) {

@@ -51,8 +51,9 @@ interface PreviewConcealmentSource {
 
 internal class SearchPreviewChanged : IllegalStateException("Данные скрытого сообщения изменились")
 
-/** Text only: never changes media leases, pagination, status or native IDs. */
+/** Clears text-derived display data without changing media leases, paging or native IDs. */
 internal fun TextRow.maskedByPreview(chatId: Long, snapshot: PreviewConcealmentSnapshot): TextRow =
     if (!snapshot.masks(chatId, id, previewVersion)) this else copy(
         body = CONCEALED_MESSAGE_TEXT, originalBody = null, textStyles = emptyList(), hasConcealedText = true,
+        linkPreview = null,
     )

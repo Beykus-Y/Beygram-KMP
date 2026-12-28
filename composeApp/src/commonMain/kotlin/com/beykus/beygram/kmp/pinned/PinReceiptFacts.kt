@@ -5,6 +5,7 @@ import io.xbot.tdlib.api.*
 import com.beykus.beygram.kmp.interactions.ParticipantReaction
 
 internal const val PIN_RECEIPT_FACT_LIMIT = 4096
+private val noLinkPreviewChatDenial = Any()
 
 internal enum class PinReceiptDisposition { Drop, Conservative, Exact }
 
@@ -36,6 +37,10 @@ internal data class PinReceiptFacts(
     /** Subset of deniedRows: terminal privacy denials never permit edit-only placeholders. */
     private val hardDeniedRows: Set<Pair<Long, Long>> = emptySet(),
     val reactions: ReactionReceiptFacts = ReactionReceiptFacts(),
+    // Bounded chat-level stamps for link previews only. A matching unprotect
+    // or TTL-off event cannot reanimate a pre-denial mounted snapshot.
+    private val linkPreviewChatDenials: Map<Long, Any> = emptyMap(),
+    private val linkPreviewChatExhausted: Boolean = false,
 ) {
     override fun toString() = "PinReceiptFacts(exhausted=$exhausted)"
     private fun bounded(): PinReceiptFacts = if (exhausted ||
@@ -56,6 +61,15 @@ internal data class PinReceiptFacts(
 
     // Negative fresh reply checks are retained for the exact owner generation;
     // they are independent of pinned permissions and never grant data.
+    fun linkPreviewChatStamp(chat: Long): Any? =
+        if (linkPreviewChatExhausted || !allowsReplyChat(chat)) null
+        else linkPreviewChatDenials[chat] ?: noLinkPreviewChatDenial
+
+    private fun withLinkPreviewChatDenials(denials: Map<Long, Any>, exhausted: Boolean): PinReceiptFacts =
+        if (this.exhausted || exhausted || denials.size > PIN_RECEIPT_FACT_LIMIT)
+            copy(linkPreviewChatDenials = emptyMap(), linkPreviewChatExhausted = true)
+        else copy(linkPreviewChatDenials = denials)
+
     fun allowsReplyChat(chat: Long): Boolean = allowsChat(chat) &&
         !replyExhausted && chat !in replyDeniedChats
     fun allowsReplyKey(chat: Long, message: Long): Boolean = allowsReplyChat(chat) &&
@@ -76,7 +90,8 @@ internal data class PinReceiptFacts(
         protectedChats = protectedChats + held.protectedChats, ttlChats = ttlChats + held.ttlChats,
         exhausted = exhausted || held.exhausted,
         reactions = reactions.mergeHeld(held.reactions),
-    ).bounded()
+    ).bounded().withLinkPreviewChatDenials(linkPreviewChatDenials + held.linkPreviewChatDenials,
+        linkPreviewChatExhausted || held.linkPreviewChatExhausted)
 
     fun receive(update: Update, conservative: Boolean): PinReceiptFacts {
         if (exhausted) return this
@@ -103,18 +118,27 @@ internal data class PinReceiptFacts(
                 }
             is UpdateChatHasProtectedContent -> if (update.hasProtectedContent) copy(protectedChats = protectedChats + update.chatId)
                 else if (conservative) this else copy(protectedChats = protectedChats - update.chatId)
-            is UpdateChatMessageAutoDeleteTime -> if (update.messageAutoDeleteTime > 0) copy(ttlChats = ttlChats + update.chatId)
+            is UpdateChatMessageAutoDeleteTime -> if (update.messageAutoDeleteTime != 0) copy(ttlChats = ttlChats + update.chatId)
                 else if (conservative) this else copy(ttlChats = ttlChats - update.chatId)
             is UpdateNewChat -> copy(
                 protectedChats = if (update.chat.hasProtectedContent || update.chat.type is ChatTypeSecret)
                     protectedChats + update.chat.id else protectedChats,
-                ttlChats = if (update.chat.messageAutoDeleteTime > 0) ttlChats + update.chat.id else ttlChats,
+                ttlChats = if (update.chat.messageAutoDeleteTime != 0) ttlChats + update.chat.id else ttlChats,
             )
             is UpdateNewMessage -> if (isPrivacySensitivePinReceipt(update.message)) deny(update.message.chatId, update.message.id, hard = true)
                 else this
             else -> this
         }
-        return next.bounded()
+        val revokedPreviewChat = when (update) {
+            is UpdateChatHasProtectedContent -> update.chatId.takeIf { update.hasProtectedContent }
+            is UpdateChatMessageAutoDeleteTime -> update.chatId.takeIf { update.messageAutoDeleteTime != 0 }
+            is UpdateNewChat -> update.chat.id.takeUnless { update.chat.canEnterGhostArchive() }
+            else -> null
+        }
+        val bounded = next.bounded()
+        return if (revokedPreviewChat != null && !bounded.exhausted && !bounded.linkPreviewChatExhausted)
+            bounded.withLinkPreviewChatDenials(bounded.linkPreviewChatDenials + (revokedPreviewChat to Any()), false)
+        else bounded
     }
 }
 

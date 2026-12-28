@@ -1229,7 +1229,10 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
         val annotatedText = remember(msg.text, msg.textStyles) { buildTimelineAnnotatedText(msg.text, msg.textStyles) }
         val hasAttachment = media != null || handledCustom
         if (hasAttachment && showText) Spacer(Modifier.height(4.dp))
-        val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom
+        val linkPreview = msg.linkPreview?.takeIf {
+            !msg.deleted && !msg.hasConcealedText && msg.status == UiMessageStatus.Sent
+        }
+        val hasExtra = msg.deleted || msg.edited || (msg.outgoing && msg.status != UiMessageStatus.Sent) || handledCustom || linkPreview != null
         val compactPlain = compact && showText && !hasExtra && msg.media == null
         val inlineMeta = !compact && showText && !hasExtra && msg.media == null && !msg.text.contains('\n') && msg.text.length <= 46
         if (compactPlain) {
@@ -1258,9 +1261,10 @@ private fun TimelineBubble(item: TimelineItem, hooks: ChatWorkspaceHooks, labels
                 )
             }
         }
+        if (linkPreview != null) WorkspaceTimelineLinkPreview(msg.id, linkPreview, p, compact)
         // Stickers, unsupported message types and still-loading custom media arrive without text or a
         // standard media summary; render a compact fallback so the bubble never collapses to an empty box.
-        if (!hasAttachment && !showText) {
+        if (!hasAttachment && !showText && linkPreview == null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
