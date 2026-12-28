@@ -47,6 +47,8 @@ data class TextRow(
     val hasConcealedText: Boolean = false,
     /** Receipt ledger version captured before the native snapshot request. */
     val previewVersion: Long = 0L,
+    /** Ordinary live history only; activated by an exact display-time receipt check. */
+    val linkPreview: TimelineLinkPreview? = null,
 )
 
 data class HistoryPage(val rows: List<TextRow>, val nativeIds: List<Long> = rows.map(TextRow::id),
