@@ -109,6 +109,15 @@ fun ChatWorkspace(
     val chatTopPlayer = hooks.chatTopPlayerSlot ?: localChrome.chatTopPlayer
     val chatListBottomDock = localChrome.chatListBottomDock
     val desktop = localChrome.desktopWorkspace
+    val currentAuxiliaryOverride by rememberUpdatedState(hooks.chatListOverride)
+    val currentCallsSelected by rememberUpdatedState(hooks.compactCallsSelected)
+    // Move the existing destination between the wide list and narrow feed, rather
+    // than destroying its scroll/search/session state as the window is resized.
+    val desktopAuxiliaryContent = remember {
+        movableContentOf {
+            key(currentCallsSelected) { currentAuxiliaryOverride?.invoke(Modifier.fillMaxSize()) }
+        }
+    }
     val musicPane = localChrome.desktopMusicPane.takeIf { desktop }
     val inspectorSelected = musicPane == null && hooks.rightInspectorSlot != null
     val activeRightPanel = if (inspectorSelected) hooks.rightInspectorSlot else localChrome.rightPanel
@@ -137,18 +146,23 @@ fun ChatWorkspace(
         val showRail = hasRail && (desktopChrome || (state.selectedChatId == null && hooks.folderRailSlot != null && hooks.folderTabsSlot == null))
         val showRightPanel = activeRightPanel != null &&
             (if (desktop) desktopSidePanelFits(maxWidth.value, musicPane != null) else maxWidth >= 1120.dp)
-        val profileInMain = desktop && inspectorSelected && !showRightPanel && !hooks.composerVoiceActive
+        // A selected thread remains mounted when the narrow desktop drawer opens
+        // Contacts/Calls. Its draft and attachment state remain owned by that thread.
+        val desktopAuxiliarySelected = desktop && hooks.chatListOverride != null &&
+            (hooks.compactContactsSelected || hooks.compactCallsSelected)
+        val auxiliaryInMain = desktopAuxiliarySelected && !split && musicPane == null && state.selectedChatId != null
+        val profileInMain = desktop && !auxiliaryInMain && inspectorSelected && !showRightPanel && !hooks.composerVoiceActive
         val compactProfile = !desktop && !split && hooks.rightInspectorSlot != null && !hooks.composerVoiceActive
         val compactProfileNow by rememberUpdatedState(compactProfile)
-        val primaryCovered = musicPane != null || profileInMain
+        val primaryCovered = musicPane != null || profileInMain || auxiliaryInMain
         val primaryCoveredNow by rememberUpdatedState(primaryCovered)
         val showChatList = if (desktop && musicPane != null) desktopMusicKeepsChatList(maxWidth.value)
             else split || (state.selectedChatId == null && !profileInMain)
         val showMainPane = split || state.selectedChatId != null || primaryCovered
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
-        LaunchedEffect(compactProfile, profileInMain) {
-            if (compactProfile || profileInMain) {
+        LaunchedEffect(compactProfile, profileInMain, auxiliaryInMain) {
+            if (compactProfile || profileInMain || auxiliaryInMain) {
                 focus.clearFocus(force = true)
                 keyboard?.hide()
             }
@@ -210,7 +224,8 @@ fun ChatWorkspace(
                     ) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             val override = hooks.chatListOverride
-                            if (override != null) override(Modifier.fillMaxSize())
+                            if (desktopAuxiliarySelected) desktopAuxiliaryContent()
+                            else if (override != null) override(Modifier.fillMaxSize())
                             else ChatList(
                                 state = state,
                                 open = actions.openChat,
@@ -291,6 +306,11 @@ fun ChatWorkspace(
                         }
                         if (musicPane != null) {
                             Box(Modifier.fillMaxSize().testTag("workspaceDesktopMusicPane")) { musicPane() }
+                        } else if (auxiliaryInMain) {
+                            val routeTag = if (hooks.compactCallsSelected) "workspaceDesktopCallsPane" else "workspaceDesktopContactsPane"
+                            Box(Modifier.fillMaxSize().testTag(routeTag)) {
+                                desktopAuxiliaryContent()
+                            }
                         } else if (profileInMain) {
                             Box(Modifier.fillMaxSize().testTag("workspaceDesktopProfilePane")) { hooks.rightInspectorSlot?.invoke() }
                         }

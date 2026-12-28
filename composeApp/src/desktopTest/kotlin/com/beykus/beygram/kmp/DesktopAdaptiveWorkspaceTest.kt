@@ -185,6 +185,61 @@ class DesktopAdaptiveWorkspaceTest {
             assertEquals(1, deck.loads.get())
             assertTrue(!deck.playing.get())
             assertEquals(opened, native.requestsOf("openChat").size)
+
+            // Narrow desktop drawer destinations must actually replace the
+            // primary thread, not select an unplaced chat-list override.
+            onNodeWithTag("drawerTrigger").performClick()
+            onNodeWithTag("drawerItemContacts").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("workspaceDesktopContactsPane") }
+            onNodeWithTag("workspaceDesktopContactsPane").assertIsDisplayed()
+            onNodeWithTag("contactsPane").assertIsDisplayed()
+            assertRail()
+            if (exists("composerField")) onNodeWithTag("composerField").assertIsNotDisplayed()
+            onNodeWithTag("contactsSearch").performTextReplacement("Retained query")
+            resize(1024)
+            onNodeWithTag("contactsPane").assertIsDisplayed()
+            waitUntil(timeoutMillis = 5_000) { fieldShows("contactsSearch", "Retained query") }
+            resize(640)
+            onNodeWithTag("workspaceDesktopContactsPane").assertIsDisplayed()
+            waitUntil(timeoutMillis = 5_000) { fieldShows("contactsSearch", "Retained query") }
+            capture("contacts-640")
+            onNodeWithTag("contactsClose").performClick()
+            waitUntil(timeoutMillis = 8_000) {
+                !exists("workspaceDesktopContactsPane") && fieldShows("composerField", "Keep this draft")
+            }
+            onNodeWithTag("composerField").assertIsDisplayed()
+
+            // The same drawer is reachable over the actual narrow Music route.
+            // Switching destination closes Music but preserves the selected thread.
+            onNodeWithTag("musicNavButton").performClick()
+            waitUntil(timeoutMillis = 8_000) { exists("workspaceDesktopMusicPane") }
+            onNodeWithTag("drawerTrigger").performClick()
+            onNodeWithTag("drawerItemCalls").performClick()
+            waitUntil(timeoutMillis = 8_000) {
+                !exists("workspaceDesktopMusicPane") && exists("workspaceDesktopCallsPane")
+            }
+            onNodeWithTag("workspaceDesktopCallsPane").assertIsDisplayed()
+            onNodeWithTag("callHistoryPane").assertIsDisplayed()
+            assertRail()
+            if (exists("composerField")) onNodeWithTag("composerField").assertIsNotDisplayed()
+            capture("calls-640")
+            // Widening places Calls in the list beside the same thread.
+            resize(1024)
+            onNodeWithTag("workspaceDesktopCallsPane").assertDoesNotExist()
+            onNodeWithTag("workspaceWideChatList").assertIsDisplayed()
+            onNodeWithTag("callHistoryPane").assertIsDisplayed()
+            onNodeWithTag("composerField").assertIsDisplayed()
+            resize(640)
+            onNodeWithTag("workspaceDesktopCallsPane").assertIsDisplayed()
+            onNodeWithTag("desktopChatsNavButton").performClick()
+            waitUntil(timeoutMillis = 8_000) {
+                !exists("workspaceDesktopCallsPane") && fieldShows("composerField", "Keep this draft")
+            }
+            onNodeWithTag("composerField").assertIsDisplayed()
+            assertEquals(opened, native.requestsOf("openChat").size)
+            assertEquals(1, deck.loads.get())
+            assertTrue(!deck.playing.get())
+            assertTrue(native.requestsOf("sendMessage").isEmpty())
             onNodeWithTag("chatBackButton").performClick()
             waitUntil(timeoutMillis = 8_000) { exists("workspaceDesktopChatList") && exists("chatListRow-42") }
             assertRail()

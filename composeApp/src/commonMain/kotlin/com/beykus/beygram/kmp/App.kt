@@ -185,6 +185,7 @@ fun App(
                     onPlayerPanelOpened = { playerPanelOpenSignal++ },
                     playerPanelCloseSignal = playerPanelCloseSignal,
                     desktopWorkspace = desktopWorkspace,
+                    onOpenDesktopChats = { drawerNavigation.requestChats() },
                 ) {
                     TelegramSurface(
                         gateway,
@@ -335,6 +336,7 @@ private fun TelegramSurface(
     // including after safe-drawing inset or window-size changes.
     val compactLayout by rememberUpdatedState(LocalDesktopChrome.current.compactLayout)
     val desktopPrimaryCovered by rememberUpdatedState(LocalDesktopChrome.current.desktopMusicPane != null)
+    val desktopWorkspace by rememberUpdatedState(LocalDesktopChrome.current.desktopWorkspace)
     val desktopProfileInMain by rememberUpdatedState(LocalDesktopChrome.current.desktopWorkspace && !LocalDesktopChrome.current.desktopInspectorFits)
     val workspaceFocus = androidx.compose.ui.platform.LocalFocusManager.current
     val workspaceKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -385,8 +387,9 @@ private fun TelegramSurface(
     var draftSession by remember(gateway, selected?.id, draftProbe) { mutableStateOf<TextDraftSession?>(null) }
     var draftResumePending by remember(gateway, selected?.id, draftProbe) { mutableStateOf(false) }
     fun compactProfileVisible() = (compactLayout || desktopProfileInMain) && profileChatId != null
+    fun desktopAuxiliaryCoversThread() = desktopWorkspace && compactLayout && (contactsOpen || callsOpen)
     fun liveComposerAction() = globalJump == null && historyRoute.anchorId == null && !historyRoute.holdLatestForIdentity &&
-        !historyRoute.preparing && !draftResumePending && !compactProfileVisible() && !desktopPrimaryCovered
+        !historyRoute.preparing && !draftResumePending && !compactProfileVisible() && !desktopPrimaryCovered && !desktopAuxiliaryCoversThread()
     val draftView = draftSession?.state?.collectAsState()?.value
     LaunchedEffect(draftGateway, login, selected?.id, draftReady, draftProbe) {
         val chatId = selected?.id ?: return@LaunchedEffect
@@ -754,6 +757,7 @@ private fun TelegramSurface(
                 searchOpen = false
                 callsOpen = false
                 contactsOpen = true
+                if (desktopWorkspace) profileChatId = null
             }
         }
         LaunchedEffect(drawerNavigation?.callsRequests) {
@@ -761,6 +765,13 @@ private fun TelegramSurface(
                 searchOpen = false
                 contactsOpen = false
                 callsOpen = true
+                if (desktopWorkspace) profileChatId = null
+            }
+        }
+        LaunchedEffect(drawerNavigation?.chatsRequests) {
+            if (desktopWorkspace && (drawerNavigation?.chatsRequests ?: 0) > 0) {
+                contactsOpen = false
+                callsOpen = false
             }
         }
 
@@ -875,6 +886,8 @@ private fun TelegramSurface(
                     (openProfileId != null || chat != null || callsOpen || contactsOpen || searchOpen || archiveOpen),
             ) {
                 when {
+                    desktopAuxiliaryCoversThread() && callsOpen -> callsOpen = false
+                    desktopAuxiliaryCoversThread() && contactsOpen -> contactsOpen = false
                     globalJump != null -> globalJump?.let(::cancelGlobalJump)
                     openProfileId != null -> profileChatId = null
                     historyRoute.anchorId != null -> returnToLatest()
@@ -1313,6 +1326,8 @@ private fun TelegramSurface(
                             gateway = foldersGateway,
                             onSelectionStarted = if (desktopChrome.desktopWorkspace) ({
                                 desktopChrome.onReturnToChats?.invoke()
+                                contactsOpen = false
+                                callsOpen = false
                                 if (desktopChrome.compactLayout && selected != null) closeSelectedChat()
                             }) else null,
                         )

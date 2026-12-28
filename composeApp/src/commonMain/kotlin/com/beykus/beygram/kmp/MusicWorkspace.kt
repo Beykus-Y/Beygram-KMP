@@ -1009,6 +1009,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
     telegramMusic: TelegramMusicGateway? = null,
     onOpenCalls: (() -> Unit)? = null,
     desktopWorkspace: Boolean = false,
+    onOpenDesktopChats: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val c=androidx.compose.material3.MaterialTheme.colorScheme
@@ -1025,7 +1026,7 @@ private fun clock(ms: Long): String { val sec=ms.coerceAtLeast(0)/1000; return (
         ),
     ) {
         Surface(color=c.background, contentColor=c.onBackground) {
-            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,onOpenCalls,desktopWorkspace,content)
+            MusicFrameContent(sessionKey,openAppearance,openSettings,drawerProfile,onOpenSaved,onOpenContacts,onPlayerPanelOpened,playerPanelCloseSignal,telegramMusic,onOpenCalls,desktopWorkspace,onOpenDesktopChats,content)
         }
     }
 }
@@ -1044,6 +1045,7 @@ internal val LocalWorkspaceMusicDeck = staticCompositionLocalOf<MusicDeck?> { nu
     telegramMusic: TelegramMusicGateway?,
     onOpenCalls: (() -> Unit)?,
     desktopWorkspace: Boolean,
+    onOpenDesktopChats: (() -> Unit)?,
     content: @Composable () -> Unit,
 ) {
     val p=workspaceColors()
@@ -1103,7 +1105,7 @@ internal val LocalWorkspaceMusicDeck = staticCompositionLocalOf<MusicDeck?> { nu
         if (desktopWorkspace) DesktopIconButton(
             glyph = DesktopGlyph.Chat,
             contentDescription = "Чаты",
-            onClick = { showMusic(false) },
+            onClick = { showMusic(false); onOpenDesktopChats?.invoke() },
             selected = !music,
             size = size,
             glyphSize = 18.dp,
