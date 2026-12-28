@@ -1,6 +1,7 @@
 package com.beykus.beygram.kmp
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import com.beykus.beygram.kmp.ghost.GhostModeController
@@ -24,11 +25,22 @@ class PreviewConcealmentAppTest {
         val gateway = TdGateway("fixture-global-concealment", native, GhostModeController())
         val mounted = mutableStateOf(true)
         val session = GlobalSearchSessionState("needle")
+        val opened = mutableListOf<Pair<Long, Long>>()
         try {
             runBlocking { withTimeout(8_000) { loginEngineGatewayToReady(gateway) } }
-            setContent { if (mounted.value) BeyGramTheme { GlobalSearchWorkspaceHost(gateway, session = session) } }
+            setContent { if (mounted.value) BeyGramTheme {
+                GlobalSearchWorkspaceHost(gateway, session = session, onOpenMessage = { chat, message -> opened += chat to message })
+            } }
             waitUntil(timeoutMillis = 8_000) { onAllNodesWithText(raw, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText(raw).assertIsDisplayed()
+            val oldClick = onNodeWithTag("globalMessageResult-42-100", useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Открыть найденное сообщение" }.action
+            runOnIdle {
+                assertTrue(oldClick(), "Current rendered action must invoke actual host navigation")
+                assertEquals(listOf(42L to 100L), opened)
+                opened.clear()
+            }
             // Keep the search fixture's old data deliberately, as a stale
             // native cache; the actual received content edit is the authority.
             native.emitFormattingContent(42, 100, formattingTextContent(raw, listOf(
@@ -39,7 +51,12 @@ class PreviewConcealmentAppTest {
                     onAllNodesWithText(CONCEALED_MESSAGE_TEXT, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             onNodeWithTag("globalSearchField").assertTextContains("needle")
-            runOnIdle { assertEquals("next", session.messagesNextOffset) }
+            onNodeWithTag("globalMessageResult-42-100", useUnmergedTree = true).assertIsNotEnabled()
+            runOnIdle {
+                assertFalse(oldClick(), "Detached rendered action must reject the revoked publication")
+                assertTrue(opened.isEmpty())
+                assertEquals("next", session.messagesNextOffset)
+            }
             assertTrue(native.requestsOf("sendMessage").isEmpty())
         } finally {
             try { runOnIdle { mounted.value = false }; waitForIdle() }

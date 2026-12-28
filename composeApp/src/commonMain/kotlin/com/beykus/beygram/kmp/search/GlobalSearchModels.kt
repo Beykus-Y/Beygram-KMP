@@ -71,6 +71,7 @@ data class GlobalSearchMessageHit(
     val senderName: String = "",
     val dateSeconds: Long = 0L,
     val mediaKind: ChatMediaKind? = null,
+    val navigationAllowed: Boolean = true,
 )
 
 data class GlobalSearchPage<T>(

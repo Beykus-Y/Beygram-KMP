@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -132,7 +133,7 @@ class YandexMusicPanelTest {
                 request.method == HttpMethod.Get && path == "/users/123/playlists/list" -> json(
                     """{"result":[{"kind":"1001","title":"My Mix","trackCount":2,"owner":{"uid":123,"name":"Alice"}}]}""",
                 )
-                request.method == HttpMethod.Get && path == "/users/123/likes/playlists" -> json("""{"result":[]}""")
+                request.method == HttpMethod.Get && path in setOf("/users/123/likes/playlists", "/users/123/likes/albums") -> json("""{"result":[]}""")
                 request.method == HttpMethod.Get && path == "/users/123/playlists/1001" -> json(
                     """{"result":{"tracks":[{"track":${trackJson(12, "Playlist Track")}}]}}""",
                 )
@@ -219,6 +220,7 @@ class YandexMusicPanelTest {
                 "/account/status" -> json("""{"result":{"account":{"uid":123,"displayName":"Fixture owner"},"plus":{"has_plus":true}}}""")
                 "/users/123/likes/tracks" -> json("""{"result":{"library":{"tracks":[]}}}""")
                 "/users/123/playlists/list" -> json("""{"result":[{"kind":77,"title":"Synthetic own","trackCount":1}]}""")
+                "/users/123/likes/albums" -> json("""{"result":[]}""")
                 "/users/123/likes/playlists" -> json("""{"result":[
                     {"playlist":{"kind":77,"title":"Synthetic followed","trackCount":2,"owner":{"uid":999}}},
                     {"playlist":{"kind":77,"title":"Synthetic unresolved","trackCount":1}},
@@ -280,6 +282,7 @@ class YandexMusicPanelTest {
             onNodeWithText("Synthetic followed B").assertExists()
             onNodeWithText("Stale own track").assertDoesNotExist()
             back()
+            waitUntil(timeoutMillis=6_000) { "/users/123/likes/albums" in paths }
             val beforeUnknown = paths.size
             openCard("Synthetic unresolved")
             onNodeWithText("Не удалось определить владельца плейлиста. Обновите библиотеку.").assertExists()
@@ -297,6 +300,262 @@ class YandexMusicPanelTest {
     }
 
     @Test
+    fun likedAlbumsAndSearchTrackOpenExactCollectionsWithoutLatePageReplacement() = runDesktopComposeUiTest(900, 1800) {
+        val paths = CopyOnWriteArrayList<String>()
+        val staleStarted = CompletableDeferred<Unit>()
+        val staleRelease = CompletableDeferred<Unit>()
+        val brokenReads = AtomicInteger()
+        val net = MusicTransport(MockEngine { request ->
+            val path = request.url.encodedPath
+            paths += path
+            assertEquals("OAuth fixture-access", request.headers[HttpHeaders.Authorization])
+            when (path) {
+                "/account/status" -> json("""{"result":{"account":{"uid":123,"displayName":"Fixture"},"plus":{"has_plus":true}}}""")
+                "/users/123/likes/tracks" -> json("""{"result":{"library":{"tracks":[]}}}""")
+                "/users/123/playlists/list", "/users/123/likes/playlists" -> json("""{"result":[]}""")
+                "/users/123/likes/albums" -> {
+                    assertEquals("true", request.url.parameters["rich"])
+                    json("""{"result":[{"album":{"id":"a1","title":"Fixture shelf A","year":2024}},{"id":"a2","title":"Fixture shelf B"},{"id":"a3","title":"Malformed shelf"}]}""")
+                }
+                "/albums/a1/with-tracks" -> {
+                    staleStarted.complete(Unit)
+                    withContext(NonCancellable) { staleRelease.await() }
+                    json("""{"result":{"id":"a1","title":"Late album A","volumes":[[${trackJson(18,"Late A track")}]]}}""")
+                }
+                "/albums/a2/with-tracks" -> json("""{"result":{"id":"a2","title":"Native album B","year":2026,"genre":"fixture genre","volumes":[[${trackJson(21,"Disc one")}],[${trackJson(22,"Disc two")}]]}}""")
+                "/albums/a3/with-tracks" -> if (brokenReads.incrementAndGet() == 1)
+                    json("""{"result":{"id":"a3","title":"Malformed shelf","volumes":[[{},null]]}}""")
+                    else json("""{"result":{"id":"a3","title":"Recovered shelf","volumes":[[${trackJson(31,"Recovered track")}]]}}""")
+                "/search" -> json("""{"result":{"tracks":{"results":[${trackJson(13,"Fixture search result")}]}}}""")
+                "/albums/a13/with-tracks" -> json("""{"result":{"id":"a13","title":"Search result album","volumes":[[${trackJson(33,"Search album track")}]]}}""")
+                else -> error("Unexpected synthetic request $path")
+            }
+        })
+        try {
+            val store = MemoryTokensStore(YandexTokens("fixture-access"))
+            setContent {
+                BeyGramTheme {
+                    MaterialTheme {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            YandexMusicPanel(rememberPanelPlayer(), transportOverride = net,
+                                configOverride = YandexMusicConfig(clientId = "fixture", clientSecret = "fixture"),
+                                tokensStoreOverride = store, openUrlOverride = { false })
+                        }
+                    }
+                }
+            }
+            fun waitText(title: String) = waitUntil(timeoutMillis = 6_000) {
+                onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+            }
+            fun album(id: String) = onNodeWithTag("yandexAlbum-$id").performScrollTo().performClick()
+            fun back() = onNodeWithTag("yandexCollectionBack").performScrollTo().performClick()
+            waitText("Fixture shelf B")
+            album("a1")
+            waitUntil(timeoutMillis = 6_000) { staleStarted.isCompleted }
+            back()
+            album("a2")
+            waitText("Disc two")
+            onNodeWithText("Native album B").assertExists()
+            onNodeWithText("2026", substring = true).assertExists()
+            assertTrue(onNodeWithText("Disc one").fetchSemanticsNode().boundsInRoot.top <
+                onNodeWithText("Disc two").fetchSemanticsNode().boundsInRoot.top)
+            staleRelease.complete(Unit)
+            waitForIdle()
+            onNodeWithText("Disc two").assertExists()
+            onNodeWithText("Late A track").assertDoesNotExist()
+            back()
+            album("a3")
+            waitText("Сервис вернул неподдерживаемый ответ.")
+            onNodeWithText("В этом списке пока нет доступных треков.").assertDoesNotExist()
+            back()
+            album("a3")
+            waitText("Recovered track")
+            onNodeWithText("Сервис вернул неподдерживаемый ответ.").assertDoesNotExist()
+            back()
+            onNodeWithTag("yandexSearchField").performScrollTo().performTextInput("fixture")
+            waitText("Fixture search result")
+            onNodeWithTag("yandexOpenAlbum-13", useUnmergedTree = true).performScrollTo().performClick()
+            waitText("Search album track")
+            onNodeWithText("Search result album").assertExists()
+            onNodeWithText("← К поиску").assertExists()
+            back()
+            onNodeWithText("Fixture search result").assertExists()
+            assertEquals(listOf("/albums/a1/with-tracks", "/albums/a2/with-tracks", "/albums/a3/with-tracks", "/albums/a3/with-tracks", "/albums/a13/with-tracks"),
+                paths.filter { it.startsWith("/albums/") })
+            assertTrue(paths.none { it.contains("download-info") })
+        } finally { staleRelease.complete(Unit); net.close() }
+    }
+
+    @Test
+    fun albumOccurrencesUseExactIndexQueueIdentityAndRetireLateResolutionOnBackOrLogout() = runDesktopComposeUiTest(900, 1800) {
+        val paths = CopyOnWriteArrayList<String>()
+        val firstLate = CompletableDeferred<Unit>()
+        val firstRelease = CompletableDeferred<Unit>()
+        val secondLate = CompletableDeferred<Unit>()
+        val secondRelease = CompletableDeferred<Unit>()
+        val heldReads = AtomicInteger()
+        fun phase(name: String) = println("ALBUM_OCCURRENCE_STEP $name")
+        phase("fixture-created")
+        val deck = object : MusicDeck {
+            override val supportsCatalogStreams = true
+            val loads = AtomicInteger()
+            @Volatile var playing = false
+            override suspend fun load(media: MusicMedia) { loads.incrementAndGet(); playing = false }
+            override fun resume() { playing = true }
+            override fun pause() { playing = false }
+            override fun snapshot() = DeckState(0, 180_000L, playing)
+            override fun clear() { playing = false }
+        }
+        val net = MusicTransport(MockEngine { request ->
+            val path = request.url.encodedPath
+            paths += path
+            assertEquals("OAuth fixture-access", request.headers[HttpHeaders.Authorization])
+            when (path) {
+                "/account/status" -> json("""{"result":{"account":{"uid":123,"displayName":"Fixture"},"plus":{"has_plus":true}}}""")
+                "/users/123/likes/tracks" -> json("""{"result":{"library":{"tracks":[]}}}""")
+                "/users/123/playlists/list", "/users/123/likes/playlists" -> json("""{"result":[]}""")
+                "/users/123/likes/albums" -> json("""{"result":[{"id":"a","title":"Album A"},{"id":"b","title":"Album B"}]}""")
+                "/albums/a/with-tracks" -> json("""{"result":{"id":"a","title":"Album A","volumes":[[${trackJson(2,"First occurrence")},${trackJson(1,"Middle track")}],[${trackJson(2,"Third occurrence")}]]}}""")
+                "/albums/b/with-tracks" -> json("""{"result":{"id":"b","title":"Album B","volumes":[[${trackJson(2,"Other album first")},${trackJson(1,"Other middle")}]]}}""")
+                "/tracks/2/download-info" -> json("""{"result":[{"codec":"mp3","direct":true,"url":"https://storage.music.yandex.net/fixture.mp3"}]}""")
+                "/tracks/1/download-info" -> {
+                    if (heldReads.incrementAndGet() == 1) {
+                        firstLate.complete(Unit)
+                        withContext(NonCancellable) { firstRelease.await() }
+                    } else {
+                        secondLate.complete(Unit)
+                        withContext(NonCancellable) { secondRelease.await() }
+                    }
+                    json("""{"result":[{"codec":"mp3","direct":true,"url":"https://storage.music.yandex.net/late-fixture.mp3"}]}""")
+                }
+                else -> error("Unexpected synthetic request $path")
+            }
+        })
+        try {
+            val store = MemoryTokensStore(YandexTokens("fixture-access"))
+            lateinit var player: MusicSession
+            phase("mount")
+            setContent {
+                val playerScope = rememberCoroutineScope()
+                val instance = remember(playerScope) { MusicSession(deck, playerScope) }
+                SideEffect { player = instance }
+                BeyGramTheme {
+                    MaterialTheme {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            YandexMusicPanel(instance, transportOverride = net,
+                                configOverride = YandexMusicConfig(clientId = "fixture", clientSecret = "fixture"),
+                                tokensStoreOverride = store, openUrlOverride = { false })
+                        }
+                    }
+                }
+            }
+            fun waitText(title: String) = waitUntil(timeoutMillis = 6_000) {
+                onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+            }
+            fun album(id: String) {
+                phase("album-$id-scroll")
+                val card = onNodeWithTag("yandexAlbum-$id").performScrollTo()
+                phase("album-$id-click")
+                card.performClick()
+            }
+            fun track(index: Int, active: Boolean = false) {
+                phase("track-$index-$active-scroll")
+                val row = onNodeWithTag(if (active) "yandexActiveAlbumTrack-$index" else "yandexAlbumTrack-$index").performScrollTo()
+                phase("track-$index-$active-click")
+                row.performClick()
+            }
+            fun back() {
+                phase("back-scroll")
+                val button = onNodeWithTag("yandexCollectionBack").performScrollTo()
+                phase("back-click")
+                button.performClick()
+            }
+            fun waitPlaying(index: Int, loads: Int) = waitUntil(timeoutMillis = 6_000) {
+                player.queueIndex == index && player.status.playing && deck.loads.get() == loads && !player.busy
+            }
+            phase("wait-shelf")
+            waitText("Album A")
+            album("a")
+            phase("wait-a-details")
+            waitText("Third occurrence")
+            track(2)
+            phase("wait-playing-third")
+            waitPlaying(2, 1)
+            onNodeWithTag("yandexActiveAlbumTrack-2").assertExists()
+            onNodeWithTag("yandexAlbumTrack-0").assertExists()
+            runOnIdle {
+                assertEquals(listOf("First occurrence", "Middle track", "Third occurrence"), player.queue.map { it.title })
+                assertEquals(3, player.queue.map { it.key }.distinct().size)
+            }
+            track(0)
+            phase("wait-playing-first")
+            waitPlaying(0, 2)
+            onNodeWithTag("yandexActiveAlbumTrack-0").assertExists()
+            assertEquals(2, paths.count { it == "/tracks/2/download-info" })
+            track(0, active = true)
+            phase("wait-toggle-pause")
+            waitUntil(timeoutMillis = 6_000) { !player.status.playing && !player.busy }
+            assertEquals(2, deck.loads.get())
+            assertEquals(2, paths.count { it == "/tracks/2/download-info" })
+
+            back()
+            album("b")
+            phase("wait-b-details")
+            waitText("Other album first")
+            onNodeWithTag("yandexActiveAlbumTrack-0").assertDoesNotExist()
+            track(0)
+            phase("wait-playing-other-album")
+            waitPlaying(0, 3)
+            assertEquals(3, paths.count { it == "/tracks/2/download-info" })
+            assertEquals("Other album first", player.currentTrack?.title)
+            phase("capture-old-page")
+            val stalePageClick = onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Слушать" }.action
+            // The identical real action is accepted while attached and then
+            // rejected after Back; it is not the detached framework click node.
+            runOnIdle { assertTrue(stalePageClick()) }
+            waitUntil(timeoutMillis = 6_000) { firstLate.isCompleted }
+            back()
+            album("a")
+            waitText("Third occurrence")
+            phase("release-old-page")
+            firstRelease.complete(Unit)
+            waitForIdle()
+            assertEquals(3, deck.loads.get())
+            assertEquals("Other album first", player.currentTrack?.title)
+            onNodeWithTag("yandexActiveAlbumTrack-0").assertDoesNotExist()
+            runOnIdle { assertTrue(!stalePageClick()) }
+            waitForIdle()
+            assertEquals(1, paths.count { it == "/tracks/1/download-info" })
+
+            // The old delayed result cannot start music after the owner has logged out.
+            // Wait for the first resolver's UI to retire before launching this request.
+            waitUntil(timeoutMillis = 6_000) {
+                onAllNodesWithTag("yandexAlbumTrack-1").fetchSemanticsNodes().isNotEmpty() &&
+                    onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true).fetchSemanticsNode().config.contains(SemanticsActions.CustomActions)
+            }
+            phase("capture-old-owner")
+            val staleOwnerClick = onNodeWithTag("yandexAlbumTrack-1", useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Слушать" }.action
+            runOnIdle { assertTrue(staleOwnerClick()) }
+            waitUntil(timeoutMillis = 6_000) { secondLate.isCompleted }
+            phase("logout")
+            onNodeWithText("Выйти").performScrollTo().performClick()
+            waitUntil(timeoutMillis = 6_000) { onAllNodesWithTag("yandexSignInStart").fetchSemanticsNodes().isNotEmpty() }
+            phase("release-old-owner")
+            secondRelease.complete(Unit)
+            runOnIdle { assertTrue(!staleOwnerClick()) }
+            waitForIdle()
+            assertEquals(2, paths.count { it == "/tracks/1/download-info" })
+            assertEquals(3, deck.loads.get())
+            assertEquals(null, store.tokens)
+            assertTrue(player.queue.isEmpty())
+        } finally { firstRelease.complete(Unit); secondRelease.complete(Unit); net.close() }
+    }
+
+    @Test
     fun contradictoryRefreshedAccountRemovesOldLibraryAndRequiresExplicitLogin() = runDesktopComposeUiTest(900,1800) {
         val requests = CopyOnWriteArrayList<String>()
         val net = MusicTransport(MockEngine { request ->
@@ -309,7 +568,7 @@ class YandexMusicPanelTest {
                 path == "/users/123/likes/tracks" -> json("""{"result":{"library":{"tracks":[{"id":"10"}]}}}""")
                 path == "/tracks" -> json("""{"result":[${trackJson(10,"Old liked fixture")}]}""")
                 path == "/users/123/playlists/list" -> json("""{"result":[{"kind":7,"title":"Old own fixture"}]}""")
-                path == "/users/123/likes/playlists" -> json("""{"result":[]}""")
+                path in setOf("/users/123/likes/playlists", "/users/123/likes/albums") -> json("""{"result":[]}""")
                 path == "/users/123/playlists/7" && auth == "OAuth fixture-old" -> json("{}",HttpStatusCode.Unauthorized)
                 path == "/token" -> json("""{"access_token":"fixture-new","refresh_token":"fixture-new-refresh","expires_in":3600}""")
                 path == "/account/status" && auth == "OAuth fixture-new" ->
@@ -410,7 +669,7 @@ class YandexMusicPanelTest {
                     json("""{"result":{"account":{"uid":123,"displayName":"Fixture"},"plus":{"has_plus":true}}}""")
                 path == "/users/123/likes/tracks" -> json("""{"result":{"library":{"tracks":[]}}}""")
                 path == "/users/123/playlists/list" -> json("""{"result":[{"kind":7,"title":"Fixture shelf"}]}""")
-                path == "/users/123/likes/playlists" -> json("""{"result":[]}""")
+                path in setOf("/users/123/likes/playlists", "/users/123/likes/albums") -> json("""{"result":[]}""")
                 path == "/tracks/10/download-info" && auth == "OAuth fixture-old" -> json("{}",HttpStatusCode.Unauthorized)
                 path == "/token" -> {
                     refreshEntered.complete(Unit)

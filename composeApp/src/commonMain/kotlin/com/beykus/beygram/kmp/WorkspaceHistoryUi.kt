@@ -6,6 +6,7 @@ import androidx.compose.material.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.beykus.beygram.kmp.drafts.TextDraftSession
@@ -14,8 +15,19 @@ import com.beykus.beygram.kmp.drafts.TextDraftView
 import com.beykus.beygram.kmp.search.ChatSearchGateway
 import com.beykus.beygram.kmp.search.ChatSearchSession
 import com.beykus.beygram.kmp.search.ChatSearchWindow
+import com.beykus.beygram.kmp.search.GlobalSearchSessionState
 import com.beykus.beygram.kmp.ui.UiTextDraftBinding
 import kotlinx.coroutines.*
+
+/** A prepared global hit stays bound to its exact source search and owner.
+ * Nothing is installed until the target chat's own timeline is mounted. */
+internal class GlobalHistoricalJump(
+    val previous: ChatRow?, val previousArchive: Boolean, val target: ChatRow, val window: ChatSearchWindow,
+    val nativeSession: ChatSearchSession, val search: GlobalSearchSessionState,
+    val ownerCurrent: () -> Boolean, val sourceCurrent: () -> Boolean,
+) {
+    val sameChat: Boolean get() = previous?.id == target.id
+}
 
 /** One selected-chat route. Snapshot fields retain the same lifetime as the
  * selected-chat timeline; native authority remains with the exact session. */
@@ -47,10 +59,14 @@ internal class HistoricalChatRoute {
         onInstalled: () -> Unit,
     ): Boolean {
         val revision = searchSession.ownerRevision
-        fun authorized(): Boolean = ownerCurrent() && searchSession.chatId == chatId &&
+        suspend fun authorized(): Boolean = ownerCurrent() && searchSession.chatId == chatId &&
             searchSession.isCurrent() && window.chatId == chatId &&
             ((searchSession as? PreviewConcealmentSource)?.previewConcealment?.value?.version ?: 0L) == window.previewVersion &&
             gateway.chatSearchIdentityVerified.value &&
+            gateway.chatSearchOwnerRevision.value == revision && searchSession.isWindowCurrent(window) &&
+            // isWindowCurrent may suspend; repeat the local and native identity gates.
+            ownerCurrent() && searchSession.isCurrent() && gateway.chatSearchIdentityVerified.value &&
+            ((searchSession as? PreviewConcealmentSource)?.previewConcealment?.value?.version ?: 0L) == window.previewVersion &&
             gateway.chatSearchOwnerRevision.value == revision
         if (!authorized() || draftResumePending() || voiceBusy()) return false
         val draft = draftProvider()
@@ -63,9 +79,10 @@ internal class HistoricalChatRoute {
             // The exact native identity lock also admits draft fetch/write/send.
             if (draft != null && !draft.setHistoricalHold(true)) return false
             currentCoroutineContext().ensureActive()
-            if (transition != opening || !authorized() ||
-                (draft != null && draftProvider() !== draft) || voiceBusy() ||
-                !replaceWindow()) return false
+            if (transition != opening || !authorized() || transition != opening ||
+                (draft != null && draftProvider() !== draft) || voiceBusy()) return false
+            currentCoroutineContext().ensureActive()
+            if (!replaceWindow()) return false
             session = searchSession
             anchorId = window.targetId
             ownerRevision = revision
@@ -127,12 +144,31 @@ internal fun buildWorkspaceDraftBinding(
     )
 }
 
-internal fun workspaceHistoricalBanner(active: Boolean, onLatest: () -> Unit): (@Composable () -> Unit)? =
+internal fun workspaceHistoricalBanner(active: Boolean, revoked: Boolean = false, onLatest: () -> Unit): (@Composable () -> Unit)? =
     if (!active) null else ({
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Найденное сообщение\nДля отправки вернитесь к последним", modifier = Modifier.weight(1f))
-            TextButton(onClick = onLatest, modifier = Modifier.testTag("chatSearchLatest")) {
-                Text("К последним сообщениям")
+        BoxWithConstraints(Modifier.fillMaxWidth().testTag("chatSearchHistoricalBanner").padding(horizontal = 8.dp)) {
+            val text = if (revoked) "Контекст больше недоступен. Доступ изменился."
+                else "Найденное сообщение\nДля отправки вернитесь к последним"
+            val textTag = if (revoked) "globalMessageRevoked" else "chatSearchHistoricalText"
+            // The chat pane may be much narrower than the window (and font scale
+            // may be enlarged). Keep the text at full width rather than letting
+            // the action's intrinsic width leave a few characters per line.
+            val stacked = maxWidth < 440.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            if (stacked) {
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Text(text, modifier = Modifier.fillMaxWidth().testTag(textTag))
+                    TextButton(onClick = onLatest,
+                        modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).testTag("chatSearchLatest")) {
+                        Text("К последним сообщениям")
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(text, modifier = Modifier.weight(1f).testTag(textTag))
+                    TextButton(onClick = onLatest, modifier = Modifier.testTag("chatSearchLatest")) {
+                        Text("К последним сообщениям")
+                    }
+                }
             }
         }
     })
