@@ -130,6 +130,17 @@ internal class TdChatFoldersController(
     private val publishLock = Mutex()
     private val chatCache = mutableMapOf<Long, FolderChatItem>()
     private val chatVersions = mutableMapOf<Long, Long>()
+    // Marker freshness is independent of unrelated title/count/position changes.
+    // Positive explicit Update proof is distinct from a full snapshot receipt.
+    private data class MarkerStamp(val version: Long = 0L, val positiveUpdate: Boolean = false)
+    private val markerStamps = mutableMapOf<Long, MarkerStamp>()
+    private fun markerStampLocked(chatId: Long): MarkerStamp = markerStamps[chatId] ?: MarkerStamp()
+    private fun bumpMarkerLocked(chatId: Long, positiveUpdate: Boolean = false) {
+        markerStamps[chatId] = MarkerStamp(markerStampLocked(chatId).version + 1, positiveUpdate)
+    }
+    private fun observeFullMarkerLocked(previous: FolderChatItem?, updated: FolderChatItem) {
+        if (previous?.isMarkedAsUnread != updated.isMarkedAsUnread) bumpMarkerLocked(updated.id)
+    }
     private val refreshedChatIds = mutableSetOf<Long>()
     private val folderUnreadCounts = mutableMapOf<Int, Int>()
     private val folderLocks = mutableMapOf<Int, Mutex>()
@@ -552,7 +563,7 @@ internal class TdChatFoldersController(
                 val before = readUnreadState(access, target, chatId, generation, token)
                     ?: error("Не удалось проверить отметку чата")
                 require(!before.marked && before.unreadCount == 0 && before.member) { "Чат уже непрочитан или недоступен" }
-                var attempted = false
+                var dispatchedMarkerVersion: Long? = null
                 val response = withTimeoutOrNull(ARCHIVE_MOVE_RPC_TIMEOUT_MS) {
                     runCatchingExceptCancellation {
                         access.dispatchChecked(ToggleChatIsMarkedAsUnread(chatId = chatId, isMarkedAsUnread = true)) {
@@ -560,23 +571,40 @@ internal class TdChatFoldersController(
                                 val valid = access.current() && generation == epoch &&
                                     unreadRequests[chatId] === token && canDispatch() && selected() &&
                                     selectedVersion == selectionVersion && available() &&
-                                    (chatVersions[chatId] ?: 0L) == before.version
-                                if (valid) attempted = true
+                                    (chatVersions[chatId] ?: 0L) == before.version &&
+                                    markerStampLocked(chatId).version == before.markerVersion
+                                if (valid) dispatchedMarkerVersion = before.markerVersion
                                 valid
                             }
                         }
                     }
                 }
                 access.requireCurrent()
-                if (!attempted) {
+                val dispatched = dispatchedMarkerVersion
+                if (dispatched == null) {
                     response?.getOrThrow()
                     error("Состояние списка изменилось")
                 }
-                // An acknowledgement is not proof: fresh authoritative native
-                // state or a newer Update must show the marker. Never resend.
-                val after = readUnreadState(access, target, chatId, generation, token, acceptNewer = true)
-                check(after?.marked == true) { "Telegram не подтвердил отметку чата" }
-                access.requireCurrent()
+                // Acknowledgement is not proof. A bounded fresh GetChat or a
+                // positive explicit native marker Update after this dispatch is
+                // sufficient; a failing/hanging readback must not discard that Update.
+                val after = runCatchingExceptCancellation {
+                    readUnreadState(access, target, chatId, generation, token, acceptNewer = true)
+                }.getOrNull()
+                val confirmed = cacheLock.withLock {
+                    access.requireCurrent()
+                    if (generation != epoch || unreadRequests[chatId] !== token) throw ArchiveOwnerChanged()
+                    val stamp = markerStampLocked(chatId)
+                    chatCache[chatId]?.isMarkedAsUnread == true &&
+                        (after?.marked == true || (stamp.version > dispatched && stamp.positiveUpdate))
+                }
+                check(confirmed) { "Telegram не подтвердил отметку чата" }
+                publishListsNow(fullRebuild = false)
+                cacheLock.withLock {
+                    access.requireCurrent()
+                    if (generation != epoch || unreadRequests[chatId] !== token) throw ArchiveOwnerChanged()
+                    check(chatCache[chatId]?.isMarkedAsUnread == true) { "Telegram не подтвердил отметку чата" }
+                }
             } finally {
                 withContext(NonCancellable) {
                     cacheLock.withLock {
@@ -592,7 +620,9 @@ internal class TdChatFoldersController(
         task.await()
     }
 
-    private data class UnreadState(val marked: Boolean, val unreadCount: Int, val member: Boolean, val version: Long)
+    private data class UnreadState(
+        val marked: Boolean, val unreadCount: Int, val member: Boolean, val version: Long, val markerVersion: Long,
+    )
 
     private suspend fun readUnreadState(
         access: ArchiveAccess, target: ChatListFilterTarget, chatId: Long,
@@ -601,7 +631,7 @@ internal class TdChatFoldersController(
         val start = cacheLock.withLock {
             access.requireCurrent()
             if (generation != epoch || unreadRequests[chatId] !== token) throw ArchiveOwnerChanged()
-            chatVersions[chatId] ?: 0L
+            (chatVersions[chatId] ?: 0L) to markerStampLocked(chatId).version
         }
         val chat = withTimeoutOrNull(ARCHIVE_RECONCILE_TIMEOUT_MS) {
             access.dispatch(GetChat(chatId = chatId)) as Chat
@@ -612,19 +642,28 @@ internal class TdChatFoldersController(
             if (generation != epoch || unreadRequests[chatId] !== token) throw ArchiveOwnerChanged()
             val version = chatVersions[chatId] ?: 0L
             val previous = chatCache[chatId] ?: return@withLock null
-            // Preserve any newer update even if a stale GetChat arrives late.
-            if (version != start) return@withLock if (acceptNewer)
-                UnreadState(previous.isMarkedAsUnread, previous.unreadCount, previous.pinPosition(target) != null, version)
-            else null
+            val markerVersion = markerStampLocked(chatId).version
+            // Pre-dispatch still needs an exact current full row for membership
+            // and unread-count checks. Post-dispatch, unrelated row changes
+            // cannot hide a valid native marker from this fresh GetChat.
+            if (!acceptNewer && (version != start.first || markerVersion != start.second)) return@withLock null
+            // Any newer marker observation (even an equal explicit Update)
+            // dominates an older GetChat result. Preserve the current row.
+            if (markerVersion != start.second)
+                return@withLock UnreadState(previous.isMarkedAsUnread, previous.unreadCount,
+                    previous.pinPosition(target) != null, version, markerVersion)
             // This targeted reread installs ONLY the independent marker.
             // Neither unread message counts nor list positions are fabricated.
             if (previous.isMarkedAsUnread != chat.isMarkedAsUnread) {
-                chatCache[chatId] = previous.copy(isMarkedAsUnread = chat.isMarkedAsUnread)
+                val updated = previous.copy(isMarkedAsUnread = chat.isMarkedAsUnread)
+                observeFullMarkerLocked(previous, updated)
+                chatCache[chatId] = updated
                 chatVersions[chatId] = version + 1
                 pendingChangedIds += chatId
             }
             UnreadState(chat.isMarkedAsUnread, chat.unreadCount.coerceAtLeast(0),
-                chat.positions.any { it.list == target.toChatList() && it.order > 0L }, chatVersions[chatId] ?: version)
+                chat.positions.any { it.list == target.toChatList() && it.order > 0L },
+                chatVersions[chatId] ?: version, markerStampLocked(chatId).version)
         }
         access.requireCurrent()
         publishListsNow(fullRebuild = false)
@@ -690,6 +729,7 @@ internal class TdChatFoldersController(
             if ((chatVersions[chatId] ?: 0L) != startVersion) return@withLock false
             val existing = chatCache[chatId]
             if (existing != item) {
+                observeFullMarkerLocked(existing, item)
                 chatCache[chatId] = item
                 chatVersions[chatId] = startVersion + 1
                 if (existing == null) pendingFullRebuild = true else pendingChangedIds += chatId
@@ -735,6 +775,7 @@ internal class TdChatFoldersController(
                 }
                 refreshedChatIds += item.id
                 if (merged != existing) {
+                    observeFullMarkerLocked(existing, merged)
                     chatCache[item.id] = merged
                     chatVersions[item.id] = currentVersion + 1
                     changedIds += item.id
@@ -779,6 +820,7 @@ internal class TdChatFoldersController(
             resolveHeldMoveLocked(chat.id)
             if (existing == item) false else {
                 val isNew = existing == null
+                observeFullMarkerLocked(existing, item)
                 chatCache[chat.id] = item
                 chatVersions[chat.id] = (chatVersions[chat.id] ?: 0L) + 1
                 if (isNew) pendingFullRebuild = true else pendingChangedIds += chat.id
@@ -1006,6 +1048,7 @@ internal class TdChatFoldersController(
         cacheLock.withLock {
             if (!access.current() || chatId == 0L) return@withLock
             // An identical native marker also fences older GetChat responses.
+            bumpMarkerLocked(chatId, positiveUpdate = marked)
             chatVersions[chatId] = (chatVersions[chatId] ?: 0L) + 1
             val previous = chatCache[chatId]
             if (previous == null) missing = true
@@ -1058,6 +1101,7 @@ internal class TdChatFoldersController(
                     if (currentVersion == startVersion) resolveHeldMoveLocked(chatId)
                     if (merged == existing) false else {
                         val isNew = existing == null
+                        observeFullMarkerLocked(existing, merged)
                         chatCache[chatId] = merged
                         chatVersions[chatId] = currentVersion + 1
                         if (isNew) pendingFullRebuild = true else pendingChangedIds += chatId
@@ -1309,6 +1353,7 @@ internal class TdChatFoldersController(
             cacheLock.withLock {
                 chatCache.clear()
                 chatVersions.clear()
+                markerStamps.clear()
                 refreshedChatIds.clear()
                 folderUnreadCounts.clear()
                 folderLocks.clear()

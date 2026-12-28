@@ -156,6 +156,7 @@ internal class EngineTdFixture(
     @Volatile var autoMarkUnreadOnRequest = false
     @Volatile var rejectMarkUnread = false
     @Volatile var emitMarkUnreadUpdate = true
+    @Volatile var deferMarkUnreadReadback = false
     val contactIds = mutableListOf<Long>()
     val contactUsers = mutableMapOf<Long, Triple<String, String, String>>()
     val searchContactIds = mutableListOf<Long>()
@@ -924,6 +925,7 @@ internal class EngineTdFixture(
                 if (rejectMarkUnread || !marked || id !in chatIds) answer(error(400, "Fixture unread rejected"))
                 else {
                     if (autoMarkUnreadOnRequest) setFixtureMarkedUnread(id, true, emitMarkUnreadUpdate)
+                    if (deferMarkUnreadReadback) deferredGetChatIds += id
                     answer(ok())
                 }
             }
