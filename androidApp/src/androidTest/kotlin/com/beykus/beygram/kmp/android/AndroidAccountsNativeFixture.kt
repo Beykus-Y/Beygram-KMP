@@ -29,6 +29,8 @@ internal class AndroidAccountsNativeFixture(
     private val biosByOwner = ConcurrentHashMap<Long,String>()
     @Volatile var ownBioFixture = false
     private val drafts = ConcurrentHashMap<String,JSONObject>()
+    private val muteSettings = ConcurrentHashMap<String,JSONObject>()
+    @Volatile var muteFixture = false
     @Volatile var currentClientId = 0
     @Volatile var globalHistoryFixture = false
     @Volatile var deferClose = false
@@ -70,7 +72,10 @@ internal class AndroidAccountsNativeFixture(
             else if (owner(client) == 900001L) "Primary fixture" else "Secondary fixture",
             "type" to td("chatTypePrivate","user_id" to id),
             "positions" to JSONArray().put(td("chatPosition","list" to td("chatListMain"),"order" to 100L,"is_pinned" to false)),
-            "permissions" to td("chatPermissions"),"notification_settings" to td("chatNotificationSettings"),
+            "permissions" to td("chatPermissions"),"notification_settings" to if (muteFixture)
+                muteSettings["${owner(client)}:$id"]?.let { JSONObject(it.toString()) }
+                    ?: td("chatNotificationSettings","use_default_mute_for" to true,"sound_id" to 721L,"show_preview" to true)
+                else td("chatNotificationSettings"),
             "available_reactions" to td("chatAvailableReactionsAll"),"video_chat" to td("videoChat"))
         pathByClient[client]?.let { drafts[it] }?.let { result.put("draft_message",it) }
         return result
@@ -181,6 +186,12 @@ internal class AndroidAccountsNativeFixture(
                 answer(td("chats","total_count" to if (archive) 0 else 1,"chat_ids" to if (archive) JSONArray() else JSONArray().put(42L)))
             }
             "getChat" -> answer(chat(clientId,json.getLong("chat_id")))
+            "getScopeNotificationSettings" -> if (muteFixture) answer(td("scopeNotificationSettings","mute_for" to 600)) else answer(ok())
+            "setChatNotificationSettings" -> if (muteFixture) {
+                val id = json.getLong("chat_id")
+                muteSettings["${owner(clientId)}:$id"] = JSONObject(json.getJSONObject("notification_settings").toString())
+                answer(ok())
+            } else answer(ok())
             "getChatHistory" -> {
                 val rows = JSONArray()
                 if (globalHistoryFixture && json.getLong("chat_id") == 43L) {

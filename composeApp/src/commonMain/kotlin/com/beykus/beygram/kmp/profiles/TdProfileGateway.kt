@@ -9,7 +9,6 @@ import com.beykus.beygram.kmp.PreviewConcealmentSnapshot
 import com.beykus.beygram.kmp.PreviewConcealmentSource
 import com.beykus.beygram.kmp.emptyPreviewConcealmentFlow
 import kotlinx.coroutines.flow.StateFlow
-import com.beykus.beygram.kmp.runCatchingExceptCancellation
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import kotlinx.coroutines.CancellationException
@@ -49,29 +48,6 @@ internal class TdProfileGateway(
     ) : this({ td }, onChatSeen, avatarRef, scopeMedia, selfAvatarRef)
 
     private val td: TdClient get() = tdProvider()
-
-    override suspend fun setMuted(chatId: Long, muted: Boolean): Result<Unit> = runCatchingExceptCancellation {
-        val settings = ChatNotificationSettings(
-            useDefaultMuteFor = false,
-            muteFor = if (muted) MUTE_FOREVER_SECONDS else 0,
-            useDefaultSound = true,
-            soundId = 0L,
-            useDefaultShowPreview = true,
-            showPreview = false,
-            useDefaultMuteStories = true,
-            muteStories = false,
-            useDefaultStorySound = true,
-            storySoundId = 0L,
-            useDefaultShowStoryPoster = true,
-            showStoryPoster = false,
-            useDefaultDisablePinnedMessageNotifications = true,
-            disablePinnedMessageNotifications = false,
-            useDefaultDisableMentionNotifications = true,
-            disableMentionNotifications = false,
-        )
-        td.send(SetChatNotificationSettings(chatId = chatId, notificationSettings = settings))
-        Unit
-    }
 
     override suspend fun selfProfile(): ProfileInfo? {
         val user = try {
@@ -470,7 +446,6 @@ internal class TdProfileGateway(
         const val PREVIEW_MEMBERS = 10
         const val MEMBER_RESOLVE_CONCURRENCY = 8
         const val AVATAR_MAX_BYTES = 2L * 1024L * 1024L
-        const val MUTE_FOREVER_SECONDS = Int.MAX_VALUE
         val URL_PATTERN = Regex("https?://[^\\s]+")
     }
 }
