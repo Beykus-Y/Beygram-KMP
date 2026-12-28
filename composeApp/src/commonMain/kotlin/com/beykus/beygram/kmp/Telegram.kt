@@ -94,6 +94,13 @@ interface Telegram : AutoCloseable {
         sendDocument(chat, document, expectedAuthEpoch, canDispatch)
     }
 
+    /** Video is opt-in: a non-native gateway may not silently turn it into a document. */
+    val supportsVideoAttachments: Boolean get() = false
+    suspend fun sendVideoAttachment(
+        chat: Long, document: LocalDocument, expectedAuthEpoch: Long?,
+        caption: String = "", replyTo: Long? = null, canDispatch: () -> Boolean,
+    ): Unit = throw DocumentNotQueuedException()
+
     /** Explicit attachment owner captured when the chat draft was created. Legacy gateways retain their contract. */
     suspend fun sendDocument(chat: Long, document: LocalDocument, expectedAuthEpoch: Long?) {
         if (expectedAuthEpoch != null && authEpoch?.value != expectedAuthEpoch) throw DocumentNotQueuedException()

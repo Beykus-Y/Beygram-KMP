@@ -17,6 +17,7 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.asImageBitmap
 import com.beykus.beygram.kmp.LocalPhoto
+import com.beykus.beygram.kmp.LocalVideo
 import com.beykus.beygram.kmp.validAttachmentPhoto
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -64,15 +65,20 @@ internal fun rememberDocuments(context: Context, accountHome: File = context.noB
             }
 
             override val supportsPhotos = true
+            override val supportsVideos = true
             override suspend fun chooseMany(): List<LocalDocument> = choose(photos = false)
             override suspend fun choosePhotos(): List<LocalDocument> = choose(photos = true)
+            override suspend fun chooseVisualMedia(): List<LocalDocument> = choose(photos = true, allowVideo = true)
 
-            private suspend fun choose(photos: Boolean): List<LocalDocument> {
+            private suspend fun choose(photos: Boolean, allowVideo: Boolean = false): List<LocalDocument> {
                 check(choice.current == null) { "Выбор документа уже открыт" }
                 val request = CompletableDeferred<List<Uri>>()
                 choice.current = request
                 try {
-                    if (photos) visual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    if (photos) visual.launch(PickVisualMediaRequest(
+                        if (allowVideo) ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                        else ActivityResultContracts.PickVisualMedia.ImageOnly
+                    ))
                     else launcher.launch(arrayOf("*/*"))
                 }
                 catch (e: Exception) { choice.current = null; throw e }
@@ -87,7 +93,7 @@ internal fun rememberDocuments(context: Context, accountHome: File = context.noB
                     // cancellation at the IO→UI dispatcher boundary.
                     for (uri in uris) {
                         currentCoroutineContext().ensureActive()
-                        stageDocument(appContext, accountHome, uri, photos) { staged += it }
+                        stageDocument(appContext, accountHome, uri, photos, allowVideo) { staged += it }
                     }
                     currentCoroutineContext().ensureActive()
                     return staged.toList()
@@ -130,7 +136,7 @@ private fun unaliasedTree(root: File): Boolean {
 
 /** Grant is from the user's pick only. Copy into our private, bounded cache for TDLib's asynchronous read. */
 private suspend fun stageDocument(
-    context: Context, accountHome: File, uri: Uri, photos: Boolean, staged: (LocalDocument) -> Unit,
+    context: Context, accountHome: File, uri: Uri, photos: Boolean, allowVideo: Boolean, staged: (LocalDocument) -> Unit,
 ): LocalDocument = withContext(Dispatchers.IO) {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
     copyMutex.withLock {
@@ -170,8 +176,7 @@ private suspend fun stageDocument(
             }
             if (total == 0L) throw DocumentSelectionException(DocumentError.Empty)
             val remaining = MAX_OUTBOX - root.walkTopDown().filter(File::isFile).sumOf(File::length) - 512L
-            val photo = if (photos) prepareAndroidPhoto(target, folder, remaining) else null
-            ownedDocument(folder,target, photo).also(staged)
+            prepareAndroidAttachment(folder, target, remaining, photos, allowVideo).also(staged)
         } catch (e: Exception) {
             folder.deleteRecursively()
             throw e
@@ -179,7 +184,22 @@ private suspend fun stageDocument(
     }
 }
 
-private fun ownedDocument(folder: File, content: File, photo: LocalPhoto? = null): LocalDocument {
+/**
+ * The picker has already copied this file into its private folder. Keeping the
+ * actual visual/file preparation in one entry point lets the Android fixture
+ * exercise the same photo-only and combined visual imports without a live picker.
+ */
+internal fun prepareAndroidAttachment(
+    folder: File, target: File, remaining: Long, photos: Boolean, allowVideo: Boolean,
+): LocalDocument {
+    val isPhoto = photos && (!allowVideo || hasSupportedPhotoFormat(target))
+    val photo = if (isPhoto) prepareAndroidPhoto(target, folder, remaining) else null
+    // A visual pick must never be silently downgraded to a document.
+    val video = if (photos && allowVideo && !isPhoto) prepareAndroidVideo(target) else null
+    return ownedDocument(folder, target, photo, video)
+}
+
+private fun ownedDocument(folder: File, content: File, photo: LocalPhoto? = null, video: LocalVideo? = null): LocalDocument {
     val attempted = File(folder,"attempted")
     val receipt = File(folder,"receipt")
     return LocalDocument(content.absolutePath, content.name,
@@ -193,6 +213,7 @@ private fun ownedDocument(folder: File, content: File, photo: LocalPhoto? = null
         discardCopy = { folder.deleteRecursively() },
         sizeBytes = content.length(),
         photo = photo,
+        video = video,
     )
 }
 
@@ -225,6 +246,12 @@ internal suspend fun restoreOwnedDocuments(context: Context, gateway: TdGateway,
         }
     }
     for ((owner,chat,message,document) in pending) gateway.restoreDocument(owner,chat,message,document)
+}
+
+private fun hasSupportedPhotoFormat(file: File): Boolean {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    return bounds.outMimeType in setOf("image/jpeg", "image/png")
 }
 
 /** Source-confirmed Android OutgoingMediaImporter normalization: exact bounded

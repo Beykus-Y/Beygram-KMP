@@ -795,15 +795,16 @@ private fun TelegramSurface(
                 key(gateway, chat.id, attachmentEpoch, attachmentOwner) {
                 rememberAttachmentActions(
                     chat.id, documentChooser, supportsPhotos = documentChooser.supportsPhotos && gateway.supportsPhotoAttachments,
+                    supportsVideos = documentChooser.supportsVideos && gateway.supportsVideoAttachments,
                     isCurrent = attachmentCurrent,
                     enabled = attachmentCurrent() && attachmentCanAct(), canAct = { attachmentCurrent() && attachmentCanAct() },
                 ) { row, caption, reply, mayDispatch ->
                     if (!attachmentCurrent() || !attachmentCanAct() || !mayDispatch()) throw DocumentNotQueuedException()
                     // TdGateway rechecks this live guard after its suspending reservation
                     // and immediately before native dispatch, without weakening owner checks.
-                    gateway.sendAttachment(chat.id, row.document, row.asPhoto, attachmentEpoch, caption, reply) {
-                        attachmentCurrent() && attachmentCanAct() && mayDispatch()
-                    }
+                    val dispatch = { attachmentCurrent() && attachmentCanAct() && mayDispatch() }
+                    if (row.asVideo) gateway.sendVideoAttachment(chat.id, row.document, attachmentEpoch, caption, reply, dispatch)
+                    else gateway.sendAttachment(chat.id, row.document, row.asPhoto, attachmentEpoch, caption, reply, dispatch)
                     if (attachmentCurrent()) reload++
                 }
                 }

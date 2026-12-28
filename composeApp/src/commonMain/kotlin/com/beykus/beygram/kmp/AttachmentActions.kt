@@ -50,6 +50,23 @@ fun validAttachmentPhoto(width: Int, height: Int, size: Long): Boolean =
     width in 1..2560 && height in 1..2560 && size in 1L..(10L * 1024 * 1024) &&
         maxOf(width, height).toLong() <= 20L * minOf(width, height)
 
+/** Prepared local AVC/MP4 video. No arbitrary paths, unsupported codecs or inferred metadata. */
+fun validAttachmentVideo(width: Int, height: Int, durationSeconds: Int, size: Long): Boolean =
+    width in 1..4096 && height in 1..4096 && width.toLong() * height <= 8_388_608L &&
+        durationSeconds in 1..86_400 &&
+        size in 1L..(32L * 1024 * 1024)
+
+class LocalVideo(
+    val width: Int,
+    val height: Int,
+    val durationSeconds: Int,
+    val supportsStreaming: Boolean,
+    val sizeBytes: Long,
+    val preview: ImageBitmap?,
+    internal val nativePath: String,
+    internal val stillValid: suspend () -> Boolean,
+)
+
 class LocalPhoto(
     val width: Int,
     val height: Int,
@@ -70,8 +87,9 @@ class LocalDocument(
     private val acceptedOwner: (Long, Long, Long) -> Unit = { _, _, _ -> },
     val sizeBytes: Long? = null,
     val photo: LocalPhoto? = null,
+    val video: LocalVideo? = null,
 ) {
-    init { require(path.isNotBlank() && displayName.isNotBlank()) }
+    init { require(path.isNotBlank() && displayName.isNotBlank() && (photo == null || video == null) && (video == null || video.nativePath == path)) }
     internal fun markSubmission() = started()
     internal fun recordPending(owner: Long, chat: Long, message: Long) {
         acceptedOwner(owner,chat,message)
@@ -88,15 +106,27 @@ fun interface DocumentChooser {
     suspend fun chooseMany(): List<LocalDocument> = listOfNotNull(choose())
     val supportsPhotos: Boolean get() = false
     suspend fun choosePhotos(): List<LocalDocument> = emptyList()
+    val supportsVideos: Boolean get() = false
+    suspend fun chooseVisualMedia(): List<LocalDocument> = choosePhotos()
 }
 const val MAX_PENDING_DOCUMENTS = 10
-enum class DocumentError { Empty, TooLarge, OutboxFull, TooMany, UnsupportedPhoto }
+enum class DocumentError { Empty, TooLarge, OutboxFull, TooMany, UnsupportedPhoto, UnsupportedVideo }
 class DocumentSelectionException(val reason: DocumentError) : Exception("Could not prepare attachment")
 internal class DocumentNotQueuedException : Exception("TDLib did not queue the document")
 
 internal enum class AttachmentSubmission { Ready, Submitting, Uncertain }
+internal enum class AttachmentKind { Document, Photo, Video }
+internal fun LocalDocument.visualKind(): AttachmentKind = when {
+    photo != null -> AttachmentKind.Photo
+    video != null -> AttachmentKind.Video
+    else -> AttachmentKind.Document
+}
 internal data class PendingDocument(val document: LocalDocument, val submission: AttachmentSubmission = AttachmentSubmission.Ready,
-    val asPhoto: Boolean = document.photo != null)
+    val kind: AttachmentKind = document.visualKind()) {
+    val asPhoto get() = kind == AttachmentKind.Photo
+    val asVideo get() = kind == AttachmentKind.Video
+    val asVisual get() = kind != AttachmentKind.Document
+}
 
 /**
  * The chat/account owner owns the staged list, not the picker or the network callback.
@@ -171,9 +201,11 @@ internal class AttachmentDraft(
         entries = entries.toMutableList().apply { add(index + offset, removeAt(index)) }
     }
 
-    fun setPhotoMode(document: LocalDocument, asPhoto: Boolean) {
-        if (!canSend || !current() || (asPhoto && document.photo == null)) return
-        entries = entries.map { if (it.document === document) it.copy(asPhoto = asPhoto) else it }
+    fun setVisualMode(document: LocalDocument, asVisual: Boolean) {
+        if (!canSend || !current()) return
+        val kind = if (asVisual) document.visualKind() else AttachmentKind.Document
+        if (asVisual && kind == AttachmentKind.Document) return
+        entries = entries.map { if (it.document === document) it.copy(kind = kind) else it }
     }
 
     fun clear() {
@@ -181,13 +213,13 @@ internal class AttachmentDraft(
         entries.toList().forEach { remove(it.document) }
     }
 
-    suspend fun pick(chooser: DocumentChooser, photos: Boolean = false) {
+    suspend fun pick(chooser: DocumentChooser, photos: Boolean = false, allowVideo: Boolean = false) {
         if (!canChoose || !current()) return
         pending = true
         error = null
         var picked = emptyList<LocalDocument>()
         try {
-            picked = if (photos) chooser.choosePhotos() else chooser.chooseMany()
+            picked = if (photos && allowVideo) chooser.chooseVisualMedia() else if (photos) chooser.choosePhotos() else chooser.chooseMany()
             currentCoroutineContext().ensureActive()
             // A historical navigation hold is temporary, not owner loss.
             // Retain a same-owner picker result; canAct disables its review Send.
@@ -195,8 +227,10 @@ internal class AttachmentDraft(
             if (picked.size != picked.toSet().size || picked.any { item -> entries.any { it.document === item } })
                 throw DocumentSelectionException(DocumentError.TooMany)
             if (entries.size + picked.size > MAX_PENDING_DOCUMENTS) throw DocumentSelectionException(DocumentError.TooMany)
-            if (photos && picked.any { it.photo == null }) throw DocumentSelectionException(DocumentError.UnsupportedPhoto)
-            entries = entries + picked.map { PendingDocument(it, asPhoto = photos && it.photo != null) }
+            if (photos && picked.any { it.photo == null && (!allowVideo || it.video == null) })
+                throw DocumentSelectionException(if (allowVideo) DocumentError.UnsupportedVideo else DocumentError.UnsupportedPhoto)
+            entries = entries + picked.map { PendingDocument(it,
+                kind = if (photos) it.visualKind() else AttachmentKind.Document) }
             picked = emptyList() // Ownership transferred to this draft.
         } catch (e: CancellationException) {
             throw e
@@ -207,6 +241,7 @@ internal class AttachmentDraft(
                 DocumentError.OutboxFull -> "Очередь вложений переполнена. Дождитесь завершения загрузок."
                 DocumentError.TooMany -> "Можно выбрать до $MAX_PENDING_DOCUMENTS файлов."
                 DocumentError.UnsupportedPhoto -> "Не удалось подготовить JPEG/PNG в допустимых размерах. Выберите «Файл» для оригинала."
+                DocumentError.UnsupportedVideo -> "Поддерживаются JPEG/PNG и видео H.264 в MP4 до 32 МБ. Для другого видео выберите «Файл»."
             }
         } catch (_: Exception) {
             if (current()) error = "Не удалось прочитать выбранные файлы. Выберите их снова."
@@ -319,6 +354,7 @@ internal fun rememberAttachmentActions(
     chatId: Long,
     chooser: DocumentChooser,
     supportsPhotos: Boolean = chooser.supportsPhotos,
+    supportsVideos: Boolean = chooser.supportsVideos,
     isCurrent: () -> Boolean = { true },
     enabled: Boolean = true,
     canAct: () -> Boolean = { true },
@@ -338,7 +374,7 @@ internal fun rememberAttachmentActions(
     GuardSerialAccountWork(state) { state.pending || state.entries.isNotEmpty() }
     fun pick(photos: Boolean) {
         menu = false
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { state.pick(chooser, photos) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { state.pick(chooser, photos, allowVideo = supportsVideos) }
     }
     fun requestLeave(action: () -> Unit) {
         if (!current()) return
@@ -361,7 +397,7 @@ internal fun rememberAttachmentActions(
                     .testTag("attachmentReview")) {
                     if (menu) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { pick(true) }, enabled = state.canChoose,
-                            modifier = Modifier.testTag("attachmentPickPhoto")) { Text("Фото") }
+                            modifier = Modifier.testTag("attachmentPickPhoto")) { Text(if (supportsVideos) "Фото и видео" else "Фото") }
                         TextButton(onClick = { pick(false) }, enabled = state.canChoose,
                             modifier = Modifier.testTag("attachmentPickFile")) { Text("Файл") }
                         TextButton(onClick = { menu = false }) { Text("Закрыть") }
@@ -391,7 +427,11 @@ internal fun rememberAttachmentActions(
                                                 }
                                             }
                                         }.semantics {
-                                            contentDescription = (if (row.asPhoto) "Фото: " else "Файл: ") + document.displayName
+                                            contentDescription = (when (row.kind) {
+                                                AttachmentKind.Photo -> "Фото: "
+                                                AttachmentKind.Video -> "Видео: "
+                                                AttachmentKind.Document -> "Файл: "
+                                            }) + document.displayName
                                             customActions = buildList {
                                                 if (state.canMove(document, -1)) add(CustomAccessibilityAction("Переместить файл раньше") {
                                                     state.move(document, -1); true
@@ -399,9 +439,9 @@ internal fun rememberAttachmentActions(
                                                 if (state.canMove(document, 1)) add(CustomAccessibilityAction("Переместить файл позже") {
                                                     state.move(document, 1); true
                                                 })
-                                                if (actionsEnabled && document.photo != null) add(CustomAccessibilityAction(
-                                                    if (row.asPhoto) "Как файл" else "Как фото") {
-                                                    state.setPhotoMode(document, !row.asPhoto); true
+                                                if (actionsEnabled && document.visualKind() != AttachmentKind.Document) add(CustomAccessibilityAction(
+                                                    if (row.asVisual) "Как файл" else if (document.video != null) "Как видео" else "Как фото") {
+                                                    state.setVisualMode(document, !row.asVisual); true
                                                 })
                                             }
                                         }) {
@@ -410,6 +450,24 @@ internal fun rememberAttachmentActions(
                                             Image(photo.preview, contentDescription = null,
                                                 modifier = Modifier.fillMaxSize().testTag("attachmentPhoto-$index"),
                                                 contentScale = ContentScale.Crop)
+                                        } else if (row.asVideo && document.video != null) {
+                                            val video = document.video
+                                            Box(Modifier.fillMaxSize().testTag("attachmentVideo-$index")) {
+                                                video.preview?.let { frame ->
+                                                    Image(frame, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop)
+                                                }
+                                                if (video.preview == null) Column(Modifier.align(Alignment.TopStart).padding(7.dp)) {
+                                                    DesktopGlyphIcon(DesktopGlyph.File, p.accentInk, Modifier.size(24.dp))
+                                                    Text("Видео", color = p.text, fontSize = 11.sp)
+                                                }
+                                                val seconds = video.durationSeconds
+                                                val clock = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+                                                Text(clock, color = Color.White, fontSize = 10.sp,
+                                                    modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                                                        .background(Color.Black.copy(alpha = 0.70f), RoundedCornerShape(6.dp))
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp))
+                                            }
                                         } else {
                                             Column(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 7.dp),
                                                 verticalArrangement = Arrangement.SpaceBetween) {
@@ -442,10 +500,10 @@ internal fun rememberAttachmentActions(
                                             }
                                         }
                                         DropdownMenu(expanded = actionItem === document && actionsEnabled, onDismissRequest = { actionItem = null }) {
-                                            if (document.photo != null) DropdownMenuItem(
-                                                text = { Text(if (row.asPhoto) "Как файл" else "Как фото") },
+                                            if (document.visualKind() != AttachmentKind.Document) DropdownMenuItem(
+                                                text = { Text(if (row.asVisual) "Как файл" else if (document.video != null) "Как видео" else "Как фото") },
                                                 modifier = Modifier.testTag("attachmentMode-$index"),
-                                                onClick = { actionItem = null; state.setPhotoMode(document, !row.asPhoto) },
+                                                onClick = { actionItem = null; state.setVisualMode(document, !row.asVisual) },
                                             )
                                             if (state.entries.size > 1) {
                                                 DropdownMenuItem(

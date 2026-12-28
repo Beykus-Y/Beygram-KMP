@@ -991,11 +991,14 @@ internal class EngineTdFixture(
             }
             "sendMessage" -> {
                 val kind = (json["input_message_content"] as? JsonObject)?.get("@type")?.jsonPrimitive?.content
-                val attachmentResponse = nextAttachmentSendResponse.takeIf { kind == "inputMessageDocument" || kind == "inputMessagePhoto" }
+                val attachmentResponse = nextAttachmentSendResponse.takeIf {
+                    kind == "inputMessageDocument" || kind == "inputMessagePhoto" || kind == "inputMessageVideo"
+                }
                 if (attachmentResponse != null) {
                     nextAttachmentSendResponse = null
                     answer(attachmentResponse)
                 } else if (kind == "inputMessageDocument") answer(error(400, "Fixture rejects document submission"))
+                else if (kind == "inputMessageVideo") answer(error(400, "Fixture requires an explicit video submission response"))
                 else if (kind != "inputMessageText") answer(ok()) // Preserve the fixture's prior non-text fallback.
                 else if (deferNextDraftSend) {
                     deferNextDraftSend = false
