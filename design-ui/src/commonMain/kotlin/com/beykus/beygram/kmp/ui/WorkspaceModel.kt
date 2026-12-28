@@ -195,6 +195,7 @@ data class ChatWorkspaceHooks(
     val messageEdit: UiMessageEditBinding? = null,
     /** Dedicated compact search surface uses the full height; ordinary chat list chrome remains unchanged. */
     val fullHeightCompactListOverride: Boolean = false,
+    val onOpenChatSettings: ((Long) -> Unit)? = null,
 )
 
 /** Slots supplied by the desktop host (MusicFrame) so the rail and chat chrome stay in one window grid. */

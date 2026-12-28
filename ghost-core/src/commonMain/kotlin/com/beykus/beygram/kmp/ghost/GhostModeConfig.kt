@@ -51,6 +51,8 @@ data class GhostModeConfig(
     val preserveEditedMessages: Boolean = false,
     val chats: Map<Long, GhostChatException> = emptyMap(),
     val failClosed: Boolean = false,
+    /** Positive native GetMe id of the account that configured [chats]. */
+    val chatExceptionOwner: Long? = null,
 ) {
     /** True when anything suppresses effects or a chat is blocked; archive-only flags do not count. */
     val protectionActive: Boolean
@@ -90,6 +92,10 @@ data class GhostModeConfig(
     fun sanitized(): GhostModeConfig =
         if (chats.values.any { it == GhostChatException.Inherit }) copy(chats = chats.filterValues { it != GhostChatException.Inherit })
         else this
+
+    /** Unbound legacy records never become live account permissions. */
+    fun chatExceptionsFor(owner: Long): Map<Long, GhostChatException> =
+        if (owner > 0L && owner == chatExceptionOwner) chats else emptyMap()
 
     private fun matchesSignalSwitches(other: GhostModeConfig): Boolean =
         hideReadReceipts == other.hideReadReceipts && hideTyping == other.hideTyping && hideOnline == other.hideOnline &&
