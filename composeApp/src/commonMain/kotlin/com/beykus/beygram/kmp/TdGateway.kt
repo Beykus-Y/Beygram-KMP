@@ -5,6 +5,11 @@ import com.beykus.beygram.kmp.folders.ArchiveOwnerChanged
 import com.beykus.beygram.kmp.folders.ChatArchiveGateway
 import com.beykus.beygram.kmp.folders.ChatArchiveSession
 import com.beykus.beygram.kmp.calls.*
+import com.beykus.beygram.kmp.bots.AdvertisedBotCommand
+import com.beykus.beygram.kmp.bots.BotCommandMenuSession
+import com.beykus.beygram.kmp.bots.BotCommandMetadata
+import com.beykus.beygram.kmp.bots.mergeBotCommandMetadata
+import com.beykus.beygram.kmp.bots.supportedBotCommands
 import com.beykus.beygram.kmp.contacts.ContactAddressBook
 import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
 import com.beykus.beygram.kmp.contacts.ContactOwnerChanged
@@ -222,6 +227,59 @@ class TdGateway internal constructor(
     // Bounded prepared/mounted receipts. A stale prepared result cannot revoke
     // an unrelated mounted window. No message content is kept in this registry.
     private val activeGlobalContexts = MutableStateFlow<Set<GlobalContextWatch>>(emptySet())
+
+    // One ordinary composer can own a command receipt. No bot commands are
+    // stored in a global cache or associated with historic/search windows.
+    private class BotCommandWatch(val receipt: PinReceipt, val chat: Long) {
+        val retired = MutableStateFlow(false)
+        val refreshRequested = MutableStateFlow(false)
+        var botUserId: Long? = null // identityLock only
+        var observedUserId: Long? = null
+        var observedCommands: BotCommandMetadata? = null
+        var publishedCommands: List<AdvertisedBotCommand>? = null
+    }
+    private val activeBotCommandWatch = MutableStateFlow<BotCommandWatch?>(null)
+    private fun retireBotCommandWatch(watch: BotCommandWatch) {
+        watch.refreshRequested.value = false
+        watch.retired.value = true
+        activeBotCommandWatch.compareAndSet(watch, null)
+    }
+
+    /** Caller holds the exact update receipt transaction. A different bot or
+     * account must never retire or publish this composer's data. */
+    private fun observeBotCommandUpdateLocked(receipt: PinReceipt, update: Update) {
+        val watch = activeBotCommandWatch.value ?: return
+        if (watch.receipt != receipt || !callPrivacyCurrent(receipt)) return
+        val affected = when (update) {
+            is UpdateUser -> update.user.id == watch.botUserId &&
+                (!update.user.haveAccess || update.user.type !is UserTypeBot)
+            is UpdateUserFullInfo -> if (update.userId != watch.botUserId) false else {
+                val commands = supportedBotCommands(update.userFullInfo.botInfo?.commands.orEmpty().toList())
+                watch.observedCommands = commands
+                val changed = watch.publishedCommands?.let { it != commands.commands } == true
+                // Only this exact native command-list revision is allowed to
+                // request a fresh read on the still-mounted composer.
+                if (changed) {
+                    // Keep the retired observation in this single watch
+                    // until a same-receipt replacement starts its fresh read.
+                    // Further exact updates can still supersede this list.
+                    watch.refreshRequested.value = true
+                    watch.retired.value = true
+                }
+                false
+            }
+            is UpdateNewChat -> if (update.chat.id != watch.chat) false else {
+                val userId = (update.chat.type as? ChatTypePrivate)?.userId
+                watch.observedUserId = userId
+                !update.chat.canEnterGhostArchive() || userId == null ||
+                    (watch.botUserId != null && userId != watch.botUserId)
+            }
+            is UpdateChatHasProtectedContent -> update.chatId == watch.chat && update.hasProtectedContent
+            is UpdateChatMessageAutoDeleteTime -> update.chatId == watch.chat && update.messageAutoDeleteTime != 0
+            else -> false
+        }
+        if (affected) retireBotCommandWatch(watch)
+    }
     private fun releaseGlobalContext(watch: GlobalContextWatch) {
         watch.closed.value = true
         activeGlobalContexts.update { it - watch }
@@ -482,6 +540,7 @@ class TdGateway internal constructor(
         // views must already fail closed before either notification is emitted.
         sharedChatDenialInProgress.value = SharedChatDenial(receipt, chatId)
         activeGlobalContexts.value.filter { it.receipt.source === receipt.source && it.receipt == receipt && it.chat == chatId }.forEach(::retireGlobalContext)
+        activeBotCommandWatch.value?.takeIf { it.receipt == receipt && it.chat == chatId }?.let(::retireBotCommandWatch)
         try {
             recordCallDenialLocked(receipt, chatId, fromWatch = fromWatch)
             recordReplyDenialLocked(receipt, chatId)
@@ -1720,10 +1779,12 @@ class TdGateway internal constructor(
                 folderRenameReceipt.value += 1L
             }
         }
-        val receivedTriggerMetadata = if (observeTrigger || muteUpdate || pinScope != null || update is UpdateMessageInteractionInfo || update is UpdateUser) identityLock.withLock {
+        val receivedTriggerMetadata = if (observeTrigger || muteUpdate || pinScope != null || update is UpdateMessageInteractionInfo ||
+            update is UpdateUser || update is UpdateUserFullInfo) identityLock.withLock {
             if (muteUpdate && muteOwner != null && muteOwnerCurrent(muteOwner, source))
                 ownedChatMutes.receive(muteOwner, update)
             if (pinScope != null) pinnedUpdate = beginPinnedUpdateLocked(pinReceipt, update, pinScope)
+            observeBotCommandUpdateLocked(pinReceipt, update)
             if (update is UpdateMessageInteractionInfo) {
                 val summary = update.interactionInfo?.reactions
                 val oversized = (summary?.reactions?.size ?: 0) > PIN_RECEIPT_FACT_LIMIT
@@ -1974,6 +2035,7 @@ class TdGateway internal constructor(
     private suspend fun handleAuthorizationUpdate(source: TdClient, update: UpdateAuthorizationState): Boolean = identityLock.withLock {
         if (source !== td || retiringAccount) return@withLock false
         val next = update.authorizationState
+        activeBotCommandWatch.value?.let(::retireBotCommandWatch)
         // Authorization transitions are source lifecycle events, not media events.
         // Observe their trigger barrier under the handler's own source lock.
         if (triggerWordsSupported) {
@@ -2089,6 +2151,7 @@ class TdGateway internal constructor(
             // Keep the authority floor monotonic even when native numeric ids are reused.
             mediaAccountRevision.value = mediaRevision.updateAndGet { it + 1L }
             retireGlobalContext()
+            activeBotCommandWatch.value?.let(::retireBotCommandWatch)
             _previewConcealment.update { it.reset() }
             activeCallWatch.value = null
             callHistoryAuthority.value = null
@@ -2560,6 +2623,145 @@ class TdGateway internal constructor(
         qrCloseFailed = true
         clearQrState(QrLoginState.Failed)
         _login.value = LoginStep.Loading
+    }
+
+    private enum class BotCommandGate { Ready, Waiting, Closed }
+    private data class BotCommandAttempt(val menu: BotCommandMenuSession? = null, val retry: Boolean = false)
+    private class BotCommandGateChanged : IllegalStateException("Bot command receipt retired")
+
+    /** A pending pin/privacy receipt is a temporary publication barrier, not
+     * an answer that this bot has no commands. Wait for the exact gate to
+     * settle; a permanent denial or changed owner terminates instead. */
+    private fun botCommandGate(receipt: PinReceipt, chatId: Long, routeCurrent: () -> Boolean): BotCommandGate {
+        if (!routeCurrent() || !callPrivacyCurrent(receipt)) return BotCommandGate.Closed
+        if (globalPrivacyFacts(receipt, chatId) != null) return BotCommandGate.Ready
+        return if (pendingPinFor(receipt.source, chatId) || pendingSharedChatDenial(receipt)?.chat == chatId)
+            BotCommandGate.Waiting else BotCommandGate.Closed
+    }
+
+    private suspend fun awaitBotCommandGate(receipt: PinReceipt, chatId: Long,
+        routeCurrent: () -> Boolean): Boolean = withTimeoutOrNull(7_500) {
+        timelineLinkPreviewChanges.map { botCommandGate(receipt, chatId, routeCurrent) }
+            .first { it != BotCommandGate.Waiting } == BotCommandGate.Ready
+    } == true
+
+    /** The pinned TDLib exposes only this private-bot metadata path. Exactly
+     * GetChat → GetUser → GetUserFullInfo for each admission, no message read,
+     * typing or send. One bounded retry for a temporary gate/RPC failure is
+     * allowed against the same captured source; never poll or retarget. */
+    internal suspend fun openBotCommandMenu(chatId: Long, ownerProbe: Long,
+        refreshing: BotCommandMenuSession? = null, routeCurrent: () -> Boolean): BotCommandMenuSession? {
+        fun refreshCurrent(): Boolean = refreshing == null ||
+            (refreshing.refreshRequested.value && activeBotCommandWatch.value === refreshing.refreshToken)
+        val receipt = identityLock.withLock {
+            val current = callPrivacyReceipt()
+            if (chatId == 0L || current.probe != ownerProbe || !refreshCurrent() ||
+                botCommandGate(current, chatId, routeCurrent) == BotCommandGate.Closed) null
+            else current
+        } ?: return null
+        var watch: BotCommandWatch? = null
+        repeat(2) {
+            if (watch == null) {
+                if (!awaitBotCommandGate(receipt, chatId, routeCurrent)) return null
+                watch = identityLock.withLock {
+                    if (!refreshCurrent() || botCommandGate(receipt, chatId, routeCurrent) != BotCommandGate.Ready)
+                        return@withLock null
+                    val previous = activeBotCommandWatch.value
+                    val replacement = BotCommandWatch(receipt, chatId)
+                    if (previous != null && previous.receipt == receipt && previous.chat == chatId &&
+                        previous.retired.value && previous.refreshRequested.value) {
+                        // An authoritative changed list must not be revived by
+                        // an older response during re-admission. Copy the
+                        // latest observed list only into the exact successor
+                        // and re-prove the private bot through fresh metadata.
+                        replacement.botUserId = previous.botUserId
+                        replacement.observedUserId = previous.botUserId
+                        replacement.observedCommands = previous.observedCommands
+                    }
+                    previous?.let(::retireBotCommandWatch)
+                    replacement.also { activeBotCommandWatch.value = it }
+                }
+            }
+        }
+        val exact = watch ?: return null
+        var keep = false
+        try {
+            repeat(2) {
+                if (exact.retired.value || activeBotCommandWatch.value !== exact ||
+                    !awaitBotCommandGate(receipt, chatId, routeCurrent)) return null
+                val attempt = readBotCommandMenu(exact, routeCurrent)
+                attempt.menu?.let { keep = true; return it }
+                if (!attempt.retry) return null
+            }
+            return null
+        } finally {
+            if (!keep) retireBotCommandWatch(exact)
+        }
+    }
+
+    private suspend fun readBotCommandMenu(watch: BotCommandWatch,
+        routeCurrent: () -> Boolean): BotCommandAttempt {
+        val receipt = watch.receipt
+        val chatId = watch.chat
+        fun current(): Boolean = activeBotCommandWatch.value === watch && !watch.retired.value &&
+            !watch.refreshRequested.value && routeCurrent() && globalPrivacyFacts(receipt, chatId) != null
+        fun retryable(): BotCommandAttempt = BotCommandAttempt(
+            retry = !watch.retired.value && activeBotCommandWatch.value === watch &&
+                botCommandGate(receipt, chatId, routeCurrent) != BotCommandGate.Closed)
+        suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = supervisorScope {
+            val pending = identityLock.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!current()) throw BotCommandGateChanged()
+                async(start = CoroutineStart.UNDISPATCHED) { receipt.source.send(request) }
+            }
+            observeChatPrivacyResponse(receipt, request, pending).also {
+                if (!current()) throw BotCommandGateChanged()
+            }
+        }
+        try {
+            return withTimeoutOrNull(7_500) {
+                val chat = dispatch(GetChat(chatId = chatId)) as? Chat
+                    ?: return@withTimeoutOrNull BotCommandAttempt()
+                val privateType = chat.type as? ChatTypePrivate ?: return@withTimeoutOrNull BotCommandAttempt()
+                val botId = privateType.userId
+                if (chat.id != chatId || botId <= 0L || botId == receipt.owner ||
+                    !chat.canEnterGhostArchive()) return@withTimeoutOrNull BotCommandAttempt()
+                val admitted = identityLock.withLock {
+                    if (!current()) throw BotCommandGateChanged()
+                    if (watch.observedUserId != null && watch.observedUserId != botId) false
+                    else { watch.botUserId = botId; true }
+                }
+                if (!admitted) return@withTimeoutOrNull BotCommandAttempt()
+                val user = dispatch(GetUser(userId = botId)) as? User ?: return@withTimeoutOrNull BotCommandAttempt()
+                if (user.id != botId || !user.haveAccess || user.type !is UserTypeBot)
+                    return@withTimeoutOrNull BotCommandAttempt()
+                val full = dispatch(GetUserFullInfo(userId = botId)) as? UserFullInfo
+                    ?: return@withTimeoutOrNull BotCommandAttempt()
+                val returned = supportedBotCommands(full.botInfo?.commands.orEmpty().toList())
+                identityLock.withLock {
+                    if (!current()) throw BotCommandGateChanged()
+                    // An exact UpdateUserFullInfo can precede this response.
+                    // Keep the newer receipt, and retain an empty verified
+                    // list to watch for future nonempty command updates.
+                    val commands = if (full.botInfo == null) emptyList()
+                        else mergeBotCommandMetadata(watch.observedCommands, returned)
+                    watch.publishedCommands = commands
+                    BotCommandAttempt(BotCommandMenuSession(botId, commands, watch.retired.asStateFlow(),
+                        watch.refreshRequested.asStateFlow(), watch, ::current,
+                        close = { retireBotCommandWatch(watch) }))
+                }
+            } ?: retryable()
+        } catch (_: BotCommandGateChanged) {
+            return retryable()
+        } catch (e: TdException) {
+            // No retries for ordinary missing/forbidden/malformed or known
+            // rate-limited results, only a transient timeout/server failure.
+            return if (e.code == 408 || e.code in 500..599) retryable() else BotCommandAttempt()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return BotCommandAttempt()
+        }
     }
 
     override suspend fun openAddressBook(): ContactAddressBook? = identityLock.withLock {
@@ -3878,6 +4080,7 @@ class TdGateway internal constructor(
             retiringAccount = true
             shuttingDown = true
             retireGlobalContext()
+            activeBotCommandWatch.value?.let(::retireBotCommandWatch)
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             _notificationOwner.value = null
@@ -3913,6 +4116,7 @@ class TdGateway internal constructor(
         identityLock.withLock {
             shuttingDown = true
             retireGlobalContext()
+            activeBotCommandWatch.value?.let(::retireBotCommandWatch)
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             callHistoryChanges.update { it + 1L }
@@ -3933,6 +4137,7 @@ class TdGateway internal constructor(
     override fun close() {
         shuttingDown = true
         retireGlobalContext()
+        activeBotCommandWatch.value?.let(::retireBotCommandWatch)
         activeCallWatch.value = null
         callHistoryAuthority.value = null
         callHistoryChanges.update { it + 1L }

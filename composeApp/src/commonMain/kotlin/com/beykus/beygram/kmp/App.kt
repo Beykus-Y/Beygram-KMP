@@ -1499,6 +1499,28 @@ private fun TelegramSurface(
                         },
                     )
                 },
+                botCommandSlot = if (tdGateway != null && chat != null && draftSession != null &&
+                    draftReady && liveComposerAction() && editTarget == null) ({
+                    composerEnabled, compact, insert ->
+                    val editor = draftSession
+                    val currentChatId = chat.id
+                    val editorStatus = draftView?.status
+                    if (editor != null && editorStatus != null &&
+                        editorStatus != com.beykus.beygram.kmp.drafts.TextDraftStatus.Loading &&
+                        editorStatus != com.beykus.beygram.kmp.drafts.TextDraftStatus.Unsupported) {
+                        key(tdGateway, currentChatId, draftProbe, composerWindowRevision, editor) {
+                            com.beykus.beygram.kmp.bots.BotCommandMenuHost(
+                                gateway = tdGateway, chatId = currentChatId, chatTitle = chat.title,
+                                ownerProbe = draftProbe, compact = compact, enabled = composerEnabled,
+                                routeCurrent = { currentComposerWindow() && draftSession === editor &&
+                                    editor.isCurrent() && editTarget == null &&
+                                    voiceBinding?.state?.let { it.active || it.sending } != true &&
+                                    attachment?.hasWork() != true },
+                                onInsert = insert,
+                            )
+                        }
+                    }
+                }) else null,
                 attachmentReviewSlot = attachment?.review,
                 attachmentComposer = attachment?.let { binding ->
                     val reply = replyTarget?.first
