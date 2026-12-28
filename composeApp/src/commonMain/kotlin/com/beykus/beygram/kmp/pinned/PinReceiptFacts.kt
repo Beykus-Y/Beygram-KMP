@@ -2,6 +2,7 @@ package com.beykus.beygram.kmp.pinned
 
 import com.beykus.beygram.kmp.ghost.canEnterGhostArchive
 import io.xbot.tdlib.api.*
+import com.beykus.beygram.kmp.interactions.ParticipantReaction
 
 internal const val PIN_RECEIPT_FACT_LIMIT = 4096
 
@@ -34,6 +35,7 @@ internal data class PinReceiptFacts(
     private val replyExhausted: Boolean = false,
     /** Subset of deniedRows: terminal privacy denials never permit edit-only placeholders. */
     private val hardDeniedRows: Set<Pair<Long, Long>> = emptySet(),
+    val reactions: ReactionReceiptFacts = ReactionReceiptFacts(),
 ) {
     override fun toString() = "PinReceiptFacts(exhausted=$exhausted)"
     private fun bounded(): PinReceiptFacts = if (exhausted ||
@@ -73,6 +75,7 @@ internal data class PinReceiptFacts(
         knownPins = knownPins + held.knownPins,
         protectedChats = protectedChats + held.protectedChats, ttlChats = ttlChats + held.ttlChats,
         exhausted = exhausted || held.exhausted,
+        reactions = reactions.mergeHeld(held.reactions),
     ).bounded()
 
     fun receive(update: Update, conservative: Boolean): PinReceiptFacts {
@@ -112,6 +115,35 @@ internal data class PinReceiptFacts(
             else -> this
         }
         return next.bounded()
+    }
+}
+
+/** Reaction-only bounded state within the same owner/source/epoch ledger.
+ * Stores IDs and native filter membership, never names or message content. */
+internal data class ReactionSummaryReceipt(val sequence: Long, val filters: Set<ParticipantReaction>)
+internal data class ReactionReceiptFacts(
+    private val deniedUsers: Set<Long> = emptySet(),
+    private val summaries: Map<Pair<Long, Long>, ReactionSummaryReceipt> = emptyMap(),
+    val exhausted: Boolean = false,
+) {
+    fun allowsUser(id: Long) = !exhausted && id > 0L && id !in deniedUsers
+    fun summary(chat: Long, message: Long): ReactionSummaryReceipt? = summaries[chat to message]
+    private fun bounded(): ReactionReceiptFacts =
+        if (exhausted || deniedUsers.size + summaries.size + summaries.values.sumOf { it.filters.size } > PIN_RECEIPT_FACT_LIMIT)
+            ReactionReceiptFacts(exhausted = true) else this
+    fun denyUser(id: Long) = if (exhausted || id <= 0L) this else copy(deniedUsers = deniedUsers + id).bounded()
+    fun receiveSummary(chat: Long, message: Long, receipt: ReactionSummaryReceipt, conservative: Boolean): ReactionReceiptFacts {
+        if (exhausted || chat == 0L || message <= 0L) return this
+        val key = chat to message
+        val prior = summaries[key]
+        val next = if (conservative && prior != null) receipt.copy(filters = prior.filters intersect receipt.filters) else receipt
+        return copy(summaries = summaries + (key to next)).bounded()
+    }
+    fun mergeHeld(held: ReactionReceiptFacts): ReactionReceiptFacts {
+        if (exhausted || held.exhausted) return ReactionReceiptFacts(exhausted = true)
+        var merged = copy(deniedUsers = deniedUsers + held.deniedUsers).bounded()
+        for ((key, receipt) in held.summaries) merged = merged.receiveSummary(key.first, key.second, receipt, conservative = true)
+        return merged
     }
 }
 

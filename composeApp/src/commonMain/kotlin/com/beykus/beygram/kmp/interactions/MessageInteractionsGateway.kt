@@ -6,6 +6,8 @@ data class MessageReactionSummary(
     val count: Int,
     val chosen: Boolean,
     val customEmojiId: Long = 0L,
+    val isPaid: Boolean = false,
+    val canListParticipants: Boolean = false,
 )
 
 /** Short description of the message that is being replied to or edited. */

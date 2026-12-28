@@ -61,6 +61,7 @@ import io.xbot.tdlib.TdLib
 import io.xbot.tdlib.api.*
 import io.xbot.tdlib.client.TdClient
 import io.xbot.tdlib.client.TdException
+import com.beykus.beygram.kmp.interactions.participantReaction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
@@ -91,7 +92,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -191,8 +192,11 @@ class TdGateway internal constructor(
     override val callHistoryRevision: StateFlow<Long> = callHistoryChanges.asStateFlow()
     override val replyOwner: StateFlow<Long?> = verifiedDocumentOwner
     override val replyProbe: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
-    private class PinWatch(val chat: Long, val client: TdClient, val owner: Long, val epoch: Long, val probe: Long, val generation: Long, val replyView: Boolean = false) {
+    private class PinWatch(val chat: Long, val client: TdClient, val owner: Long, val epoch: Long, val probe: Long, val generation: Long, val replyView: Boolean = false, val reactionTarget: Long? = null) {
         val version = MutableStateFlow(0L)
+        // Bounded exact dependencies of this one reaction session; retained only until close.
+        val senderChats = MutableStateFlow<Set<Long>>(emptySet())
+        val senderUsers = MutableStateFlow<Set<Long>>(emptySet())
     }
     private data class PinAuthority(val source: TdClient, val owner: Long, val epoch: Long, val facts: PinReceiptFacts)
     private data class HeldPinFacts(val source: TdClient, val epoch: Long, val facts: PinReceiptFacts)
@@ -318,7 +322,14 @@ class TdGateway internal constructor(
         // that view. Another chat's edits and pin changes must not clear it.
         invalidateCallHistoryReceiptLocked(receipt, update, global = all)
         invalidateGlobalContextLocked(receipt, update, all)
-        val watches = live.filter { all || it.chat == chat }
+        val senderPrivacyDenial = when (update) {
+            is UpdateChatHasProtectedContent -> update.hasProtectedContent
+            is UpdateChatMessageAutoDeleteTime -> update.messageAutoDeleteTime != 0
+            is UpdateNewChat -> !update.chat.canEnterGhostArchive()
+            else -> false
+        }
+        val watches = live.filter { all || it.chat == chat ||
+            (senderPrivacyDenial && chat != null && chat in it.senderChats.value) }
         watches.forEach { it.version.update { value -> value + 1L } }
         if (authority != null && facts != null) {
             pinAuthority.value = authority.copy(facts = facts)
@@ -590,9 +601,11 @@ class TdGateway internal constructor(
         if (authority.source !== receipt.source || authority.owner != owner || authority.epoch != receipt.epoch) return
         val next = authority.facts.denyReply(chatId, messageId)
         if (next == authority.facts) return
+        val live = pinWatches.value.filter { it.replyView && it.client === receipt.source && pinWatchCurrent(it) }
         pinAuthority.value = authority.copy(facts = next)
-        pinWatches.value.filter { it.replyView && it.client === receipt.source && pinWatchCurrent(it) &&
-            (it.chat == chatId || !next.allowsReplyChat(it.chat)) }.forEach { watch ->
+        live.filter {
+            (it.chat == chatId || !next.allowsReplyChat(it.chat) ||
+                (messageId == null && chatId in it.senderChats.value)) }.forEach { watch ->
             watch.version.update { it + 2L }
         }
     }
@@ -667,6 +680,173 @@ class TdGateway internal constructor(
             } },
             release = { identityLock.withLock { pinWatches.value = pinWatches.value - watch } },
         )
+    }
+
+    private var reactionReceiptSequence = 0L // identityLock only
+    private val reactionPresentationChanges = MutableStateFlow(0L)
+    internal val reactionPresentationRevision = reactionPresentationChanges.asStateFlow()
+    internal data class ReactionProjectionStamp(val sequence: Long,
+        val filters: Set<com.beykus.beygram.kmp.interactions.ParticipantReaction>?)
+    internal fun reactionProjectionStamp(chat: Long, message: Long, owner: Long?, probe: Long): ReactionProjectionStamp? {
+        val receipt = callPrivacyReceipt()
+        if (owner == null || receipt.owner != owner || receipt.probe != probe || !callPrivacyCurrent(receipt)) return null
+        val facts = pinAuthority.value?.takeIf { it.source === receipt.source && it.owner == owner && it.epoch == receipt.epoch }
+            ?.facts ?: return null
+        if (facts.exhausted || facts.reactions.exhausted || !facts.allowsReplyKey(chat, message)) return null
+        val summary = facts.reactions.summary(chat, message)
+        return ReactionProjectionStamp(summary?.sequence ?: 0L, summary?.filters)
+    }
+
+    /** Shares the existing owner/source/epoch-held privacy receipt lifecycle.
+     * Only conservative denials enter a hold; no sender names are retained. */
+    private fun recordReactionFactsLocked(receipt: PinReceipt,
+        transform: (ReactionReceiptFacts, Boolean) -> ReactionReceiptFacts,
+        affected: (PinWatch) -> Boolean) {
+        if (receipt.source !== td || shuttingDown || retiringAccount) return
+        val ownerNow = documentOwner.value
+        val epochNow = _authEpoch.value
+        val disposition = classifyPinReceipt(receipt.owner, receipt.epoch, receipt.generation, receipt.probe,
+            ownerNow, epochNow, mediaAccountRevision.value, identityProbeVersion.value)
+        if (disposition == PinReceiptDisposition.Drop) return
+        val authority = pinAuthority.value?.takeIf { it.source === receipt.source && it.owner == ownerNow && it.epoch == epochNow }
+        if (authority == null) {
+            val held = heldPinFacts?.takeIf { it.source === receipt.source && it.epoch == epochNow }
+            val facts = held?.facts ?: PinReceiptFacts()
+            heldPinFacts = HeldPinFacts(receipt.source, epochNow, facts.copy(reactions = transform(facts.reactions, true)))
+        } else {
+            val next = transform(authority.facts.reactions, disposition != PinReceiptDisposition.Exact)
+            if (next == authority.facts.reactions) return
+            val live = pinWatches.value.filter { it.reactionTarget != null && pinWatchCurrent(it) &&
+                (next.exhausted || affected(it)) }
+            pinAuthority.value = authority.copy(facts = authority.facts.copy(reactions = next))
+            live.forEach { it.version.update { version -> version + 2L } }
+            reactionPresentationChanges.update { it + 1L }
+        }
+    }
+
+    private fun denyReactionUserLocked(receipt: PinReceipt, userId: Long) =
+        recordReactionFactsLocked(receipt, { facts, _ -> facts.denyUser(userId) }, { userId in it.senderUsers.value })
+    override val reactionParticipantsOwner: StateFlow<Long?> get() = verifiedDocumentOwner
+    override val reactionParticipantsProbe: StateFlow<Long> get() = identityProbeVersion.asStateFlow()
+
+    override suspend fun openReactionParticipants(chatId: Long, messageId: Long, probe: Long):
+        com.beykus.beygram.kmp.interactions.ReactionParticipantsSession? = identityLock.withLock {
+        val receipt = callPrivacyReceipt()
+        val owner = receipt.owner ?: return@withLock null
+        fun facts() = pinAuthority.value?.takeIf {
+            it.source === receipt.source && it.owner == owner && it.epoch == receipt.epoch
+        }?.facts
+        fun keyAllowed() = callPrivacyCurrent(receipt) && pendingSharedChatDenial(receipt)?.chat != chatId &&
+            facts()?.allowsReplyKey(chatId, messageId) == true && !isDeletedMessage(chatId, messageId) &&
+            chatId !in revokedMediaChats.value
+        if (chatId == 0L || messageId <= 0L || probe != receipt.probe || !keyAllowed() ||
+            facts()?.reactions?.exhausted != false ||
+            pendingPinFor(receipt.source, chatId)) return@withLock null
+        val active = pinWatches.value.filter(::pinWatchCurrent).toSet()
+        if (active.size >= 8) return@withLock null
+        val watch = PinWatch(chatId, receipt.source, owner, receipt.epoch, receipt.probe, receipt.generation,
+            replyView = true, reactionTarget = messageId)
+        pinWatches.value = active + watch
+        fun senderChatAllowed(id: Long) = facts()?.allowsReplyChat(id) == true &&
+            pendingSharedChatDenial(receipt)?.chat != id &&
+            id !in archiveProtectedChats && id !in archiveAutoDeleteChats && id !in revokedMediaChats.value
+        val openingSummary = facts()?.reactions?.summary(chatId, messageId)
+        fun senderUserAllowed(id: Long) = facts()?.reactions?.allowsUser(id) == true
+        fun stable(version: Long) = version == 0L && pinStable(watch, version) && keyAllowed() &&
+            facts()?.reactions?.let { !it.exhausted && it.summary(chatId, messageId) == openingSummary } == true &&
+            watch.senderChats.value.all(::senderChatAllowed) && watch.senderUsers.value.all(::senderUserAllowed)
+        return@withLock object : com.beykus.beygram.kmp.interactions.ReactionParticipantsSession {
+            private val pageLock = Mutex()
+            override val version: StateFlow<Long> = watch.version.asStateFlow()
+            override fun isCurrent(version: Long) = stable(version)
+            override suspend fun page(filter: com.beykus.beygram.kmp.interactions.ParticipantReaction?, offset: String,
+                version: Long): com.beykus.beygram.kmp.interactions.ReactionParticipantsPage? = pageLock.withLock page@ {
+                if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                if (filter != null && openingSummary?.filters?.contains(filter) == false) return@page null
+                val floor = mediaRevision.value
+                suspend fun dispatch(request: TdFunction<out TdObject>): TdObject = supervisorScope {
+                    val pending = identityLock.withLock {
+                        if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                        async(start = CoroutineStart.UNDISPATCHED) { receipt.source.send(request) }
+                    }
+                    val result = try { observeChatPrivacyResponse(receipt, request, pending) }
+                    catch (e: TdException) {
+                        if (e.code == 404 && request is GetMessage && request.chatId == chatId && request.messageId == messageId)
+                            identityLock.withLock { if (stable(version)) recordReplyDenialLocked(receipt, chatId, messageId) }
+                        throw e
+                    }
+                    if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                    result
+                }
+                suspend fun sender(request: TdFunction<out TdObject>): TdObject? = supervisorScope {
+                    val (ids, id) = when (request) {
+                        is GetChat -> watch.senderChats to request.chatId
+                        is GetUser -> watch.senderUsers to request.userId
+                        else -> error("Unexpected participant sender request")
+                    }
+                    val (known, pending) = identityLock.withLock {
+                        if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                        if (request is GetChat && (!senderChatAllowed(id) || pendingPinFor(receipt.source, id))) return@supervisorScope null
+                        if (request is GetUser && !senderUserAllowed(id)) return@supervisorScope null
+                        val prior = id in ids.value
+                        // Count both types against the same finite session budget.
+                        if (!prior && watch.senderChats.value.size + watch.senderUsers.value.size >= 800) {
+                            watch.version.update { it + 2L }
+                            throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                        }
+                        ids.value = ids.value + id
+                        prior to async(start = CoroutineStart.UNDISPATCHED) { receipt.source.send(request) }
+                    }
+                    val resolved = try { pending.await() }
+                        catch (e: TdException) { if (e.code == 404) null else throw e }
+                    identityLock.withLock {
+                        if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                        val allowed = when (request) {
+                            is GetChat -> (resolved as? Chat)?.let {
+                                it.id == id && it.canEnterGhostArchive() && senderChatAllowed(id)
+                            } == true
+                            is GetUser -> (resolved as? User)?.let {
+                                it.id == id && it.haveAccess && it.type !is UserTypeDeleted && senderUserAllowed(id)
+                            } == true
+                            else -> false
+                        }
+                        if (!allowed) {
+                            // First unseen unavailable sender is a placeholder; a
+                            // previously exposed/in-flight identity retires the whole page.
+                            if (!known) ids.value = ids.value - id
+                            else watch.version.update { it + 2L }
+                            if (request is GetChat && (resolved == null ||
+                                    (resolved is Chat && resolved.id == id && !resolved.canEnterGhostArchive())))
+                                recordSharedChatDenialLocked(receipt, id)
+                            if (request is GetUser && (resolved == null ||
+                                    (resolved is User && resolved.id == id && (!resolved.haveAccess || resolved.type is UserTypeDeleted))))
+                                denyReactionUserLocked(receipt, id)
+                            if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                            null
+                        } else resolved
+                    }
+                }
+                val result = com.beykus.beygram.kmp.interactions.readReactionParticipants(chatId, messageId, filter, offset,
+                    ::dispatch, ::sender, { stable(version) }, openingSummary?.filters,
+                    chatAllowed = { it.id == chatId && it.canEnterGhostArchive() && keyAllowed() },
+                    rowAllowed = { it.chatId == chatId && it.id == messageId && keyAllowed() &&
+                        messageRevisionOf(chatId, messageId) <= floor },
+                    denyRow = { identityLock.withLock {
+                        if (stable(version)) recordReplyDenialLocked(receipt, chatId, messageId)
+                    } },
+                    denySummary = { filters -> identityLock.withLock {
+                        if (stable(version)) recordReactionFactsLocked(receipt, { facts, _ ->
+                            facts.receiveSummary(chatId, messageId, ReactionSummaryReceipt(++reactionReceiptSequence, filters), conservative = true)
+                        }, { it.chat == chatId && it.reactionTarget == messageId })
+                    } },
+                )
+                identityLock.withLock {
+                    if (!stable(version)) throw com.beykus.beygram.kmp.interactions.ReactionParticipantsChanged()
+                    result
+                }
+            }
+            override suspend fun close() { identityLock.withLock { pinWatches.value = pinWatches.value - watch } }
+        }
     }
 
     // Music owns no anonymous session. A positive actual GetMe is required, not just Ready.
@@ -1445,8 +1625,24 @@ class TdGateway internal constructor(
         val pinScope = pinAffectedScope(update)
         var pinnedUpdate: PinUpdate? = null
         try {
-        val receivedTriggerMetadata = if (observeTrigger || pinScope != null) identityLock.withLock {
+        val receivedTriggerMetadata = if (observeTrigger || pinScope != null || update is UpdateMessageInteractionInfo || update is UpdateUser) identityLock.withLock {
             if (pinScope != null) pinnedUpdate = beginPinnedUpdateLocked(pinReceipt, update, pinScope)
+            if (update is UpdateMessageInteractionInfo) {
+                val summary = update.interactionInfo?.reactions
+                val oversized = (summary?.reactions?.size ?: 0) > PIN_RECEIPT_FACT_LIMIT
+                val filters = if (!oversized && summary?.canGetAddedReactions == true)
+                    summary.reactions.orEmpty().mapNotNull { reaction ->
+                        if (reaction.totalCount > 0) reaction.type.participantReaction() else null
+                    }.toSet()
+                else emptySet()
+                val sequence = ++reactionReceiptSequence
+                recordReactionFactsLocked(pinReceipt, { facts, conservative ->
+                    if (oversized) ReactionReceiptFacts(exhausted = true)
+                    else facts.receiveSummary(update.chatId, update.messageId, ReactionSummaryReceipt(sequence, filters), conservative)
+                }, { it.chat == update.chatId && it.reactionTarget == update.messageId })
+            }
+            if (update is UpdateUser && (!update.user.haveAccess || update.user.type is UserTypeDeleted))
+                denyReactionUserLocked(pinReceipt, update.user.id)
             if (!observeTrigger) return@withLock null
             // No network or disk call in this receipt transaction. Drop a retired
             // collector/probe rather than poisoning the current account's ledger.

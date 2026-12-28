@@ -391,7 +391,10 @@ private fun TelegramSurface(
             replyTarget = null
         }
     }
-    var reactionsByMessage by remember(selected?.id) { mutableStateOf<Map<Long, List<UiReaction>>>(emptyMap()) }
+    var reactionSnapshots by remember(selected?.id, pinnedOwner, pinnedProbe) {
+        mutableStateOf<Map<Long, Pair<TdGateway.ReactionProjectionStamp?,
+            List<com.beykus.beygram.kmp.interactions.MessageReactionSummary>>>>(emptyMap())
+    }
     var richMediaById by remember(selected?.id) { mutableStateOf<Map<Long, RichMediaMessage>>(emptyMap()) }
 
     fun returnToLatest(resumeDraft: Boolean = true) {
@@ -630,23 +633,48 @@ private fun TelegramSurface(
         }
     }
 
-    LaunchedEffect(interactions, selected?.id, messages, globalJump, historyRoute.anchorId) {
+    fun projectReactionSummary(chatId: Long, messageId: Long, before: TdGateway.ReactionProjectionStamp?,
+        list: List<com.beykus.beygram.kmp.interactions.MessageReactionSummary>): List<UiReaction> {
+        val after = tdGateway?.reactionProjectionStamp(chatId, messageId, pinnedOwner, pinnedProbe)
+        return list.map {
+            val row = UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId, it.isPaid, it.canListParticipants)
+            val filter = row.participantFilter()
+            row.copy(canListParticipants = filter != null && before != null && before == after &&
+                (after?.filters?.contains(filter) != false))
+        }
+    }
+
+    LaunchedEffect(interactions, selected?.id, messages, globalJump, historyRoute.anchorId, pinnedOwner, pinnedProbe) {
         val chatId = selected?.id ?: return@LaunchedEffect
         if (interactions == null || login != LoginStep.Ready || globalJump != null ||
             (globalReturn?.nativeSession === historyRoute.session && historyRoute.anchorId != null)) {
-            reactionsByMessage = emptyMap()
+            reactionSnapshots = emptyMap()
             return@LaunchedEffect
         }
         val recentIds = messages.takeLast(30).map { it.id }.filter { it > 0L }
-        val loaded = buildMap<Long, List<UiReaction>> {
+        val loaded = buildMap<Long, Pair<TdGateway.ReactionProjectionStamp?,
+            List<com.beykus.beygram.kmp.interactions.MessageReactionSummary>>> {
             for (msgId in recentIds) {
-                val list = runCatching { interactions.reactions(chatId, msgId) }.getOrNull() ?: continue
-                if (list.isNotEmpty()) {
-                    put(msgId, list.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId) })
-                }
+                val before = tdGateway?.reactionProjectionStamp(chatId, msgId, pinnedOwner, pinnedProbe)
+                val list = try { interactions.reactions(chatId, msgId) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { continue }
+                if (list.isNotEmpty()) put(msgId, before to list)
             }
         }
-        if (selected?.id == chatId) reactionsByMessage = loaded
+        if (selected?.id == chatId && tdGateway?.reactionParticipantsOwner?.value == pinnedOwner &&
+            tdGateway?.reactionParticipantsProbe?.value == pinnedProbe) {
+            reactionSnapshots = loaded
+        }
+    }
+
+    val reactionRevision = tdGateway?.reactionPresentationRevision?.collectAsState()?.value
+    val reactionContextSuppressed = globalJump != null ||
+        (globalReturn?.nativeSession === historyRoute.session && historyRoute.anchorId != null)
+    val reactionsByMessage = remember<Map<Long, List<UiReaction>>>(reactionSnapshots, reactionRevision, pinnedOwner, pinnedProbe, selected?.id, reactionContextSuppressed) {
+        selected?.id?.takeUnless { reactionContextSuppressed }?.let { chatId ->
+            reactionSnapshots.mapValues { (id, value) -> projectReactionSummary(chatId, id, value.first, value.second) }
+        }.orEmpty()
     }
 
     if (login == LoginStep.Ready) {
@@ -924,9 +952,20 @@ private fun TelegramSurface(
                             val jump = GlobalHistoricalJump(previous, previousArchive, target, window, nativeSession, searchSession,
                                 ::ownerCurrent, ::sourceCurrent)
                             failureStage = "dismiss-input"
-                            workspaceFocus.clearFocus(force = true)
-                            workspaceKeyboard?.hide()
-                            if (globalOpening !== token || !sourceCurrent() || selected?.id != previous?.id || compactVoiceBusy) return@launch
+                            // A native TDLib response may resume a coroutine on a
+                            // different dispatcher (including Compose test interception).
+                            // Focus and the platform IME must be touched on the UI thread.
+                            val inputDismissed = withContext(Dispatchers.Main.immediate) {
+                                if (globalOpening !== token || !sourceCurrent() ||
+                                    selected?.id != previous?.id || compactVoiceBusy) false
+                                else {
+                                    workspaceFocus.clearFocus(force = true)
+                                    workspaceKeyboard?.hide()
+                                    true
+                                }
+                            }
+                            if (!inputDismissed || globalOpening !== token || !sourceCurrent() ||
+                                selected?.id != previous?.id || compactVoiceBusy) return@launch
                             // Both compact and wide layouts must observe an
                             // admitted handoff and its target together. Do not
                             // expose an intermediate selected-chat state that
@@ -993,10 +1032,15 @@ private fun TelegramSurface(
 
             suspend fun refreshMessageReactions(chatId: Long, messageId: Long) {
                 if (interactions == null) return
-                val updated = runCatching { interactions.reactions(chatId, messageId) }.getOrNull() ?: return
-                reactionsByMessage = reactionsByMessage + (
-                    messageId to updated.map { UiReaction(it.emoji, it.count, it.chosen, it.customEmojiId) }
-                    )
+                if (selected?.id != chatId || tdGateway?.reactionParticipantsOwner?.value != pinnedOwner ||
+                    tdGateway?.reactionParticipantsProbe?.value != pinnedProbe) return
+                val before = tdGateway?.reactionProjectionStamp(chatId, messageId, pinnedOwner, pinnedProbe)
+                val updated = try { interactions.reactions(chatId, messageId) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { return }
+                if (selected?.id != chatId || tdGateway?.reactionParticipantsOwner?.value != pinnedOwner ||
+                    tdGateway?.reactionParticipantsProbe?.value != pinnedProbe) return
+                reactionSnapshots = reactionSnapshots + (messageId to (before to updated))
             }
 
             val profileEpoch = gateway.authEpoch?.value
@@ -1314,7 +1358,8 @@ private fun TelegramSurface(
                     },
                 ),
                 messageCustomMedia = workspaceRichMediaSlot(richGateway != null && !globalContextOnly) { richMediaById[it] },
-                messageFooterSlot = if (globalContextOnly) null else workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions),
+                messageFooterSlot = if (globalContextOnly) null else workspaceMessageFooter(interactions, chat, scope, ::refreshMessageReactions,
+                    participantsGateway = tdGateway, participantsOwner = pinnedOwner, participantsProbe = pinnedProbe),
                 composerTopSlot = {
                     val replyBar = replyTarget?.let { target ->
                         if (chat?.id?.let { previewConcealment.masks(it, target.first, target.third) } == true)

@@ -139,6 +139,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.YandexMusicPanelTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationAppTest.xml
@@ -332,6 +334,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatArchiveAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.YandexMusicPanelTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsAppTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatSearchAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.GlobalMessageNavigationAppTest.xml
