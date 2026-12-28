@@ -842,6 +842,18 @@ internal class TdChatFoldersController(
         if (changed) publisher.request()
     }
 
+    /** Exact GetChatFolder readback can reconcile a title if no newer full native
+     * folder update raced it. The caller holds its receipt-time identity lock. */
+    internal suspend fun applyVerifiedFolderName(id: Int, title: String, current: () -> Boolean): Boolean =
+        cacheLock.withLock {
+            val state = _chatFolders.value
+            if (!current() || !state.initialized || state.folders.none { it.id == id }) return@withLock false
+            _chatFolders.value = state.copy(folders = state.folders.map {
+                if (it.id == id) it.copy(title = title) else it
+            })
+            current()
+        }
+
     private suspend fun onChatFolders(update: UpdateChatFolders, access: ArchiveAccess) {
         val newIds = cacheLock.withLock {
             if (!access.current()) return@withLock null
