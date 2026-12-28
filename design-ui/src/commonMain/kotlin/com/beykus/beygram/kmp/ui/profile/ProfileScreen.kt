@@ -31,6 +31,7 @@ import com.beykus.beygram.kmp.ui.rememberSafeClipboardCopy
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -153,6 +154,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
     isOwnProfile: Boolean = false,
     onEditName: (() -> Unit)? = null,
+    mutePending: Boolean = false,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -297,11 +299,15 @@ fun ProfileScreen(
                 if (onToggleMute != null) {
                     ProfileActionTile(
                         glyph = if (muted) DesktopGlyph.BellOff else DesktopGlyph.Bell,
-                        label = if (muted) "Вкл. звук" else "Без звука",
+                        label = "Звук",
                         onClick = onToggleMute,
                         modifier = Modifier.weight(1f),
-                        selected = muted,
-                        tooltip = if (muted) "Включить уведомления" else "Отключить уведомления",
+                        selected = !muted,
+                        tooltip = if (muted) "Включить звук" else "Выключить звук",
+                        spokenAction = if (muted) "Включить звук" else "Выключить звук",
+                        spokenState = if (muted) "Без уведомлений" else null,
+                        tag = "profileMute",
+                        enabled = !mutePending,
                     )
                 }
                 if (onNotifications != null) {
@@ -416,6 +422,10 @@ private fun ProfileActionTile(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     tooltip: String? = label,
+    spokenAction: String? = null,
+    spokenState: String? = null,
+    tag: String? = null,
+    enabled: Boolean = true,
 ) {
     val p = workspacePalette.current
     val geometry = workspaceGeometry()
@@ -446,11 +456,16 @@ private fun ProfileActionTile(
                     interactionSource = interaction,
                     indication = null,
                     role = Role.Button,
-                    onClickLabel = label,
+                    onClickLabel = spokenAction ?: label,
                     onClick = onClick,
+                    enabled = enabled,
                 )
                 .pointerHoverIcon(PointerIcon.Hand)
-                .semantics { contentDescription = label },
+                .then(if (tag == null) Modifier else Modifier.testTag(tag))
+                .semantics {
+                    contentDescription = spokenAction ?: label
+                    if (spokenState != null) stateDescription = spokenState
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {

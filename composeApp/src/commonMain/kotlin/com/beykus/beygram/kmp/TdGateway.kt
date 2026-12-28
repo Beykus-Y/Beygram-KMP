@@ -55,6 +55,12 @@ import com.beykus.beygram.kmp.notifications.NotificationsState
 import com.beykus.beygram.kmp.notifications.NotificationOwner
 import com.beykus.beygram.kmp.notifications.OwnedNotificationResult
 import com.beykus.beygram.kmp.notifications.TdNotificationsController
+import com.beykus.beygram.kmp.notifications.ChatMuteGateway
+import com.beykus.beygram.kmp.notifications.ChatMuteView
+import com.beykus.beygram.kmp.notifications.OwnedChatMuteController
+import com.beykus.beygram.kmp.notifications.ScopeKey
+import com.beykus.beygram.kmp.notifications.nativeMuteScope
+import com.beykus.beygram.kmp.notifications.scopeKeyOf
 import com.beykus.beygram.kmp.notifications.TriggerWordsSession
 import com.beykus.beygram.kmp.notifications.TriggerIdentity
 import com.beykus.beygram.kmp.notifications.TriggerNativeScope
@@ -98,7 +104,7 @@ class TdGateway internal constructor(
     private val persistGhost: Boolean,
     private val qrRefreshTimeoutMs: Long = QR_LOGIN_REFRESH_TIMEOUT_MS,
     private val qrCloseTimeoutMs: Long = QR_LOGIN_REQUEST_TIMEOUT_MS,
-) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, ChatListUnreadGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
+) : Telegram, ChatMediaGateway, ChatFoldersGateway, GlobalSearchGateway, StickerAndVideoNoteGateway, VoiceRecorderGateway, NotificationsController, ChatArchiveGateway, ContactDirectoryGateway, ChatDraftGateway, ChatSearchGateway, PinnedMessagesGateway, CallHistoryGateway, TimelineReplyGateway, PreviewConcealmentSource, ChatListPinGateway, ChatListUnreadGateway, ChatMuteGateway, com.beykus.beygram.kmp.interactions.ReactionParticipantsGateway {
     constructor(databaseDirectory: String) : this(
         databaseDirectory,
         NativeTdLib,
@@ -972,6 +978,8 @@ class TdGateway internal constructor(
     override val chatSearchOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
     override val contactIdentityVerified: StateFlow<Boolean> = identityVerified.asStateFlow()
     override val contactOwnerRevision: StateFlow<Long> = identityProbeVersion.asStateFlow()
+    private val ownedChatMutes = OwnedChatMuteController()
+    override val chatMuteSnapshot get() = ownedChatMutes.snapshot
     private val identityLock = Mutex()
     private val mediaResetLock = Mutex()
 
@@ -1746,13 +1754,19 @@ class TdGateway internal constructor(
         val receivedTrigger = if (observeTrigger) triggerIdentityNow(source) else null
         val triggerScope = receivedTrigger?.let { TriggerNativeScope(source,it.account,it.epoch,receivedGeneration) }
         val receivedTriggerPrivacy = (update as? UpdateNewMessage)?.message?.let { effectiveRevision(it.chatId,it.id) }
+        val muteOwner = _notificationOwner.value
+        val muteUpdate = update is UpdateNewChat || update is UpdateScopeNotificationSettings ||
+            update is UpdateChatNotificationSettings || update is UpdateChatHasProtectedContent || update is UpdateChatBlockList ||
+            update is UpdateUser
         fun sameMediaSource() = source === td && mediaAccountRevision.value == receivedGeneration && !shuttingDown
         val pinReceipt = PinReceipt(source, documentOwner.value, _authEpoch.value, identityProbeVersion.value, receivedGeneration)
         val pinScope = pinAffectedScope(update)
         var pinnedUpdate: PinUpdate? = null
         try {
-        val receivedTriggerMetadata = if (observeTrigger || pinScope != null || update is UpdateMessageInteractionInfo ||
+        val receivedTriggerMetadata = if (observeTrigger || muteUpdate || pinScope != null || update is UpdateMessageInteractionInfo ||
             update is UpdateUser || update is UpdateUserFullInfo) identityLock.withLock {
+            if (muteUpdate && muteOwner != null && muteOwnerCurrent(muteOwner, source))
+                ownedChatMutes.receive(muteOwner, update)
             if (pinScope != null) pinnedUpdate = beginPinnedUpdateLocked(pinReceipt, update, pinScope)
             observeBotCommandUpdateLocked(pinReceipt, update)
             if (update is UpdateMessageInteractionInfo) {
@@ -2010,6 +2024,7 @@ class TdGateway internal constructor(
                 _authEpoch.value,generation,update)
         }
         _notificationOwner.value = null
+        ownedChatMutes.clear()
         _notificationSessionRetired.value = next is AuthorizationStateLoggingOut || next is AuthorizationStateWaitPhoneNumber ||
             next is AuthorizationStateWaitCode || next is AuthorizationStateWaitPassword
         archiveIdentity.value = false
@@ -2081,6 +2096,7 @@ class TdGateway internal constructor(
             activatePinAuthority(client, me.id, _authEpoch.value)
             documentOwner.value = me.id
             _notificationOwner.value = NotificationOwner(me.id,_authEpoch.value,probe)
+            ownedChatMutes.activate(requireNotNull(_notificationOwner.value))
             // Replay only the current complete folder snapshot for the same
             // verified owner. This commits metadata and schedules, but does not
             // await any native reads while identityLock is held.
@@ -2100,6 +2116,11 @@ class TdGateway internal constructor(
         // Load local settings only for the exact positively verified probe, outside identityLock.
         if (triggerWordsSupported && triggerIdentityNow(client)?.probe == probe)
             lifetime.launch { triggerWords.refreshIdentity() }
+        _notificationOwner.value?.takeIf { it.generation == probe && muteOwnerCurrent(it, client) }?.let { owner ->
+            // Re-attest inherited notification scopes for the exact positive owner.
+            // The background notification controller has a separate pre-Ready cache.
+            lifetime.launch { refreshMuteScopes(owner, client) }
+        }
         rehydrate?.let { (access, oldIds) -> foldersController.rehydrateArchive(access, oldIds) }
     }
 
@@ -2145,6 +2166,7 @@ class TdGateway internal constructor(
 
     private suspend fun clearAccountState() {
         _notificationOwner.value = null
+        ownedChatMutes.clear()
         archiveIdentity.value = false
         heldFolderProbe.value = null
         heldFolderUpdate.value = null
@@ -3329,13 +3351,29 @@ class TdGateway internal constructor(
         suspend fun dispatchChecked(
             request: TdFunction<out TdObject>, guard: suspend () -> Boolean,
         ): TdObject = supervisorScope {
-            val pending = identityLock.withLock {
+            val (pending, muteTicket) = identityLock.withLock {
                 if (!current() || !guard() || !current()) throw ArchiveOwnerChanged()
-                async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) }
+                val ticket = if (request is GetChat) _notificationOwner.value
+                    ?.takeIf { muteOwnerCurrent(it, ownerClient) }
+                    ?.let(ownedChatMutes::ticket) else null
+                async(start = CoroutineStart.UNDISPATCHED) { ownerClient.send(request) } to ticket
             }
-            observeChatPrivacyResponse(privacyReceipt, request, pending).also {
-                if (!current()) throw ArchiveOwnerChanged()
+            val response = try { observeChatPrivacyResponse(privacyReceipt, request, pending) }
+            catch (e: TdException) {
+                if (e.code == 404 && muteTicket != null && request is GetChat)
+                    identityLock.withLock {
+                        if (muteOwnerCurrent(muteTicket.owner, ownerClient))
+                            ownedChatMutes.observeMissing(muteTicket, request.chatId)
+                    }
+                throw e
             }
+            if (!current()) throw ArchiveOwnerChanged()
+            if (muteTicket != null && request is GetChat && response is Chat)
+                identityLock.withLock {
+                    if (current() && muteOwnerCurrent(muteTicket.owner, ownerClient))
+                        ownedChatMutes.observeChat(muteTicket, request.chatId, response)
+                }
+            response
         }
         suspend fun dispatch(request: TdFunction<out TdObject>): TdObject =
             dispatchChecked(request) { true }
@@ -3698,6 +3736,224 @@ class TdGateway internal constructor(
             notificationsController.replyFromNotification(chatId, text, replyToMessageId, topicId)
         else Result.failure(IllegalStateException("Личность аккаунта не подтверждена"))
 
+    private fun muteOwnerCurrent(owner: NotificationOwner, client: TdClient): Boolean =
+        client === td && !retiringAccount && notificationOwnerCurrent(owner)
+
+    /** Read tickets and the sole user-authorized write start under the same
+     * verified identity gate. A stale route cannot dispatch a new request. */
+    private suspend fun ownedMuteRequest(
+        owner: NotificationOwner, client: TdClient, request: TdFunction<out TdObject>,
+        current: () -> Boolean,
+        guard: (OwnedChatMuteController.Ticket) -> Boolean = { true },
+        onDispatch: (OwnedChatMuteController.Ticket) -> Unit = {},
+    ): TdObject = supervisorScope {
+        val (privacyReceipt, ticket, pending) = identityLock.withLock {
+            check(muteOwnerCurrent(owner, client) && current())
+            val receipt = requireNotNull(ownedChatMutes.ticket(owner))
+            check(guard(receipt) && muteOwnerCurrent(owner, client) && current())
+            onDispatch(receipt)
+            Triple(callPrivacyReceipt(client), receipt,
+                async(start = CoroutineStart.UNDISPATCHED) { client.send(request) })
+        }
+        val response = try { observeChatPrivacyResponse(privacyReceipt, request, pending) }
+        catch (e: TdException) {
+            if (e.code == 404 && request is GetChat) identityLock.withLock {
+                if (muteOwnerCurrent(owner, client)) ownedChatMutes.observeMissing(ticket, request.chatId)
+            }
+            throw e
+        }
+        identityLock.withLock {
+            check(muteOwnerCurrent(owner, client))
+            when {
+                request is GetChat && response is Chat -> {
+                    check(response.id == request.chatId && response.notificationSettings.muteFor >= 0)
+                    ownedChatMutes.observeChat(ticket, request.chatId, response)
+                }
+                request is GetScopeNotificationSettings && response is ScopeNotificationSettings -> {
+                    check(response.muteFor >= 0)
+                    ownedChatMutes.observeScope(ticket, scopeKeyOf(request.scope), response)
+                }
+            }
+        }
+        response
+    }
+
+    private suspend fun readMuteScope(owner: NotificationOwner, client: TdClient, key: ScopeKey,
+        current: () -> Boolean): Boolean = withTimeoutOrNull(5_000L) {
+        try {
+            ownedMuteRequest(owner, client, GetScopeNotificationSettings(scope = key.nativeMuteScope()), current) is ScopeNotificationSettings
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+    } == true
+
+    private suspend fun refreshMuteScopes(owner: NotificationOwner, client: TdClient) = supervisorScope {
+        ScopeKey.entries.map { key -> async { refreshMissingMuteScope(owner, client, key) { true } } }.awaitAll()
+        Unit
+    }
+
+    /** A missing receipt is reserved only for its actual in-flight call.
+     * Concurrent mounts join it; if the old mount was cancelled, a live
+     * re-entry may acquire once. Failure/timeout never causes a retry loop. */
+    private suspend fun refreshMissingMuteReceipt(
+        owner: NotificationOwner, client: TdClient, current: () -> Boolean,
+        claim: () -> OwnedChatMuteController.ReadClaim?,
+        finish: (OwnedChatMuteController.MissingRead, Boolean) -> Unit,
+        read: suspend () -> Boolean,
+    ) {
+        suspend fun reserve() = identityLock.withLock {
+            if (muteOwnerCurrent(owner, client) && current()) claim() else null
+        }
+        var found = reserve() ?: return
+        if (!found.leader) {
+            // The read is itself bounded. Do not retry an ordinary failed or
+            // incomplete read merely because another mount joined it.
+            val cancelled = withTimeoutOrNull(6_500L) { found.read.finished.await() } ?: return
+            if (!cancelled) return
+            found = reserve() ?: return
+            if (!found.leader) {
+                withTimeoutOrNull(6_500L) { found.read.finished.await() }
+                return
+            }
+        }
+        // The entire caller runs on Default, so cleanup does not need a
+        // retired Compose continuation dispatcher to release this reservation.
+        var cancelled = false
+        try { read() }
+        catch (e: CancellationException) { cancelled = true; throw e }
+        finally { withContext(NonCancellable) {
+            identityLock.withLock { finish(found.read, cancelled) }
+        } }
+    }
+
+    private suspend fun refreshMissingMuteScope(owner: NotificationOwner, client: TdClient, key: ScopeKey,
+        current: () -> Boolean) = refreshMissingMuteReceipt(owner, client, current,
+        claim = { ownedChatMutes.claimMissingScope(owner, key) },
+        finish = { read, cancelled -> ownedChatMutes.finishMissingScope(owner, key, read, cancelled) },
+        read = { readMuteScope(owner, client, key, current) })
+
+    private suspend fun refreshMissingMuteChat(owner: NotificationOwner, client: TdClient, chatId: Long,
+        current: () -> Boolean) = refreshMissingMuteReceipt(owner, client, current,
+        claim = { ownedChatMutes.claimMissingChat(owner, chatId) },
+        finish = { read, cancelled -> ownedChatMutes.finishMissingChat(owner, chatId, read, cancelled) },
+        read = { readMuteChat(owner, client, chatId, current) })
+
+    private suspend fun readMuteChat(owner: NotificationOwner, client: TdClient, chatId: Long,
+        current: () -> Boolean): Boolean = withTimeoutOrNull(5_000L) {
+        try { ownedMuteRequest(owner, client, GetChat(chatId = chatId), current) is Chat }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+    } == true
+
+    override suspend fun refreshMissingChatMutes(owner: NotificationOwner, chatIds: List<Long>,
+        current: () -> Boolean): Unit = withContext(Dispatchers.Default) {
+        val client = td
+        // Normally an existing folder GetChat supplies the metadata.
+        // Cached rows after identity hold or a canceled mount may be missing.
+        val boundedIds = chatIds.distinct().take(5_000)
+        for (chunk in boundedIds.chunked(4)) {
+            if (!muteOwnerCurrent(owner, client) || !current()) break
+            supervisorScope {
+                chunk.map { id -> async { refreshMissingMuteChat(owner, client, id, current) } }.awaitAll()
+            }
+        }
+        // An explicit list re-entry also has one bounded chance to obtain a
+        // previously failed inherited scope. Known scope facts never poll.
+        val inherited = identityLock.withLock {
+            if (!muteOwnerCurrent(owner, client) || !current()) emptyList()
+            else boundedIds.mapNotNull { ownedChatMutes.scope(owner, it) }.distinct()
+        }
+        supervisorScope {
+            inherited.map { key -> async { refreshMissingMuteScope(owner, client, key, current) } }.awaitAll()
+        }
+        Unit
+    }
+
+    override suspend fun refreshProfileMute(owner: NotificationOwner, chatId: Long,
+        current: () -> Boolean): Unit = withContext(Dispatchers.Default) {
+        val client = td
+        if (!muteOwnerCurrent(owner, client) || chatId == 0L || !current()) return@withContext
+        val missing = identityLock.withLock {
+            muteOwnerCurrent(owner, client) && ownedChatMutes.chatMetadataMissing(owner, chatId)
+        }
+        if (missing) refreshMissingMuteChat(owner, client, chatId, current)
+        else if (!readMuteChat(owner, client, chatId, current)) return@withContext
+        val inherited = identityLock.withLock {
+            if (muteOwnerCurrent(owner, client)) ownedChatMutes.scope(owner, chatId) else null
+        }
+        if (inherited != null) refreshMissingMuteScope(owner, client, inherited, current)
+        Unit
+    }
+
+    override suspend fun changeChatMute(owner: NotificationOwner, chatId: Long, expected: ChatMuteView,
+        fromProfile: Boolean, current: () -> Boolean): Result<Unit> = withContext(Dispatchers.Default) {
+        runCatchingExceptCancellation {
+            val client = td
+            val caller = currentCoroutineContext()[Job]
+            fun mayDispatch() = caller?.isActive != false && muteOwnerCurrent(owner, client) && current()
+            val token = Any()
+            check(chatId != 0L && identityLock.withLock {
+                mayDispatch() && ownedChatMutes.begin(owner, chatId, expected, fromProfile, token)
+            })
+            try {
+                check(readMuteChat(owner, client, chatId, ::mayDispatch))
+                val inherited = identityLock.withLock { ownedChatMutes.scope(owner, chatId) }
+                if (inherited != null) check(readMuteScope(owner, client, inherited, ::mayDispatch))
+                val before = identityLock.withLock {
+                    check(mayDispatch() && ownedChatMutes.reserved(owner, chatId, token))
+                    requireNotNull(ownedChatMutes.before(owner, chatId)).also {
+                        check(it.view.muted == expected.muted && (!fromProfile || it.view.profileAllowed))
+                    }
+                }
+                if (fromProfile) {
+                    // Stable Android excludes bot/deleted/blocked/self profiles.
+                    // The native chat gate handles block/protection/self, and a
+                    // fresh user receipt verifies the current private-chat role.
+                    val privateChat = before.chartype as? ChatTypePrivate
+                    if (privateChat != null) {
+                        val user = withTimeoutOrNull(5_000L) {
+                            ownedMuteRequest(owner, client, GetUser(userId = privateChat.userId), ::mayDispatch) as? User
+                        }
+                        check(user != null && user.id == privateChat.userId && user.haveAccess && user.type is UserTypeRegular)
+                    }
+                }
+                val desired = !expected.muted
+                // Keep every other current TDLib field; never construct a
+                // defaults object or change scope/story/preview policies.
+                val settings = before.settings.copy(useDefaultMuteFor = false,
+                    muteFor = if (desired) Int.MAX_VALUE else 0)
+                withContext(NonCancellable) {
+                    var sentAt: Long? = null
+                    // Timeout or error is ambiguous; no repeated write.
+                    val result = withTimeoutOrNull(6_000L) {
+                        runCatchingExceptCancellation {
+                            ownedMuteRequest(owner, client,
+                                SetChatNotificationSettings(chatId = chatId, notificationSettings = settings),
+                                ::mayDispatch,
+                                guard = {
+                                    mayDispatch() && ownedChatMutes.reserved(owner, chatId, token) &&
+                                        ownedChatMutes.before(owner, chatId) == before
+                                },
+                                onDispatch = { sentAt = it.sequence },
+                            )
+                        }
+                    }
+                    val sent = sentAt ?: run { result?.getOrThrow(); error("Состояние уведомлений изменилось") }
+                    // Ack is insufficient. One authoritative readback (or newer
+                    // native update) proves the explicit setting. Never re-send.
+                    if (muteOwnerCurrent(owner, client)) readMuteChat(owner, client, chatId) { true }
+                    check(identityLock.withLock {
+                        muteOwnerCurrent(owner, client) && ownedChatMutes.reserved(owner, chatId, token) &&
+                            ownedChatMutes.confirmed(owner, chatId, desired, sent)
+                    }) { "Telegram не подтвердил изменение уведомлений" }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    identityLock.withLock { ownedChatMutes.finish(owner, chatId, token) }
+                }
+            }
+        }
+    }
+
     override fun notificationOwnerCurrent(owner: NotificationOwner): Boolean {
         val client = td
         return owner.userId > 0L && _notificationOwner.value == owner && documentOwner.value == owner.userId &&
@@ -3784,6 +4040,7 @@ class TdGateway internal constructor(
             activeCallWatch.value = null
             callHistoryAuthority.value = null
             _notificationOwner.value = null
+            ownedChatMutes.clear()
             if (logout) _notificationSessionRetired.value = true
             onRetiring()
             archiveIdentity.value = false
@@ -3820,6 +4077,7 @@ class TdGateway internal constructor(
             callHistoryAuthority.value = null
             callHistoryChanges.update { it + 1L }
             _notificationOwner.value = null
+            ownedChatMutes.clear()
             retireMusicAuthority()
             clearQrState()
             configuredIdentity = null
@@ -3846,6 +4104,7 @@ class TdGateway internal constructor(
         lifetime.cancel()
         shutdownScope.launch {
             identityLock.withLock {
+                ownedChatMutes.clear()
                 clearQrState()
                 configuredIdentity = null
             }

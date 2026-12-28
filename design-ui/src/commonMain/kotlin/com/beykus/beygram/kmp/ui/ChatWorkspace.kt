@@ -710,7 +710,7 @@ private fun ChatList(
                                     Text(
                                         text = chat.lastMessageTime,
                                         modifier = Modifier.testTag("wideListTime-${chat.id}"),
-                                        color = if ((compact && chat.unreadCount > 0) || chat.isMarkedAsUnread) p.accent else p.muted,
+                                        color = if (chat.unreadCount > 0 || chat.isMarkedAsUnread) p.accent else p.muted,
                                         fontSize = if (compact) 12.sp else 11.sp,
                                         lineHeight = if (compact) 15.sp else 13.sp,
                                         maxLines = 1,
@@ -732,6 +732,11 @@ private fun ChatList(
                             }
                             Spacer(Modifier.height(if (compact) 3.dp else 2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (chat.nativeMuted == true) {
+                                    DesktopGlyphIcon(DesktopGlyph.BellOff, p.muted,
+                                        Modifier.padding(end = 6.dp).size(16.dp)
+                                            .testTag("chatMuted-${chat.id}").semantics { contentDescription = "Без уведомлений" })
+                                }
                                 if (chat.isPinned) {
                                     DesktopGlyphIcon(
                                         glyph = DesktopGlyph.Pin,
@@ -759,14 +764,14 @@ private fun ChatList(
                                         Modifier
                                             .then(if (compact) Modifier.heightIn(min = 22.dp).widthIn(min = 22.dp) else Modifier.height(18.dp).widthIn(min = 18.dp))
                                             .clip(RoundedCornerShape(if (compact) 11.dp else 9.dp))
-                                            .background(p.accent)
+                                            .background(if (chat.nativeMuted == true) p.muted else p.accent)
                                             .clearAndSetSemantics { contentDescription = unread }
                                             .padding(horizontal = if (compact) 7.dp else 5.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
                                             text = if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
-                                            color = p.onAccent,
+                                            color = if (chat.nativeMuted == true) p.panel else p.onAccent,
                                             fontSize = if (compact) 12.sp else 11.sp,
                                             lineHeight = if (compact) 15.sp else 13.sp,
                                             fontWeight = FontWeight.Bold,
@@ -775,7 +780,7 @@ private fun ChatList(
                                     }
                                 } else if (chat.isMarkedAsUnread) {
                                     Spacer(Modifier.width(6.dp))
-                                    Box(Modifier.size(10.dp).clip(CircleShape).background(p.accent)
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (chat.nativeMuted == true) p.muted else p.accent)
                                         .testTag("wideListMarkedUnread-${chat.id}")
                                         .clearAndSetSemantics { contentDescription = labels.markedUnread })
                                 }
