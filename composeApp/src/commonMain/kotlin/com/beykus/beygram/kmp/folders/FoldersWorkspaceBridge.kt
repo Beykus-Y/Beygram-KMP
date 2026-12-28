@@ -53,6 +53,7 @@ fun FolderChatItem.toUiChat(): UiChat = UiChat(
     title = title,
     lastMessage = lastMessage,
     unreadCount = unreadCount,
+    isMarkedAsUnread = isMarkedAsUnread,
     avatar = avatar?.workspaceRef(),
     isPinned = isPinned,
     kind = when {
