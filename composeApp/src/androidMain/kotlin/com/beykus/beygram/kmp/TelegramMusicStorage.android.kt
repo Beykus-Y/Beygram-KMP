@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.beykus.beygram.kmp.accounts.androidTelegramMusicPreferenceFile
+import com.beykus.beygram.kmp.accounts.androidTelegramPlaylistPreferenceFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -51,5 +52,14 @@ internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? {
     val id = LocalAndroidAccountSlot.current.id
     return remember(context,id) {
         AndroidTelegramMusicStorage(context, androidTelegramMusicPreferenceFile(id, recent = true))
+    }
+}
+
+@Composable
+internal actual fun rememberTelegramPlaylistStorage(): TelegramRecentStorage? {
+    val context = LocalContext.current.applicationContext
+    val id = LocalAndroidAccountSlot.current.id
+    return remember(context,id) {
+        AndroidTelegramMusicStorage(context, androidTelegramPlaylistPreferenceFile(id))
     }
 }
