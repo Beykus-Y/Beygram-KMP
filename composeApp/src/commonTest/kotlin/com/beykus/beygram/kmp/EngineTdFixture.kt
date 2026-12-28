@@ -163,6 +163,7 @@ internal class EngineTdFixture(
     val botUsers = MutableStateFlow<Set<Long>>(emptySet())
     val botFullInfo = MutableStateFlow<Map<Long, JsonObject>>(emptyMap())
     @Volatile var deferBotFullInfoId: Long? = null
+    @Volatile var failNextBotFullInfoCode: Int? = null
     @Volatile var pendingBotFullInfo: Pair<Pending, JsonObject>? = null
     val searchContactIds = mutableListOf<Long>()
     @Volatile var importContactUserId = 0L
@@ -851,7 +852,10 @@ internal class EngineTdFixture(
             }
             "getUserFullInfo" -> {
                 val id = json.getValue("user_id").jsonPrimitive.long
-                val body = botFullInfo.value[id] ?: error(404, "Not found")
+                val failure = failNextBotFullInfoCode.takeIf { id in botUsers.value }
+                if (failure != null) failNextBotFullInfoCode = null
+                val body = if (failure != null) error(failure, "Fixture transient bot metadata failure")
+                    else botFullInfo.value[id] ?: error(404, "Not found")
                 if (deferBotFullInfoId == id) {
                     deferBotFullInfoId = null
                     pendingBotFullInfo = Pending(clientId, extra, json) to body

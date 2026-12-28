@@ -24,7 +24,6 @@ import com.beykus.beygram.kmp.TdGateway
 import com.beykus.beygram.kmp.ui.DesktopGlyph
 import com.beykus.beygram.kmp.ui.DesktopIconButton
 import com.beykus.beygram.kmp.ui.workspaceColors
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 
 @Composable
@@ -41,16 +40,35 @@ internal fun BotCommandMenuHost(
     var visible by remember(gateway, chatId, ownerProbe) { mutableStateOf<BotCommandMenuSession?>(null) }
     fun mountedRoute() = active.value && latestRoute()
     LaunchedEffect(gateway, chatId, ownerProbe) {
-        snapshotFlow { latestEnabled && mountedRoute() }.first { it }
-        val session = gateway.openBotCommandMenu(chatId, ownerProbe, ::mountedRoute) ?: return@LaunchedEffect
-        if (!mountedRoute() || !session.isCurrent()) { session.close(); return@LaunchedEffect }
-        visible = session
-        try { awaitCancellation() } finally {
-            session.close()
-            if (visible === session) visible = null
+        // Each cycle follows initial mount or an exact changed native command
+        // receipt; no timer, retry loop on arbitrary updates or background poll.
+        // Old menu actions become invalid before the fresh result is read.
+        var retained: BotCommandMenuSession? = null
+        try {
+            while (mountedRoute()) {
+                snapshotFlow { latestEnabled && mountedRoute() }.first { it }
+                val session = gateway.openBotCommandMenu(chatId, ownerProbe, refreshing = retained,
+                    routeCurrent = ::mountedRoute) ?: break
+                retained?.close()
+                retained = session
+                if (!mountedRoute()) break
+                // A temporary privacy gate can hide this receipt without
+                // ending it; render decisions below collect its live revision.
+                visible = session
+                session.retired.first { it }
+                if (visible === session) visible = null
+                if (!session.refreshRequested.value) break
+                // The native successor copies the exact changed observation.
+                // Keep the retired watch alive until that admission, but
+                // never render/accept its menu. Disposal closes it too.
+            }
+        } finally {
+            retained?.close()
+            visible = null
         }
     }
     val menu = visible ?: return
+    if (menu.commands.isEmpty()) return
     val retired by menu.retired.collectAsState()
     // Ordinary native metadata denials may arrive as replies, not only updates.
     val privacyRevision by gateway.timelineLinkPreviewChanges.collectAsState(initial = 0L)

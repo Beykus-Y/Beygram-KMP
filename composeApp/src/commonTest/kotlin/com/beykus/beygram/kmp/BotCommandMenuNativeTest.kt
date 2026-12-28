@@ -90,7 +90,29 @@ class BotCommandMenuNativeTest {
                 val menu = assertNotNull(gateway.openBotCommandMenu(42L, probe) { true })
                 assertEquals(listOf("old"), menu.commands.map { it.command })
                 native.emitBotFullInfo(42L, fresh)
-                awaitState { !menu.isCurrent() && menu.retired.value }
+                awaitState { !menu.isCurrent() && menu.retired.value && menu.refreshRequested.value }
+                // The fixture's GetUserFullInfo intentionally still returns
+                // the previous list. A fresh exact read may not revive it.
+                val renewed = assertNotNull(gateway.openBotCommandMenu(42L, probe, refreshing = menu) { true })
+                assertEquals(listOf("fresh"), renewed.commands.map { it.command })
+                assertFalse(menu.isCurrent())
+                native.emitBotFullInfo(42L, botCommandFullInfo())
+                awaitState { renewed.retired.value && renewed.refreshRequested.value }
+                val empty = assertNotNull(gateway.openBotCommandMenu(42L, probe, refreshing = renewed) { true })
+                assertTrue(empty.commands.isEmpty())
+                native.emitBotFullInfo(42L, fresh)
+                awaitState { empty.retired.value && empty.refreshRequested.value }
+                val populated = assertNotNull(gateway.openBotCommandMenu(42L, probe, refreshing = empty) { true })
+                assertEquals(listOf("fresh"), populated.commands.map { it.command })
+                populated.close()
+                val calls = native.requestsOf("getUserFullInfo").size
+                native.failNextBotFullInfoCode = 503
+                val retry = assertNotNull(gateway.openBotCommandMenu(42L, probe) { true })
+                assertEquals(calls + 2, native.requestsOf("getUserFullInfo").size)
+                retry.close()
+                native.failNextBotFullInfoCode = 429
+                assertNull(gateway.openBotCommandMenu(42L, probe) { true })
+                assertEquals(calls + 3, native.requestsOf("getUserFullInfo").size, "No retry of rate limit")
 
                 val route = MutableStateFlow(true)
                 native.deferBotFullInfoId = 42L
@@ -111,6 +133,9 @@ class BotCommandMenuNativeTest {
                 native.answerDeferredGetMe()
                 awaitState { gateway.draftIdentityVerified.value }
                 assertNull(gateway.openBotCommandMenu(42L, probe) { true })
+                val newProbe = gateway.draftOwnerRevision.value
+                assertNotEquals(probe, newProbe)
+                assertNotNull(gateway.openBotCommandMenu(42L, newProbe) { true }).close()
                 assertTrue(native.requestsOf("sendMessage").isEmpty())
                 assertTrue(native.requestsOf("viewMessages").isEmpty())
                 assertTrue(native.requestsOf("downloadFile").isEmpty())

@@ -9,6 +9,8 @@ internal class BotCommandMenuSession(
     val botUserId: Long,
     val commands: List<AdvertisedBotCommand>,
     val retired: StateFlow<Boolean>,
+    val refreshRequested: StateFlow<Boolean>,
+    internal val refreshToken: Any,
     private val current: () -> Boolean,
     val close: () -> Unit,
 ) {
