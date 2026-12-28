@@ -8,3 +8,6 @@ internal actual fun rememberTelegramMusicStorage(): TelegramMusicStorage? = null
 
 @Composable
 internal actual fun rememberTelegramRecentStorage(): TelegramRecentStorage? = null
+
+@Composable
+internal actual fun rememberTelegramPlaylistStorage(): TelegramRecentStorage? = null

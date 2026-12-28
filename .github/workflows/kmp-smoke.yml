@@ -142,6 +142,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListUnreadNativeTest.xml
             composeApp/build/reports/chat-media-frames/chat-list-unread-*.png
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.YandexMusicPanelTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TelegramLocalPlaylist*.xml
+            composeApp/build/reports/chat-media-frames/music-playlist-*.png
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinNativeTest.xml
@@ -349,6 +351,8 @@ jobs:
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListUnreadNativeTest.xml
             composeApp/build/reports/chat-media-frames/chat-list-unread-*.png
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.YandexMusicPanelTest.xml
+            composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.TelegramLocalPlaylist*.xml
+            composeApp/build/reports/chat-media-frames/music-playlist-*.png
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsAppTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ReactionParticipantsNativeTest.xml
             composeApp/build/test-results/desktopTest/TEST-com.beykus.beygram.kmp.ChatListPinNativeTest.xml
