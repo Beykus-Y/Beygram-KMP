@@ -7,6 +7,8 @@ import com.beykus.beygram.kmp.folders.ChatArchiveSession
 import com.beykus.beygram.kmp.calls.*
 import com.beykus.beygram.kmp.bots.AdvertisedBotCommand
 import com.beykus.beygram.kmp.bots.BotCommandMenuSession
+import com.beykus.beygram.kmp.bots.BotCommandMetadata
+import com.beykus.beygram.kmp.bots.mergeBotCommandMetadata
 import com.beykus.beygram.kmp.bots.supportedBotCommands
 import com.beykus.beygram.kmp.contacts.ContactAddressBook
 import com.beykus.beygram.kmp.contacts.ContactDirectoryGateway
@@ -220,7 +222,7 @@ class TdGateway internal constructor(
         val refreshRequested = MutableStateFlow(false)
         var botUserId: Long? = null // identityLock only
         var observedUserId: Long? = null
-        var observedCommands: List<AdvertisedBotCommand>? = null
+        var observedCommands: BotCommandMetadata? = null
         var publishedCommands: List<AdvertisedBotCommand>? = null
     }
     private val activeBotCommandWatch = MutableStateFlow<BotCommandWatch?>(null)
@@ -241,7 +243,7 @@ class TdGateway internal constructor(
             is UpdateUserFullInfo -> if (update.userId != watch.botUserId) false else {
                 val commands = supportedBotCommands(update.userFullInfo.botInfo?.commands.orEmpty().toList())
                 watch.observedCommands = commands
-                val changed = watch.publishedCommands?.let { it != commands } == true
+                val changed = watch.publishedCommands?.let { it != commands.commands } == true
                 // Only this exact native command-list revision is allowed to
                 // request a fresh read on the still-mounted composer.
                 if (changed) {
@@ -2659,7 +2661,7 @@ class TdGateway internal constructor(
         val receipt = watch.receipt
         val chatId = watch.chat
         fun current(): Boolean = activeBotCommandWatch.value === watch && !watch.retired.value &&
-            routeCurrent() && globalPrivacyFacts(receipt, chatId) != null
+            !watch.refreshRequested.value && routeCurrent() && globalPrivacyFacts(receipt, chatId) != null
         fun retryable(): BotCommandAttempt = BotCommandAttempt(
             retry = !watch.retired.value && activeBotCommandWatch.value === watch &&
                 botCommandGate(receipt, chatId, routeCurrent) != BotCommandGate.Closed)
@@ -2698,7 +2700,8 @@ class TdGateway internal constructor(
                     // An exact UpdateUserFullInfo can precede this response.
                     // Keep the newer receipt, and retain an empty verified
                     // list to watch for future nonempty command updates.
-                    val commands = if (full.botInfo == null) emptyList() else watch.observedCommands ?: returned
+                    val commands = if (full.botInfo == null) emptyList()
+                        else mergeBotCommandMetadata(watch.observedCommands, returned)
                     watch.publishedCommands = commands
                     BotCommandAttempt(BotCommandMenuSession(botId, commands, watch.retired.asStateFlow(),
                         watch.refreshRequested.asStateFlow(), watch, ::current,

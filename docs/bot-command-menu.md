@@ -38,13 +38,18 @@ or external request is made by the metadata path. Exactly one admitted
 composer owns a receipt; dismissal, replacement and owner/route changes
 revoke retained actions. At most 100 commands, ASCII command tokens 1–32,
 deduplicated case-insensitively; ephemeral names win conflicting duplicates.
+During changed-command re-admission, an explicit ephemeral denial in either
+the exact update or fresh full-info response wins for that name (case
+insensitively); unrelated ordinary commands remain available. An oversized
+command list cannot corroborate another source.
 Descriptions are plain bounded text, with no external links or rich media.
 These restrictions are deliberate conservative bounds on malformed responses,
 not a new bot protocol.
 
 Tests added: exact synthetic native DTOs through TdGateway (ordinary private
 bot versus nonbot/secret/protected/TTL, no extra full-info/send/read/media,
-ephemeral/malformed filtering, one transient retry, no 429 retry,
+ephemeral/malformed filtering and conflicting update/RPC denials in both
+directions, one transient retry, no 429 retry,
 authoritative update retirement and re-admission despite stale RPC data,
 delayed route and same-owner authorization holds); real App compact/wide Desktop and
 Android Compose interaction (query, dismissal, stale row, native changed

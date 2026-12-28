@@ -73,6 +73,51 @@ class BotCommandMenuNativeTest {
         } }
     }
 
+    @Test fun explicitEphemeralEvidenceWinsAcrossBothExactCommandSources() = runTest {
+        withContext(Dispatchers.Default) { withTimeout(30_000) {
+            val native = EngineTdFixture().apply {
+                chatIds += 42L
+                botUsers.value = setOf(42L)
+                botFullInfo.value = mapOf(42L to botCommandFullInfo(Triple("old", "Old", false)))
+            }
+            val gateway = TdGateway("fixture-bot-ephemeral-denials", native, GhostModeController())
+            try {
+                loginEngineGatewayToReady(gateway)
+                awaitState { gateway.draftIdentityVerified.value }
+                val probe = gateway.draftOwnerRevision.value
+                val first = assertNotNull(gateway.openBotCommandMenu(42L, probe) { true })
+                assertEquals(listOf("old"), first.commands.map { it.command })
+
+                // A native update introduces ordinary /fresh; the exact
+                // successor RPC contradicts it with an ephemeral duplicate.
+                native.emitBotFullInfo(42L, botCommandFullInfo(
+                    Triple("fresh", "Ordinary update", false), Triple("safe", "Unrelated safe", false)))
+                awaitState { first.refreshRequested.value }
+                assertFalse(first.isCurrent(), "Refresh intent immediately revokes the old action")
+                native.botFullInfo.value = mapOf(42L to botCommandFullInfo(
+                    Triple("/FRESH", "Ephemeral RPC", true), Triple("fresh", "Conflicting RPC duplicate", false)))
+                val second = assertNotNull(gateway.openBotCommandMenu(42L, probe, refreshing = first) { true })
+                assertEquals(listOf("safe"), second.commands.map { it.command })
+
+                // Reverse: the native update explicitly makes /safe
+                // ephemeral, while a later stale positive RPC still offers it.
+                native.emitBotFullInfo(42L, botCommandFullInfo(
+                    Triple("/SAFE", "Ephemeral update", true), Triple("safe", "Conflicting update duplicate", false),
+                    Triple("other", "Other ordinary", false)))
+                awaitState { second.refreshRequested.value }
+                assertFalse(second.isCurrent())
+                native.botFullInfo.value = mapOf(42L to botCommandFullInfo(
+                    Triple("safe", "Ordinary RPC", false), Triple("other", "Other ordinary", false)))
+                val third = assertNotNull(gateway.openBotCommandMenu(42L, probe, refreshing = second) { true })
+                assertEquals(listOf("other"), third.commands.map { it.command })
+                third.close()
+                assertTrue(native.requestsOf("sendMessage").isEmpty())
+                assertTrue(native.requestsOf("viewMessages").isEmpty())
+                assertTrue(native.requestsOf("downloadFile").isEmpty())
+            } finally { gateway.shutdown(); native.finish() }
+        } }
+    }
+
     @Test fun delayedMetadataCannotResurrectOldCommandsOrRetiredRouteOwner() = runTest {
         withContext(Dispatchers.Default) { withTimeout(30_000) {
             val old = botCommandFullInfo(Triple("old", "Old", false))
