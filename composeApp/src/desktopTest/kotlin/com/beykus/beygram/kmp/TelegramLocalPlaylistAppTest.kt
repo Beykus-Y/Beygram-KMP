@@ -1,5 +1,7 @@
 package com.beykus.beygram.kmp
 
+import com.beykus.beygram.kmp.ui.BeyGramTheme
+
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.*
