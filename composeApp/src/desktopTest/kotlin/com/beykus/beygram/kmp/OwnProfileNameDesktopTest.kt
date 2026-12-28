@@ -235,8 +235,12 @@ class OwnProfileNameDesktopTest {
                 val fresh=assertNotNull(session.load())
                 assertEquals(exact,fresh.bio)
                 assertEquals(SelfProfileNameResult.Accepted,session.saveBio(fresh,""){true})
-                assertEquals("",assertNotNull(session.load()).bio)
                 assertEquals(3,native.requestsOf("setBio").size)
+                // The actual pinned serializer omits a default empty string; the native
+                // decoder interprets this as a deliberate clear, not a missing receipt.
+                assertFalse(native.requestsOf("setBio").last().containsKey("bio"))
+                assertEquals("",native.selfBio)
+                assertEquals("",assertNotNull(session.load()).bio)
 
                 // A failed full-info request is not an authoritative empty value.
                 val empty=assertNotNull(session.load())

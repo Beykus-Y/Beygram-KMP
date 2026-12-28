@@ -867,8 +867,13 @@ internal class EngineTdFixture(
                     rejectNextSetBio = false
                     answer(error(400,"Fixture bio rejected"))
                 } else {
-                    selfBio = json.getValue("bio").jsonPrimitive.content
-                    answer(ok())
+                    // The pinned generated SetBio defaults to "" and TdJson omits defaults.
+                    // TDLib JSON extracts an absent field as null, leaving the string default.
+                    val value = json["bio"]
+                    if (value == null || value == JsonNull || (value is JsonPrimitive && value.isString)) {
+                        selfBio = (value as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content.orEmpty()
+                        answer(ok())
+                    } else answer(error(400,"Fixture bio must be a string"))
                 }
             }
             "getContacts" -> {

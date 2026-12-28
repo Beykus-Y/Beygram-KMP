@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -156,6 +157,22 @@ class OwnProfileNameAndroidTest {
             val (client,request)=native.requestsOf("setBio").single()
             assertEquals(native.currentClientId,client)
             assertEquals("Android description 😀", request.getString("bio"))
+            onNodeWithTag("ownProfileEditBio").performClick()
+            onNodeWithTag("ownProfileBio").performTextReplacement("")
+            onNodeWithTag("ownProfileSaveBio").assertIsEnabled().performClick()
+            waitUntil(timeoutMillis=8_000) {
+                native.requestsOf("setBio").size==2 &&
+                    onAllNodesWithText("Описание сохранено").fetchSemanticsNodes().isNotEmpty()
+            }
+            // Explicit empty SetBio is an omitted default string on this pinned wire.
+            val (clearClient,clearRequest)=native.requestsOf("setBio").last()
+            assertEquals(native.currentClientId,clearClient)
+            assertFalse(clearRequest.has("bio"))
+            onNodeWithText("Android description 😀").assertDoesNotExist()
+            onNodeWithTag("ownProfileEditBio").performClick()
+            assertEquals("",onNodeWithTag("ownProfileBio").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            onNodeWithTag("ownProfileSaveBio").assertIsNotEnabled()
+            assertEquals(2,native.requestsOf("setBio").size)
             assertTrue(native.requestsOf("setName").isEmpty())
             assertTrue(native.requestsOf("setUsername").isEmpty())
             assertTrue(native.requestsOf("downloadFile").isEmpty())

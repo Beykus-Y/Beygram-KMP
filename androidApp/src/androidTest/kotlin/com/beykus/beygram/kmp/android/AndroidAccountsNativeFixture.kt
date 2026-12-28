@@ -160,8 +160,12 @@ internal class AndroidAccountsNativeFixture(
             "setBio" -> {
                 val user=owner(clientId)
                 if (ownBioFixture && user>0L) {
-                    biosByOwner[user]=json.getString("bio")
-                    answer(ok())
+                    // TDLib accepts an omitted default string for explicit SetBio("").
+                    val value=json.opt("bio")
+                    if (value == null || value == JSONObject.NULL || value is String) {
+                        biosByOwner[user]=(value as? String).orEmpty()
+                        answer(ok())
+                    } else answer(td("error","code" to 400,"message" to "Fixture bio must be a string"))
                 } else answer(missing())
             }
             "getUser", "getSecretChat" -> answer(missing())
